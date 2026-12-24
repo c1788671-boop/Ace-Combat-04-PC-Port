@@ -3825,6 +3825,22 @@ static int ws_seeker_sprite(const ps2_vk_state *st, const ps2_vk_vertex *v, int 
         && t0 >= 175.5f && t1 <= 192.5f && t1 > t0;
 }
 
+/* The opening's cloud layers are rotated textured quads at Z 0, larger than
+   the screen, drawn as two triangles over the widened 3D view.  Pulled to 4:3
+   they left a lighter box in the middle, and a half that happened to span the
+   screen kept its place while the other moved, which opened long wedges along
+   the diagonal.  Go by the longest edge, not the bounds: the halves of a quad
+   share it, so they are always treated alike.  Title text, the only other
+   triangles seen at Z 0, stays well under the screen's width. */
+static int ws_backdrop_triangle(const ps2_vk_state *st, const ps2_vk_vertex *v, int n) {
+    if (n != 3 || !st->tme || v[0].z != 0.0f) return 0;
+    for (int k = 0; k < 3; k++) {
+        float dx = v[k].x - v[(k + 1) % 3].x, dy = v[k].y - v[(k + 1) % 3].y;
+        if (dx * dx + dy * dy > (float)st->fb_w * (float)st->fb_w) return 1;
+    }
+    return 0;
+}
+
 static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, s, cx, gx, l, r, aspect;
     int k, edge;
@@ -3890,6 +3906,7 @@ static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
         }
         if (realz) return;
     }
+    if (ws_backdrop_triangle(st, v, n)) return;
     /* The lock-on arrow and seeker diamond are drawn at the target's
        projected position but without the depth test, so nothing else marks
        them as world-anchored.  The diamond is red (lines, triangles or a

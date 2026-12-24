@@ -119,6 +119,28 @@ int main(void) {
         ps2_vk_vertex clear[6]={{0}}; clear[2].x=64; clear[2].y=448;
         ws_hud(&st,clear,6); assert(clear[0].x==0 && clear[2].x==64);
     }
+    {
+        /* The opening's cloud layer: a rotated quad larger than the screen, as
+           two triangles. One half spans the screen and the other does not;
+           both must keep their coverage and their shared diagonal. */
+        ps2_vk_state cloud={0}; cloud.fb_w=512; cloud.fb_h=448; cloud.tme=1;
+        const float q[4][2]={{-226,-28},{444,-263},{58,477},{289,-194}};
+        const int half[3][3]={{0,1,2},{1,2,3},{0,2,3}};
+        for(int h=0;h<3;h++) {
+            ps2_vk_vertex t[3]={{0}};
+            cloud.scissor[0]=0; cloud.scissor[1]=511; cloud.scissor[3]=447;
+            for(int k=0;k<3;k++) { t[k].x=q[half[h][k]][0]; t[k].y=q[half[h][k]][1]; }
+            ws_hud(&cloud,t,3);
+            for(int k=0;k<3;k++) assert(t[k].x==q[half[h][k]][0]);
+            assert(cloud.scissor[0]==0 && cloud.scissor[1]==511);
+        }
+        /* Title text is drawn with triangles too, and still keeps its shape. */
+        ps2_vk_vertex word[3]={{0}};
+        word[0].x=56; word[1].x=456; word[2].x=56;
+        word[0].y=word[1].y=200; word[2].y=216;
+        ws_hud(&cloud,word,3);
+        assert(fabsf(word[1].x-word[0].x-300.0f)<0.001f);
+    }
     /* Recorded seeker cell from the user capture. The diamond must share
        the target box's projection even over captions, warnings and corners. */
     for(int row=0;row<3;row++) for(int side=0;side<3;side++) {
@@ -150,7 +172,7 @@ int main(void) {
     ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448;
     ps2_vk_vertex v[2]={{0}}; v[0].x=120; v[1].x=140;
     ws_hud(&st,v,2); assert(v[0].x==120 && v[1].x==140);
-    puts("PASS: menu highlights/cells/guides agree; objectives scan stays centered; clears/copies unchanged; 512-column flight cannot pillarbox without HUD; menu/fade expiry; seeker follows target across caption/warning/corner rows; captions stay distinct; widescreen-off unchanged");
+    puts("PASS: menu highlights/cells/guides agree; objectives scan stays centered; clears/copies unchanged; opening clouds cover the screen; 512-column flight cannot pillarbox without HUD; menu/fade expiry; seeker follows target across caption/warning/corner rows; captions stay distinct; widescreen-off unchanged");
 }
 '''
 compiler, env = compiler_environment()

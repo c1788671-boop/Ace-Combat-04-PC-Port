@@ -12,6 +12,9 @@
   in one field, so the video ran about 1.8 times too fast and loaded new movie blocks over sound
   that had not played yet. An entry hook now holds it to one picture every two fields. Found and
   tested on Windows with a Radeon RX 9070 XT by ryriboltti.
+- Widescreen: the cloud layers in the opening cover the whole picture. They were pulled to 4:3 like
+  menu artwork, which left a lighter box in the middle of the screen, and their two halves could be
+  treated differently, which left long pale wedges along the seam.
 
 ## 2.2.5 Beta
 
