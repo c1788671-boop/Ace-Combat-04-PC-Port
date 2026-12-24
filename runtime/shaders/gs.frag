@@ -25,7 +25,8 @@ layout(push_constant) uniform PC {
     float point_size;
     float tex_scale;
     uint  clut_xy;
-    uint  water;    // 1: ground tile, whose half-transparent parts are sea
+    uint  water;    // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
+                    // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
 
@@ -202,6 +203,43 @@ float aniso_reach(float t, uint mode, float lo, float hi, float size) {
     return 2.0 * (min(t - lo, max(hi, lo) - t) + 0.5);
 }
 
+// How thick a puff of smoke is at a place in its texture.
+float puff(vec2 tc, int hd, float foot) {
+    if (hd > 0) return sample_hd(tex, tc, pc.tex_size, pc.clamp_uv, hd, foot).a;
+    return textureLod(tex, (clamp(tc, vec2(0.0), pc.tex_size - 1.0) + 0.5) / pc.img_size, 0.0).a;
+}
+
+// Smoke and fire with volume.  c: the game's colour, tc: place in the texture, dx, dy: texels to
+// the next pixel right and down.
+vec4 effect(vec4 c, vec2 tc, vec2 dx, vec2 dy, int hd) {
+    float texels = max(max(length(dx), length(dy)), 1e-4);
+    // finer billows than the texture has, fixed to the puff
+    vec2 at = tc * 0.22 + v_color.a * 3.0;
+    float fold = 0.55 * sea_noise(at).x + 0.3 * sea_noise(at * 2.3 + 7.0).x + 0.15 * sea_noise(at * 5.1 + 3.0).x;
+    // no hard line where it meets a wing or the ground: it thins out over a third of its size
+    float here = 1.0 / nearness(gl_FragCoord.z), behind = 1.0 / nearness(max(texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).r, 0.0));
+    float size = 20.0 / texels / (533.0 * pc.scale) * here;
+    float a = c.a * smoothstep(0.0, 1.0, (behind - here) / max(size, 1e-3));
+    if (pc.water == 4u) {
+        // a hot core and a cooler rim
+        float heat = clamp(c.a * (0.45 + 0.75 * fold) * max(c.r, max(c.g, c.b)), 0.0, 1.0);
+        vec3 glow = mix(vec3(0.80, 0.16, 0.03), vec3(1.0, 0.40, 0.09), smoothstep(0.0, 0.45, heat));
+        glow = mix(glow, vec3(1.0, 0.66, 0.26), smoothstep(0.3, 0.8, heat));
+        glow = mix(glow, vec3(1.0, 0.92, 0.70), smoothstep(0.65, 1.05, heat));
+        return vec4(glow, min(a * (0.65 + 0.7 * fold), 1.0));
+    }
+    float step = 3.0 / texels, thick = puff(tc, hd, texels);
+    vec2 lean = vec2(puff(tc - dx * step, hd, texels) - puff(tc + dx * step, hd, texels),
+                     puff(tc - dy * step, hd, texels) - puff(tc + dy * step, hd, texels));
+    lean = lean * 1.6 + (fold - 0.5) * 0.35;
+    vec3 normal = normalize(vec3(lean, -max(0.35, 1.0 - dot(lean, lean))));     // towards the camera
+    float sun = 0.5 + 0.5 * dot(normal, pc.fogcol.xyz), light = sun * sqrt(sun) * (0.8 + 0.4 * fold);
+    vec3 col = pc.water == 2u ? mix(vec3(0.045, 0.04, 0.045), vec3(0.60, 0.56, 0.55), light * light)
+                              : c.rgb * mix(0.80, 1.20, light);
+    a = clamp(a * (1.0 + (fold - 0.5) * 1.1 * (1.0 - a)), 0.0, 1.0);
+    return vec4(col, a);
+}
+
 void main() {
     out_blend = vec4(1.0);
     /* GS texels per pixel, taken here before anything can discard: a
@@ -375,12 +413,13 @@ void main() {
             a   = tcc ? t.a : af;
         }
         c = vec4(rgb, a);
+        if (pc.water > 1u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
     } else {
         c.rgb *= 128.0 / 255.0;
     }
 
     float water = 0.0;
-    if (pc.water != 0u) {
+    if (pc.water == 1u) {
         water = 1.0 - smoothstep(0.55, 0.92, c.a);
     }
 

@@ -214,6 +214,8 @@ static void sanitize(ps2_settings *s) {
     s->deinterlace = s->deinterlace != 0;
     s->fxaa = s->fxaa != 0;
     s->scene_lighting = s->scene_lighting != 0;
+    s->scene_effects = s->scene_effects != 0;
+    s->scene_clouds = clampi(s->scene_clouds, 0, 3);
     s->sharpen = clampf(s->sharpen, 0.0f, 1.0f);
     s->scale_filter = clampi(s->scale_filter, 0, 2);
     s->brightness = clampf(s->brightness, -0.5f, 0.5f);
@@ -273,6 +275,8 @@ static const cfg_field fields[] = {
     FI("graphics", "deinterlace", deinterlace, "1 weave the two fields into whole frames"),
     FI("graphics", "scale_filter", scale_filter, "0 nearest, 1 bilinear, 2 sharp bilinear"),
     FI("postfx", "scene_lighting", scene_lighting, "1 contact shadows, glow and deeper contrast in the 3D scene, not the HUD"),
+    FI("postfx", "scene_effects", scene_effects, "with scene_lighting: 1 hotter fire, lit smoke and soft edges for explosions and trails"),
+    FI("postfx", "scene_clouds", scene_clouds, "with scene_lighting: 0 the game's flat clouds, 1 low, 2 medium, 3 high quality clouds with volume"),
     FI("postfx", "fxaa", fxaa, "1 on"),
     FF("postfx", "sharpen", sharpen, "0..1"),
     FF("postfx", "brightness", brightness, "-0.5..0.5"),

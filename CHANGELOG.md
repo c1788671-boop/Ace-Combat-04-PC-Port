@@ -6,6 +6,12 @@
   default): waves that move and mirror the sky on the sea, thinner haze, contact shadows, glow
   around bright areas and deeper contrast. It is applied to the 3D scene before the HUD is drawn.
   Tested in the first mission only. With it off, six captured scenes replay byte for byte as before.
+- With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as
+  volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
+  to fly into and out of. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
+  core that cools to red, and lights smoke and missile trails. Both are off by default.
+- Modern lighting stays on when only the sky is in view, and no longer takes the sun's glint on the
+  sea for the HUD, which left explosions out of the lighting in some frames.
 - Movie sound no longer skips and repeats in the intro and story cutscenes (#5). It was read by
   the audio device on the PC's clock, so when the game fell behind real time, or the device
   asked for a large block at once, playback ran into the part the game had not refilled yet. It

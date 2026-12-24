@@ -18,6 +18,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
+#include "ps2_cloud.h"
 #include "ps2_sea.h"
 
 u64 ps2_kernel_vblank_count(void);
@@ -314,6 +315,10 @@ typedef struct {
     VkDeviceMemory sea_mem;
     void *sea_ptr;
     VkDescriptorSet sea_set;
+    VkBuffer cloud_buf;
+    VkDeviceMemory cloud_mem;
+    void *cloud_ptr;
+    VkDescriptorSet cloud_set;
 } vk_frame;
 
 static SDL_Window *window;
@@ -385,9 +390,9 @@ static VkDescriptorPool seapool;
 static VkPipelineLayout gs_layout, present_layout;
 static VkShaderModule gs_vs, gs_fs, present_vs, present_fs;
 static VkPipeline present_pipe;
-static VkShaderModule gs_zfs, colclip_fs, light_fs, sea_fs;
-static VkPipeline colclip_pipe, light_pipe, sea_pipe;
-static int zcopy_ok, colclip_ok, light_ok;
+static VkShaderModule gs_zfs, colclip_fs, light_fs, sea_fs, cloud_fs, cloud_mix_fs, zscene_fs;
+static VkPipeline colclip_pipe, light_pipe, sea_pipe, cloud_pipe, cloud_mix_pipe, zscene_pipe;
+static int zcopy_ok, colclip_ok, light_ok, cloud_ok, effects_ok;
 static vk_target *cur_zt;
 static VkSampler sampler;
 static VkSampler light_sampler;   /* clamped, with every level */
@@ -1823,8 +1828,8 @@ static int vk_init(void) {
     dlb.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     VKCHK(vkCreateDescriptorSetLayout(dev, &dlc, NULL, &sealayout));
     psz.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    psz.descriptorCount = FRAMES_IN_FLIGHT;
-    pci.maxSets = FRAMES_IN_FLIGHT;
+    psz.descriptorCount = 2 * FRAMES_IN_FLIGHT;
+    pci.maxSets = 2 * FRAMES_IN_FLIGHT;
     VKCHK(vkCreateDescriptorPool(dev, &pci, NULL, &seapool));
 
     pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1904,6 +1909,12 @@ static int vk_init(void) {
     light_fs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/sea.frag.spv", base);
     sea_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/cloud.frag.spv", base);
+    cloud_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/cloud_mix.frag.spv", base);
+    cloud_mix_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/scene_depth.frag.spv", base);
+    zscene_fs = load_spv(spv);
     zcopy_ok = gs_zfs != VK_NULL_HANDLE;
     {   VkFormatProperties fp;
         VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
@@ -1985,6 +1996,16 @@ static int vk_init(void) {
             w.descriptorCount = 1;
             w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             w.pBufferInfo = &bi;
+            vkUpdateDescriptorSets(dev, 1, &w, 0, NULL);
+            if (make_buffer(sizeof(ps2_cloud_uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            &frames[i].cloud_buf, &frames[i].cloud_mem, &frames[i].cloud_ptr) != 0)
+                return -1;
+            VKCHK(vkAllocateDescriptorSets(dev, &ai, &frames[i].cloud_set));
+            bi.buffer = frames[i].cloud_buf;
+            bi.range = sizeof(ps2_cloud_uniform);
+            w.dstSet = frames[i].cloud_set;
             vkUpdateDescriptorSets(dev, 1, &w, 0, NULL);
         }
     }
@@ -2129,6 +2150,34 @@ static int vk_init(void) {
             cba.colorWriteMask = 0x7;
             if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
                                           &sea_pipe) != VK_SUCCESS) light_ok = 0;
+            if (light_ok && cloud_fs && cloud_mix_fs) {
+                VkFormat half = VK_FORMAT_R16G16B16A16_SFLOAT;
+                rci.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
+                gp.pDepthStencilState = NULL;
+                /* light, and in alpha what still shows through */
+                cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                cba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                st[1].module = cloud_mix_fs;
+                cloud_ok = vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                                     &cloud_mix_pipe) == VK_SUCCESS;
+                cba.blendEnable = VK_FALSE;
+                cba.colorWriteMask = 0xF;
+                rci.pColorAttachmentFormats = &half;
+                st[1].module = cloud_fs;
+                if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                              &cloud_pipe) != VK_SUCCESS) cloud_ok = 0;
+            }
+            if (light_ok && zscene_fs) {
+                VkFormat one = VK_FORMAT_R32_SFLOAT;
+                rci.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
+                gp.pDepthStencilState = NULL;
+                cba.blendEnable = VK_FALSE;
+                cba.colorWriteMask = 0xF;
+                rci.pColorAttachmentFormats = &one;
+                st[1].module = zscene_fs;
+                effects_ok = vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                                       &zscene_pipe) == VK_SUCCESS;
+            }
         }
         if (!light_ok) ps2_log("vk: modern lighting is not available");
     }
@@ -2929,7 +2978,8 @@ static int light_kind(const vk_draw *d) {
     if (test == 1u) {
         if (write && z1 < 1.2e-5f && x1 - x0 >= (float)d->fb_w - 1.0f && y1 - y0 >= 400.0f)
             return LIGHT_NEW;
-        return !write && z0 >= 0.99999f ? LIGHT_HUD : LIGHT_OTHER;
+        /* the sun's glint on the sea (blend 158) is as near, and part of the scene */
+        return !write && z0 >= 0.99999f && d->blend != 0x158u ? LIGHT_HUD : LIGHT_OTHER;
     }
     return write && z0 > 0.0f && z1 < 0.99999f ? LIGHT_SOLID : LIGHT_OTHER;
 }
@@ -2938,6 +2988,8 @@ static int light_kind(const vk_draw *d) {
    textures are half transparent where there is water, and again with drifting
    cloud shadows, whose texture positions are positions on the map. */
 static int sea_ready;       /* this frame's camera is solved */
+static int scene_sky;       /* this frame has the sky of a flight */
+static int scene_lit;       /* the last one was lit */
 static int sea_far;         /* the sea goes on beyond the tiles */
 static u64 stat_sea, stat_sea_lost;
 
@@ -2998,6 +3050,397 @@ static int sea_tile_water(const vk_draw *d) {
     return a > 90u && a < 170u;
 }
 
+/* ---- clouds with volume (ps2_cloud.c, cloud.frag) ----
+   AC4 paints each cloud into a small target and draws that as a card facing the
+   camera.  With scene_clouds on, one pass draws all of them as volumes instead, at
+   the place of the first card. */
+static VkImage cloud_img, noise_img;
+static VkDeviceMemory cloud_mem, noise_mem;
+static VkImageView cloud_view, noise_view;
+static VkDescriptorSet cloud_img_set, noise_set;
+static VkBuffer noise_buf;
+static VkDeviceMemory noise_bmem;
+static void *noise_ptr;
+static int noise_there;
+static u32 cloud_w, cloud_h;
+static ps2_sea_camera sea_cam;          /* this frame's, if solved */
+static u32 cloud_count;                 /* clouds to draw this frame */
+static int cloud_ready;                 /* the game's cards are left out */
+static u64 stat_clouds, stat_cloud_cards;
+
+static int cloud_card(const vk_draw *d) {
+    return d->tex_rt && !d->tex_self && d->blend == 0x144u && (d->depth & 0xFFu) == 0x1Bu && d->wrap == 0u
+        && (d->frag_flags & 0x10004u) == 4u && d->fb_w >= 480u && d->topology == PS2_VK_TRIANGLES && d->count >= 6u;
+}
+
+/* Reads the cards, and the cloud colours from how their pictures are painted: a fill of
+   the shaded colour, then light over it. */
+static u32 cloud_gather(ps2_cloud_card *out, u32 most, float *w, float *h, ps2_cloud_uniform *u) {
+    u32 i, k, n = 0;
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        float half = 0.0f;
+        if (!cloud_card(d) || d->first > rep_nverts || d->count > rep_nverts - d->first) continue;
+        for (k = i; k-- > 0; ) {
+            const vk_draw *p = &rep_draws[k];
+            u32 q;
+            if (p->rt != d->tex_rt - 1u || !p->count || p->first > rep_nverts || p->count > rep_nverts - p->first) continue;
+            if (p->blend == 0x144u) {
+                const ps2_vk_vertex *v = &rep_verts[p->first];
+                u->lit[0] = fminf(v->r / 255.0f, 1.0f);
+                u->lit[1] = fminf(v->g / 255.0f, 1.0f);
+                u->lit[2] = fminf(v->b / 255.0f, 1.0f);
+            }
+            if (p->blend != 0x44u || p->tex_rt || p->tex != 0xFFFF) continue;
+            for (q = p->first; q < p->first + p->count; q++) half = fmaxf(half, 0.5f * rep_verts[q].x);
+            u->shade[0] = rep_verts[p->first].r / 255.0f;
+            u->shade[1] = rep_verts[p->first].g / 255.0f;
+            u->shade[2] = rep_verts[p->first].b / 255.0f;
+            break;
+        }
+        if (half < 8.0f) continue;
+        *w = (float)d->fb_w;
+        *h = (float)(d->scissor[3] + 1);
+        for (k = d->first; k < d->first + d->count && n < most; ) {
+            const ps2_vk_vertex *v = &rep_verts[k], *l = v, *r = v, *t = v, *b = v;
+            float z = v->z, a = v->a, mx, my;
+            for (; k < d->first + d->count && rep_verts[k].z == z && rep_verts[k].a == a; k++) {
+                v = &rep_verts[k];
+                if (v->s < l->s) l = v;
+                if (v->s > r->s) r = v;
+                if (v->t < t->t) t = v;
+                if (v->t > b->t) b = v;
+            }
+            if (r->s - l->s < 1.0f || b->t - t->t < 1.0f || z > 0.05f) continue;
+            mx = (r->x - l->x) / (r->s - l->s);
+            my = (b->y - t->y) / (b->t - t->t);
+            out[n].x = l->x + (half - l->s) * mx;
+            out[n].y = t->y + (half - t->t) * my;
+            out[n].rx = half * mx;
+            out[n].ry = half * my;
+            out[n].z = z;
+            out[n].alpha = a;
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The game's own camera and sun, from its memory (SLUS-20152).  The picture being drawn
+   is a frame older than the matrix, so the last few are kept; whenever the camera could
+   be solved from the picture, that says which one belongs to it. */
+#define GAME_VIEW 0x4D0050u
+#define GAME_LENS_X 0x4D0090u
+#define GAME_LENS_Y 0x4D00A4u
+#define GAME_SUN 0x2A2A60u
+static int cloud_camera(float w, float h, ps2_cloud_camera *cam) {
+    static ps2_cloud_camera kept[3];
+    static u32 back = 1, wrong;
+    ps2_cloud_camera solved;
+    u32 k;
+    kept[2] = kept[1];
+    kept[1] = kept[0];
+    kept[0].ok = 0;
+    if (ps2_ram)
+        ps2_cloud_game_camera((const float *)(ps2_ram + GAME_VIEW), *(const float *)(ps2_ram + GAME_LENS_X),
+                              *(const float *)(ps2_ram + GAME_LENS_Y), w, h, &kept[0]);
+    if (sea_cam.ok) {
+        ps2_cloud_sea_camera(&sea_cam, &solved);
+        for (k = 0; k < 3; k++) {
+            u32 try = (back + k) % 3u;
+            if (kept[try].ok && ps2_cloud_camera_gap(&kept[try], &solved) < 0.006) { back = try; break; }
+        }
+        if (k < 3) wrong = 0;
+        else if (wrong < 1000u) wrong++;
+        if (k == 3 && (!kept[back].ok || wrong >= 5u)) {
+            *cam = solved;
+            return 1;
+        }
+    }
+    if (wrong >= 5u) return 0;
+    *cam = kept[back];
+    return cam->ok;
+}
+
+/* ---- explosions, smoke and trails ----
+   Sprites with clamped textures, tested against the depth but not written to it, after the
+   solid scene.  gs.frag redraws them as `water` says: lit smoke, or fire. */
+enum { EFFECT_NONE, EFFECT_SMOKE = 2, EFFECT_TRAIL = 3, EFFECT_FIRE = 4 };
+static float effect_sun[4];             /* direction to the sun: right, down, ahead; w: 1 when ready */
+
+static u32 effect_kind(const vk_draw *d) {
+    const ps2_vk_vertex *v;
+    if (d->topology != PS2_VK_TRIANGLES || d->wrap != 5u || (d->depth & 0xFFu) != 0x1Bu || d->fb_w < 480u
+        || (d->frag_flags & 0x10003u) || (d->tex == 0xFFFF && !d->tex_rt) || d->tex_self || d->clut_tex
+        || d->clut_rt || d->date || !d->count || d->first >= rep_nverts) return EFFECT_NONE;
+    if (d->blend == 0x148u) return EFFECT_FIRE;
+    if (d->blend != 0x144u) return EFFECT_NONE;
+    v = &rep_verts[d->first];
+    return v->r + v->g + v->b < 96.0f ? EFFECT_SMOKE : EFFECT_TRAIL;
+}
+
+static void cloud_prepare(vk_frame *fr) {
+    static ps2_cloud_sky sky;
+    static ps2_cloud_uniform u;
+    static float w = 512.0f, h = 448.0f;
+    ps2_cloud_card cards[64];
+    ps2_cloud_camera cam;
+    u32 n;
+    cloud_ready = 0;
+    cloud_count = 0;
+    effect_sun[3] = 0.0f;
+    if (!ps2_cfg.scene_lighting || !light_ok || !(ps2_cfg.scene_clouds || ps2_cfg.scene_effects)) return;
+    n = cloud_gather(cards, 64, &w, &h, &u);
+    if (!cloud_camera(w, h, &cam)) return;
+    u.sun[0] = -0.5f; u.sun[1] = -0.3f; u.sun[2] = 0.812f;
+    if (ps2_ram) {
+        const float *s = (const float *)(ps2_ram + GAME_SUN);
+        float size = s[0] * s[0] + s[1] * s[1] + s[2] * s[2];
+        if (size > 0.99f && size < 1.01f) { u.sun[0] = s[0]; u.sun[1] = s[2]; u.sun[2] = -s[1]; }
+    }
+    if (ps2_cfg.scene_effects && effects_ok) {
+        u32 k;
+        memset(effect_sun, 0, sizeof effect_sun);
+        for (k = 0; k < 3; k++) {
+            effect_sun[0] += u.sun[k] * (float)cam.right[k];
+            effect_sun[1] += u.sun[k] * (float)cam.down[k];
+            effect_sun[2] += u.sun[k] * (float)cam.ahead[k];
+        }
+        effect_sun[3] = 1.0f;
+    }
+    if (!ps2_cfg.scene_clouds || !cloud_ok || !fr->cloud_set) return;
+    ps2_cloud_follow(&sky, &cam, cards, n, w, h);
+    cloud_count = ps2_cloud_view(&sky, &cam, w, h, &u);
+    cloud_ready = 1;
+    stat_cloud_cards += n;
+    stat_clouds += cloud_count;
+    u.down[3] = (float)fmod((double)ps2_kernel_vblank_count() / 59.94, 6000.0);
+    u.ahead[3] = ps2_cfg.scene_clouds == 1 ? 20.0f : ps2_cfg.scene_clouds == 2 ? 30.0f : 44.0f;
+    memcpy(fr->cloud_ptr, &u, sizeof u);
+}
+
+static int noise_make(void) {
+    VkImageCreateInfo ii;
+    VkMemoryRequirements req;
+    VkMemoryAllocateInfo ai;
+    VkImageViewCreateInfo vi;
+    const u32 n = PS2_CLOUD_NOISE;
+    memset(&ii, 0, sizeof ii);
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType = VK_IMAGE_TYPE_3D;
+    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent.width = ii.extent.height = ii.extent.depth = n;
+    ii.mipLevels = ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateImage(dev, &ii, NULL, &noise_img) != VK_SUCCESS) return -1;
+    vkGetImageMemoryRequirements(dev, noise_img, &req);
+    memset(&ai, 0, sizeof ai);
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(dev, &ai, NULL, &noise_mem) != VK_SUCCESS
+        || vkBindImageMemory(dev, noise_img, noise_mem, 0) != VK_SUCCESS) return -1;
+    memset(&vi, 0, sizeof vi);
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = noise_img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
+    vi.format = ii.format;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(dev, &vi, NULL, &noise_view) != VK_SUCCESS) return -1;
+    if (make_buffer(4u * n * n * n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                    &noise_buf, &noise_bmem, &noise_ptr) != 0) return -1;
+    ps2_cloud_noise(noise_ptr);
+    noise_set = alloc_set_s(noise_view, sampler_mip);
+    return noise_set ? 0 : -1;
+}
+
+/* The picture the clouds are drawn into: one, two or four pixels for each of the
+   game's, whatever the internal resolution. */
+static int cloud_images(void) {
+    u32 fine = ps2_cfg.scene_clouds >= 3 ? 4u : (u32)ps2_cfg.scene_clouds, w, h;
+    if (fine > rt_scale) fine = rt_scale;
+    w = rt_w * fine;
+    h = rt_h * fine;
+    if (!noise_img && noise_make() != 0) return -1;
+    if (cloud_img && cloud_w == w && cloud_h == h) return 0;
+    if (cloud_img) {
+        vkDeviceWaitIdle(dev);
+        vkDestroyImageView(dev, cloud_view, NULL);
+        vkDestroyImage(dev, cloud_img, NULL);
+        vkFreeMemory(dev, cloud_mem, NULL);
+        cloud_img = VK_NULL_HANDLE;
+    }
+    if (make_image(w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                   VK_IMAGE_ASPECT_COLOR_BIT, &cloud_img, &cloud_mem, &cloud_view) != 0) return -1;
+    cloud_w = w;
+    cloud_h = h;
+    if (cloud_img_set) rebind_set_s(cloud_img_set, cloud_view, light_sampler);
+    else cloud_img_set = alloc_set_s(cloud_view, light_sampler);
+    return cloud_img_set ? 0 : -1;
+}
+
+static void cloud_pass(VkCommandBuffer cmd, VkImageView into, u32 w, u32 h, u32 used_w, u32 used_h,
+                       VkPipeline pipe, VkDescriptorSet a, VkDescriptorSet b, VkDescriptorSet block, int keep) {
+    VkRenderingAttachmentInfo col;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    VkRect2D sc;
+    VkDescriptorSet sets[3];
+    float push[4] = {0};
+    memset(&col, 0, sizeof col);
+    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    col.imageView = into;
+    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    col.loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    col.clearValue.color.float32[3] = 1.0f;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = w;
+    ri.renderArea.extent.height = h;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &col;
+    memset(&vp, 0, sizeof vp);
+    vp.width = (float)w;
+    vp.height = (float)h;
+    vp.maxDepth = 1.0f;
+    memset(&sc, 0, sizeof sc);
+    sc.extent.width = used_w < w ? used_w : w;
+    sc.extent.height = used_h < h ? used_h : h;
+    sets[0] = a;
+    sets[1] = b;
+    sets[2] = block;
+    push[0] = (float)rt_w;
+    push[1] = (float)rt_h;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
+    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof push, push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+}
+
+static void scene_depth_readable(VkCommandBuffer cmd, vk_target *zt) {
+    if (zt->dlayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return;
+    barrier(cmd, zt->depth, VK_IMAGE_ASPECT_DEPTH_BIT,
+            zt->dlayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    zt->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+/* t: the scene; zt: its depth; used_w, used_h: how much of it, in game pixels.  Leaves no
+   target selected. */
+static int cloud_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt, u32 used_w, u32 used_h,
+                       VkDescriptorSet block) {
+    VkImageMemoryBarrier2 b[2];
+    if (cloud_images() != 0) {
+        ps2_log("vk: clouds with volume are not available");
+        cloud_ok = 0;
+        return -1;
+    }
+    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (!noise_there) {
+        VkBufferImageCopy r;
+        barrier(cmd, noise_img, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        memset(&r, 0, sizeof r);
+        r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        r.imageSubresource.layerCount = 1;
+        r.imageExtent.width = r.imageExtent.height = r.imageExtent.depth = PS2_CLOUD_NOISE;
+        vkCmdCopyBufferToImage(cmd, noise_buf, noise_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+        barrier(cmd, noise_img, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        noise_there = 1;
+    }
+    scene_depth_readable(cmd, zt);
+    barrier(cmd, cloud_img, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    cloud_pass(cmd, cloud_view, cloud_w, cloud_h, used_w * (cloud_w / rt_w), used_h * (cloud_h / rt_h),
+               cloud_pipe, zt->dset, noise_set, block, 0);
+    barrier_fill(&b[0], cloud_img, VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    barrier_fill(&b[1], t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+                 t->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    barrier_flush(cmd, b, 2);
+    t->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    cloud_pass(cmd, t->cview, rt_w * rt_scale, rt_h * rt_scale, used_w * rt_scale, used_h * rt_scale,
+               cloud_mix_pipe, cloud_img_set, zt->dset, block, 1);
+    barrier(cmd, t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    t->snap_valid = 0;
+    t->sdx0 = t->sdy0 = 0;
+    t->sdx1 = (s32)rt_w;
+    t->sdy1 = (s32)rt_h;
+    return 0;
+}
+
+/* Copies the scene's depth for the effects.  Leaves no target selected. */
+static VkImage zscene_img;
+static VkDeviceMemory zscene_mem;
+static VkImageView zscene_view;
+static VkDescriptorSet zscene_set;
+static u32 zscene_w, zscene_h;
+static int effects_scene(VkCommandBuffer cmd, vk_target *zt, u32 used_w, u32 used_h, VkDescriptorSet block) {
+    u32 w = rt_w * rt_scale, h = rt_h * rt_scale;
+    if (!zscene_img || zscene_w != w || zscene_h != h) {
+        if (zscene_img) {
+            vkDeviceWaitIdle(dev);
+            vkDestroyImageView(dev, zscene_view, NULL);
+            vkDestroyImage(dev, zscene_img, NULL);
+            vkFreeMemory(dev, zscene_mem, NULL);
+            zscene_img = VK_NULL_HANDLE;
+        }
+        if (make_image(w, h, VK_FORMAT_R32_SFLOAT,
+                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                       VK_IMAGE_ASPECT_COLOR_BIT, &zscene_img, &zscene_mem, &zscene_view) != 0) {
+            effects_ok = 0;
+            return -1;
+        }
+        zscene_w = w;
+        zscene_h = h;
+        if (zscene_set) rebind_set_s(zscene_set, zscene_view, sampler_point);
+        else zscene_set = alloc_set_s(zscene_view, sampler_point);
+    }
+    if (!zscene_set) return -1;
+    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    scene_depth_readable(cmd, zt);
+    barrier(cmd, zscene_img, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    cloud_pass(cmd, zscene_view, w, h, used_w * rt_scale, used_h * rt_scale, zscene_pipe,
+               zt->dset, zt->dset, block, 0);
+    barrier(cmd, zscene_img, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    return 0;
+}
+
 /* Reads this frame's camera, sky, fog and water from its draws. */
 static void sea_prepare(vk_frame *fr) {
     static ps2_sea_point points[8192];
@@ -3008,6 +3451,8 @@ static void sea_prepare(vk_frame *fr) {
     static float ocean = -1.0f;
     const vk_draw *view = NULL;
     sea_ready = 0;
+    scene_sky = 0;
+    sea_cam.ok = 0;
     memset(&light_fog, 0, sizeof light_fog);
     if (!ps2_cfg.scene_lighting || !light_ok || !fr->sea_set) return;
     for (i = 0; i < rep_ndraws; i++) {
@@ -3040,6 +3485,7 @@ static void sea_prepare(vk_frame *fr) {
             }
         }
     }
+    scene_sky = ns > 0;
     memset(uniform.fog, 0, sizeof uniform.fog);
     memset(uniform.view, 0, sizeof uniform.view);
     uniform.eye[3] = 0.0f;
@@ -3078,6 +3524,7 @@ static void sea_prepare(vk_frame *fr) {
                     (unsigned long long)ps2_kernel_vblank_count());
         return;
     }
+    sea_cam = cam;
     if (!ps2_sea_sky(&cam, sky, ns, &uniform)) return;
     ps2_sea_waves((double)ps2_kernel_vblank_count() / 59.94, &uniform);
     memcpy(fr->sea_ptr, &uniform, sizeof uniform);
@@ -3087,6 +3534,17 @@ static void sea_prepare(vk_frame *fr) {
     stat_sea++;
     sea_ready = 1;
 }
+
+/* after a pass of our own: nothing is bound any more */
+#define FORGET_STATE() do { \
+        cur_rt = cur_zrt = -1; \
+        bound_pipe = VK_NULL_HANDLE; \
+        bound_sets[0] = bound_sets[1] = VK_NULL_HANDLE; \
+        bound_clut = VK_NULL_HANDLE; \
+        have_sc = 0; \
+        have_pc = 0; \
+        have_sea = 0; \
+    } while (0)
 
 static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     VkViewport vp;
@@ -3103,6 +3561,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     VkRect2D bound_sc = {{0, 0}, {0, 0}};
     gs_push bound_pc;
     int have_sc = 0, have_pc = 0, have_sea = 0, far_sea = 0;
+    int effects_step = 0;   /* 1: this scene's smoke and fire are redrawn, 2: its depth is copied */
+    int cloud_step = 0;     /* 1: the clouds of this scene are still to be drawn, 2: they are drawn */
     u32 bound_fix = ~0u;
     int vb = 0;
     float line_w = (float)rt_scale, point_sz = (float)rt_scale;
@@ -3124,6 +3584,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     }
     reserve_texture_staging(fr);
     sea_prepare(fr);
+    cloud_prepare(fr);
     for (i = 0; i < rep_ndraws; i++) {
         u16 ti = rep_draws[i].tex;
         if (ti != 0xFFFF && ti < ntextures) {
@@ -3206,6 +3667,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 && (st < 0 || (u32)st == d->tex_rt)) continue;
         }
         if (sea_ready && (sea_sparkle(d) || (sea_far && sea_curtain(d)))) continue;
+        if (cloud_step == 2 && cloud_card(d)) continue;
         VkDescriptorSet set = white_set;
         VkRect2D sc;
         gs_push pc;
@@ -3228,28 +3690,44 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             cur_fb_w = 0;
             vb = 0;
         }
+        u32 effect = EFFECT_NONE;
         if (ps2_cfg.scene_lighting && light_ok) {
             int kind = light_kind(d);
             if (kind == LIGHT_NEW) {
                 light_rt = d->rt;
                 light_solid = 0;
                 far_sea = sea_ready;
+                effects_step = effect_sun[3] > 0.0f;
+                cloud_step = !cloud_ready ? 0 : cloud_count ? 1 : 2;
             }
             else if (kind == LIGHT_SOLID && d->rt == light_rt) {
                 light_solid++;
                 light_last = i;
             }
-            else if (kind == LIGHT_HUD && d->rt == light_rt && !clip_open) {
-                if (light_solid >= 20u && rts[d->rt].created && rts[zrt].created
+            if (cloud_step == 1 && d->rt == light_rt && !clip_open && (kind == LIGHT_HUD || cloud_card(d))) {
+                cloud_step = 0;
+                if (rts[d->rt].created && rts[zrt].created
+                    && cloud_scene(cmd, &rts[d->rt], &rts[zrt], d->fb_w,
+                                   (u32)(d->scissor[3] + 1), fr->cloud_set) == 0) {
+                    cloud_step = 2;
+                    FORGET_STATE();
+                }
+                if (cloud_step == 2 && cloud_card(d)) continue;
+            }
+            effect = effects_step && d->rt == light_rt && !clip_open ? effect_kind(d) : EFFECT_NONE;
+            if (effect && effects_step == 1 && rts[zrt].created) {
+                if (effects_scene(cmd, &rts[zrt], d->fb_w, (u32)(d->scissor[3] + 1), fr->sea_set) == 0) {
+                    effects_step = 2;
+                    FORGET_STATE();
+                } else effects_step = 0;
+            }
+            if (effects_step != 2) effect = EFFECT_NONE;
+            if (kind == LIGHT_HUD && d->rt == light_rt && !clip_open) {
+                scene_lit = light_solid >= 20u || (scene_lit && scene_sky);     /* also with only sky in view */
+                if (scene_lit && rts[d->rt].created && rts[zrt].created
                     && light_scene(cmd, &rts[d->rt], &rts[zrt], d->fb_w,
                                    (u32)(d->scissor[3] + 1), fr->sea_set) == 0) {
-                    cur_rt = cur_zrt = -1;
-                    bound_pipe = VK_NULL_HANDLE;
-                    bound_sets[0] = bound_sets[1] = VK_NULL_HANDLE;
-                    bound_clut = VK_NULL_HANDLE;
-                    have_sc = 0;
-                    have_pc = 0;
-                    have_sea = 0;
+                    FORGET_STATE();
                 }
                 light_rt = RT_SLOTS;    /* once a scene */
             }
@@ -3357,6 +3835,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 cur_fb_w = 0;
                 vb = 0;
             }
+            if (effect) dset = zscene_set;
             {   VkDescriptorSet sets[2];
                 sets[0] = set; sets[1] = dset;
                 if (bound_sets[0] != sets[0] || bound_sets[1] != sets[1]) {
@@ -3388,7 +3867,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
 
         memset(&pc, 0, sizeof(pc));
-        pc.water = sea_ready && sea_ground(d);
+        pc.water = effect ? effect : sea_ready && sea_ground(d);
         pc.scale = (float)rt_scale;
         pc.point_size = point_sz;
         pc.inv_size[0] = 2.0f / (float)rt_w;
@@ -3424,6 +3903,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         pc.fogcol[1] = (float)((d->fogcol >> 8) & 0xFF) / 255.0f;
         pc.fogcol[2] = (float)((d->fogcol >> 16) & 0xFF) / 255.0f;
         pc.fogcol[3] = 1.0f;
+        if (effect) memcpy(pc.fogcol, effect_sun, sizeof pc.fogcol);      /* they have no fog */
         if (!have_pc || memcmp(&pc, &bound_pc, sizeof pc)) {
             vkCmdPushConstants(cmd, gs_layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -3502,10 +3982,14 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     }
 
     if (clip_open) colclip_resolve(cmd, &rts[cur_rt], &rts[cur_zrt]);
-    if (light_rt < RT_SLOTS && light_solid >= 20u && rts[light_rt].created) {
+    if (light_rt < RT_SLOTS && rts[light_rt].created
+        && (light_solid >= 20u || (scene_lit && scene_sky && light_solid))) {
         /* a scene without a HUD, such as the start of a mission */
+        scene_lit = 1;
         const vk_draw *d = &rep_draws[light_last];
         u32 z = d->zrt < RT_SLOTS && rts[d->zrt].created ? d->zrt : light_rt;
+        if (cloud_step == 1)
+            cloud_scene(cmd, &rts[light_rt], &rts[z], d->fb_w, (u32)(d->scissor[3] + 1), fr->cloud_set);
         if (light_scene(cmd, &rts[light_rt], &rts[z], d->fb_w,
                         (u32)(d->scissor[3] + 1), fr->sea_set) == 0) stat_lit_late++;
     }

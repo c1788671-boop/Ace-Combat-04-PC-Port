@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 _, env = compiler_environment()
 (root / 'out').mkdir(exist_ok=True)
 checks = [
-    'test_visual_regression.py', 'test_sea.py',
+    'test_visual_regression.py', 'test_sea.py', 'test_cloud.py',
     'test_frame_timings.py',
     'test_ac4_audio.py', 'test_ac4_movie_audio.py', 'test_ac4_widescreen.py', 'test_ac4_texture_pool.py',
     'test_patch.py', 'check_gs_sampling.py', 'check_upload_streams.py',

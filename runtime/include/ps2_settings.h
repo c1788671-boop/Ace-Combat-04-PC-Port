@@ -43,6 +43,8 @@ typedef struct ps2_settings {
     int   deinterlace;
     int   fxaa;
     int   scene_lighting;
+    int   scene_effects;        /* explosions, smoke and trails */
+    int   scene_clouds;         /* 0 the game's own, 1..3 volumes, finer and finer */
     float sharpen;
     int   scale_filter;
     float brightness;

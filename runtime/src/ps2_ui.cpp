@@ -697,6 +697,16 @@ void tab_post() {
     if (ImGui::Checkbox("Modern lighting", &lit)) { ps2_cfg.scene_lighting = lit; gfx_changed(0); }
     help("Adds contact shadows, glow around bright areas and deeper contrast to the 3D scene. "
          "The HUD and menus are not changed. Off is the look of the original game.");
+    ImGui::BeginDisabled(!lit);
+    bool fire = ps2_cfg.scene_effects != 0;
+    if (ImGui::Checkbox("Modern explosions and smoke", &fire)) { ps2_cfg.scene_effects = fire; gfx_changed(0); }
+    help("Fire with a white-hot core that cools to red, smoke and missile trails lit by the sun, "
+         "and no hard edge where they meet an aircraft or the ground. Needs modern lighting.");
+    static const char *const CLOUD_QUALITY[] = {"Original", "Low", "Medium", "High"};
+    if (ImGui::Combo("Clouds", &ps2_cfg.scene_clouds, CLOUD_QUALITY, 4)) gfx_changed(0);
+    help("Thick clouds lit by the sun that you can fly through, in the places of the game's flat "
+         "ones. High is the sharpest and costs the graphics card the most. Needs modern lighting.");
+    ImGui::EndDisabled();
 
     ImGui::SeparatorText("Anti-aliasing and sharpness");
     bool fx = ps2_cfg.fxaa != 0;

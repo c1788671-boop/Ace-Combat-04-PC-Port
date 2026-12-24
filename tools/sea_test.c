@@ -162,7 +162,8 @@ int main(void) {
     }
     /* Sky colours: from the sky, never made up, and forgotten once it is gone. */
     {
-        ps2_sea_camera level = { 1, 533.2, MAP, 2000.0, { 0, -1, 0 }, 1.0, 320, 224 };
+        ps2_sea_camera level = { .ok = 1, .focal = 533.2, .units = MAP, .height = 2000.0, .up = { 0, -1, 0 },
+                                 .pixel_shape = 1.0, .cx = 320, .cy = 224 };
         ps2_sky_point sky[448];
         ps2_sea_uniform u;
         memset(&u, 0, sizeof u);

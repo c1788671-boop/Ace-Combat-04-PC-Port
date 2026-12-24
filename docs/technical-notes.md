@@ -255,6 +255,20 @@ General fixes that AC4 exposed:
   map (one repeat = 131072 units). Water is the part of a ground tile with half alpha. The end of
   the log counts lit scenes and those whose camera was not solved. `tools/test_sea.py` checks the
   solver. The constants were measured in mission 1.
+- **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and
+  draws that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = 5.7 /
+  distance - 8.67e-5`), and fades it out before the player reaches it. `ps2_cloud.c` turns the cards
+  into places in the world, follows them from frame to frame, and keeps one that fades nearby.
+  `cloud.frag` walks through them at up to four pixels per game pixel, whatever the internal
+  resolution; `cloud_mix.frag` lays the result over the scene. In the game the camera comes from its
+  view matrix at `0x4D0050` (one frame ahead of the picture; focal lengths at `0x4D0090` and
+  `0x4D00A4`) and the sun from `0x2A2A60`, both with y down. That matrix is checked against the
+  camera solved over the sea whenever there is one. A replay has no game memory, so it uses the
+  solved camera and a fixed sun, and keeps the game's cards where that camera is missing.
+  `tools/test_cloud.py` checks the following and the noise.
+- **Explosions and smoke** (`scene_effects`, `gsreplay --effects`): sprites with clamped textures at
+  depth 1B after the solid scene. `gs.frag` redraws them as `pc.water` says: 2 dark smoke, 3 trail,
+  4 fire. `scene_depth.frag` copies the depth first, so that they can thin out in front of things.
 
 Debug switches added: `PS2_SNAP_AT=<field>` (state snapshot at a field), `PS2_TRACE_DMA4`,
 `PS2_TRACE_MC`, `PS2_IPU_STATS`, `PS2_TRACE_AT_FIELD=<field,...>` (draw trace of the frame

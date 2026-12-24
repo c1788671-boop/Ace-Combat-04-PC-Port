@@ -1,0 +1,14 @@
+// Clouds with volume, shared by cloud.frag and cloud_mix.frag.  Lengths are metres, axes
+// east, north, up; ps2_cloud.c fills the block.
+const int MOST = 32;
+layout(set = 2, binding = 0) uniform Clouds {
+    vec4 right, down, ahead;    // the picture's axes; w: how many clouds, seconds, steps through one
+    vec4 lens;                  // focal lengths and middle, in the game's pixels
+    vec4 sun;                   // direction to the sun
+    vec4 shade, lit;            // the mission's cloud colours
+    vec4 place[MOST];           // middle, seen from the camera; w: seed
+    vec4 size[MOST];            // half sizes sideways and upwards; z: how solid, 0 to 1
+} cloud;
+
+// Distance ahead of the camera.  AC4 stores depth as z = 5.7 / distance - 8.6e-5, in units of 1 / 4.92 metre.
+float ahead_of(float z) { return z <= 1.2e-5 ? 1e6 : 5.7 / (4.92 * (z + 8.6e-5)); }

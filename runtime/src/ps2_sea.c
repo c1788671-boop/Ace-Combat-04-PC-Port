@@ -220,6 +220,11 @@ int ps2_sea_solve(const ps2_sea_point *p, u32 n, float w, float h, float aspect,
         cam->units = units;
         cam->height = up / UNITS_PER_METRE;
         memcpy(cam->up, N, sizeof N);
+        memcpy(cam->east, U, sizeof U);
+        memcpy(cam->north, V, sizeof V);
+        cam->at[0] = u->eye[0];
+        cam->at[1] = u->eye[1];
+        cam->at[2] = cam->height;
         cam->pixel_shape = shape;
         cam->cx = cx;
         cam->cy = cy;

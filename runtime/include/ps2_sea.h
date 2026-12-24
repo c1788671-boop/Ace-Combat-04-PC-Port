@@ -31,6 +31,8 @@ typedef struct {
     double units;               /* game units per map unit */
     double height;              /* metres above the sea */
     double up[3];               /* in camera axes: right, down, forward */
+    double east[3], north[3];   /* the map's two directions, likewise */
+    double at[3];               /* metres east, north and up */
     double pixel_shape;         /* width of a pixel over its height */
     double cx, cy;
 } ps2_sea_camera;
