@@ -389,6 +389,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--loud")) quiet = 0;
         else if (!strcmp(argv[i], "--census")) census = 1;
         else if (!strcmp(argv[i], "--bench")) bench = 1;
+        else if (!strcmp(argv[i], "--lighting")) ps2_cfg.scene_lighting = 1;
         else if (!strcmp(argv[i], "--widescreen")) {
             ps2_cfg.widescreen = 1;
             ps2_cfg.hud_layout = PS2_HUD_EDGES;

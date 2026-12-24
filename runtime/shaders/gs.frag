@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 layout(location = 0) in vec4 v_color;
 layout(location = 1) in vec3 v_stq;
 layout(location = 2) in float v_fog;
@@ -24,9 +25,11 @@ layout(push_constant) uniform PC {
     float point_size;
     float tex_scale;
     uint  clut_xy;
-    uint  pad;
+    uint  water;    // 1: ground tile, whose half-transparent parts are sea
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
+
+#include "sea.glsl"
 
 const uint RUV_SPRITE = 1u << 29;
 const uint RUV_CLAMP  = 1u << 30;
@@ -376,7 +379,13 @@ void main() {
         c.rgb *= 128.0 / 255.0;
     }
 
+    float water = 0.0;
+    if (pc.water != 0u) {
+        water = 1.0 - smoothstep(0.55, 0.92, c.a);
+    }
+
     if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
+    if (water > 0.0) c.rgb = mix(c.rgb, sea_tile(gl_FragCoord.xy / pc.scale, gl_FragCoord.z), water);
 
     if (ate) {
         bool pass;
@@ -391,7 +400,7 @@ void main() {
         if (afonly ? pass : (!pass && afkeep)) discard;
     }
 
-    out_blend = vec4(0.0, 0.0, 0.0, clamp(c.a, 0.0, 1.0));
+    out_blend = vec4(0.0, 0.0, 0.0, clamp(max(c.a, water), 0.0, 1.0));
     if (fba) c.a = max(c.a, 1.0);
     out_color = clamp(c, vec4(0.0), vec4(2.0));
 }

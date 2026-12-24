@@ -62,6 +62,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_hle_ac4.c
     runtime/src/ps2_video.c
     runtime/src/ps2_texpack.c
+    runtime/src/ps2_sea.c
     runtime/src/ps2_state.c
     runtime/src/ps2_capture.c
     runtime/src/ps2_statecap.c
@@ -229,12 +230,13 @@ endif()
 set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
-foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag present.vert present.frag)
+foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag light.frag sea.frag present.vert present.frag)
   add_custom_command(
     OUTPUT "${SHADER_OUT}/${SH}.spv"
     COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
             -o "${SHADER_OUT}/${SH}.spv"
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/sea.glsl"
     COMMENT "glslc ${SH}")
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")
 endforeach()

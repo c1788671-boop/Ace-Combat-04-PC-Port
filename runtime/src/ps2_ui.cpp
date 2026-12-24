@@ -692,6 +692,12 @@ void tab_rendering() {
 }
 
 void tab_post() {
+    ImGui::SeparatorText("Lighting");
+    bool lit = ps2_cfg.scene_lighting != 0;
+    if (ImGui::Checkbox("Modern lighting", &lit)) { ps2_cfg.scene_lighting = lit; gfx_changed(0); }
+    help("Adds contact shadows, glow around bright areas and deeper contrast to the 3D scene. "
+         "The HUD and menus are not changed. Off is the look of the original game.");
+
     ImGui::SeparatorText("Anti-aliasing and sharpness");
     bool fx = ps2_cfg.fxaa != 0;
     if (ImGui::Checkbox("FXAA", &fx)) { ps2_cfg.fxaa = fx; gfx_changed(0); }

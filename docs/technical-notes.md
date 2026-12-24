@@ -247,6 +247,14 @@ General fixes that AC4 exposed:
   wraps or clamps, 4x up to 512 px and 2x up to 1024, skipping textures without detail to
   gain and the narrow strips AC4 decodes past their picture (64x1024). `MAKE_HD_TEXTURES.bat`
   wraps it. With no pack and dumping off, every capture replays pixel-identical.
+- **Modern lighting** (F4, `[postfx] scene_lighting`, `gsreplay --lighting`): `light.frag` runs once
+  a frame before the first HUD draw, or at the end of the list if there is no HUD. AC4 stores depth
+  as `z = 5.7 / distance - 8.6e-5` and its fog is linear in distance, so the haze can be thinned.
+  The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees: `ps2_sea.c` solves it
+  each frame from the cloud shadow layer over the ground, whose texture positions are fixed to the
+  map (one repeat = 131072 units). Water is the part of a ground tile with half alpha. The end of
+  the log counts lit scenes and those whose camera was not solved. `tools/test_sea.py` checks the
+  solver. The constants were measured in mission 1.
 
 Debug switches added: `PS2_SNAP_AT=<field>` (state snapshot at a field), `PS2_TRACE_DMA4`,
 `PS2_TRACE_MC`, `PS2_IPU_STATS`, `PS2_TRACE_AT_FIELD=<field,...>` (draw trace of the frame

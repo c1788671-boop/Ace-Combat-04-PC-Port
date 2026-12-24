@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New option **F4 > Post-processing > Modern lighting** (`[postfx] scene_lighting`, off by
+  default): waves that move and mirror the sky on the sea, thinner haze, contact shadows, glow
+  around bright areas and deeper contrast. It is applied to the 3D scene before the HUD is drawn.
+  Tested in the first mission only. With it off, six captured scenes replay byte for byte as before.
 - Movie sound no longer skips and repeats in the intro and story cutscenes (#5). It was read by
   the audio device on the PC's clock, so when the game fell behind real time, or the device
   asked for a large block at once, playback ran into the part the game had not refilled yet. It

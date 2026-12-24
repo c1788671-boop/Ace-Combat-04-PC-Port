@@ -42,6 +42,7 @@ typedef struct ps2_settings {
     int   anisotropy;
     int   deinterlace;
     int   fxaa;
+    int   scene_lighting;
     float sharpen;
     int   scale_filter;
     float brightness;

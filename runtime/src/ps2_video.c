@@ -18,6 +18,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
+#include "ps2_sea.h"
 
 u64 ps2_kernel_vblank_count(void);
 void ps2_pad_publish(int port, const ps2_pad_state *st);
@@ -183,6 +184,7 @@ float ps2_vk_game_aspect(void) {
 }
 
 static u64 stat_selfreads;
+static u64 stat_lit, stat_lit_late;   /* scenes given modern lighting, and those of them without a HUD */
 static u64 vk_mono_ns(void);
 static u64 speed_pipe_ns, speed_pipe_n;
 static int renderer_speed_enabled(void) {
@@ -308,6 +310,10 @@ typedef struct {
     VkDeviceMemory smem;
     void *sptr;
     size_t soff, staging_capacity;
+    VkBuffer sea_buf;
+    VkDeviceMemory sea_mem;
+    void *sea_ptr;
+    VkDescriptorSet sea_set;
 } vk_frame;
 
 static SDL_Window *window;
@@ -374,15 +380,17 @@ static int depth_blit_ok;
 static u32 choose_scale(u32 need_w, u32 need_h);
 
 static VkDescriptorPool despool;
-static VkDescriptorSetLayout deslayout;
+static VkDescriptorSetLayout deslayout, sealayout;
+static VkDescriptorPool seapool;
 static VkPipelineLayout gs_layout, present_layout;
 static VkShaderModule gs_vs, gs_fs, present_vs, present_fs;
 static VkPipeline present_pipe;
-static VkShaderModule gs_zfs, colclip_fs;
-static VkPipeline colclip_pipe;
-static int zcopy_ok, colclip_ok;
+static VkShaderModule gs_zfs, colclip_fs, light_fs, sea_fs;
+static VkPipeline colclip_pipe, light_pipe, sea_pipe;
+static int zcopy_ok, colclip_ok, light_ok;
 static vk_target *cur_zt;
 static VkSampler sampler;
+static VkSampler light_sampler;   /* clamped, with every level */
 static VkSampler sampler_flat;    /* render targets: never anisotropic */
 static VkSampler sampler_point;
 static VkSampler sampler_mip;
@@ -467,7 +475,7 @@ typedef struct {
     float point_size;
     float tex_scale;
     u32   clut_xy;
-    u32   pad;
+    u32   water;
     u32   mip;
 } gs_push;
 
@@ -508,9 +516,9 @@ static int make_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
     return 0;
 }
 
-static int make_image(u32 w, u32 h, VkFormat fmt, VkImageUsageFlags usage,
-                      VkImageAspectFlags aspect, VkImage *img,
-                      VkDeviceMemory *mem, VkImageView *view) {
+static int make_image_levels(u32 w, u32 h, u32 levels, VkFormat fmt,
+                             VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                             VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
     VkImageCreateInfo ii;
     VkMemoryRequirements req;
     VkMemoryAllocateInfo ai;
@@ -529,7 +537,7 @@ static int make_image(u32 w, u32 h, VkFormat fmt, VkImageUsageFlags usage,
     ii.extent.width = w;
     ii.extent.height = h;
     ii.extent.depth = 1;
-    ii.mipLevels = 1;
+    ii.mipLevels = levels;
     ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -553,7 +561,7 @@ static int make_image(u32 w, u32 h, VkFormat fmt, VkImageUsageFlags usage,
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = fmt;
     vi.subresourceRange.aspectMask = aspect;
-    vi.subresourceRange.levelCount = 1;
+    vi.subresourceRange.levelCount = levels;
     vi.subresourceRange.layerCount = 1;
     if ((r = vkCreateImageView(dev, &vi, NULL, &tv)) != VK_SUCCESS) goto fail;
     *img = li;
@@ -565,6 +573,12 @@ fail:
     if (li) vkDestroyImage(dev, li, NULL);
     if (lm) vkFreeMemory(dev, lm, NULL);
     return -1;
+}
+
+static int make_image(u32 w, u32 h, VkFormat fmt, VkImageUsageFlags usage,
+                      VkImageAspectFlags aspect, VkImage *img,
+                      VkDeviceMemory *mem, VkImageView *view) {
+    return make_image_levels(w, h, 1, fmt, usage, aspect, img, mem, view);
 }
 
 static void barrier_fill(VkImageMemoryBarrier2 *b, VkImage img,
@@ -1806,6 +1820,12 @@ static int vk_init(void) {
     dlc.bindingCount = 1;
     dlc.pBindings = &dlb;
     VKCHK(vkCreateDescriptorSetLayout(dev, &dlc, NULL, &deslayout));
+    dlb.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    VKCHK(vkCreateDescriptorSetLayout(dev, &dlc, NULL, &sealayout));
+    psz.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    psz.descriptorCount = FRAMES_IN_FLIGHT;
+    pci.maxSets = FRAMES_IN_FLIGHT;
+    VKCHK(vkCreateDescriptorPool(dev, &pci, NULL, &seapool));
 
     pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     pcr.offset = 0;
@@ -1814,7 +1834,7 @@ static int vk_init(void) {
     plc.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     {   VkDescriptorSetLayout sl[4];
         sl[0] = deslayout; sl[1] = deslayout;
-        sl[2] = deslayout;   /* unused, keeps clutrt at set 3 */
+        sl[2] = sealayout;   /* the modern sea (sea.glsl) */
         sl[3] = deslayout;   /* render target holding a CLUT (gs.frag clutrt) */
         plc.setLayoutCount = 4;
         plc.pSetLayouts = sl;
@@ -1859,6 +1879,9 @@ static int vk_init(void) {
             ms.maxAnisotropy = want < max_aniso ? want : max_aniso;
         }
         VKCHK(vkCreateSampler(dev, &ms, NULL, &sampler_mip));
+        ms.addressModeU = ms.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        ms.anisotropyEnable = VK_FALSE;
+        VKCHK(vkCreateSampler(dev, &ms, NULL, &light_sampler));
     }
 
     snprintf(spv, sizeof(spv), "%s/gs.vert.spv", base);
@@ -1877,6 +1900,10 @@ static int vk_init(void) {
     gs_zfs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/colclip.frag.spv", base);
     colclip_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/light.frag.spv", base);
+    light_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/sea.frag.spv", base);
+    sea_fs = load_spv(spv);
     zcopy_ok = gs_zfs != VK_NULL_HANDLE;
     {   VkFormatProperties fp;
         VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
@@ -1933,6 +1960,33 @@ static int vk_init(void) {
                         &frames[i].sbuf, &frames[i].smem, &frames[i].sptr) != 0)
             return -1;
         frames[i].staging_capacity = 16u << 20;
+        {
+            VkDescriptorSetAllocateInfo ai;
+            VkDescriptorBufferInfo bi;
+            VkWriteDescriptorSet w;
+            if (make_buffer(sizeof(ps2_sea_uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            &frames[i].sea_buf, &frames[i].sea_mem, &frames[i].sea_ptr) != 0)
+                return -1;
+            memset(frames[i].sea_ptr, 0, sizeof(ps2_sea_uniform));
+            memset(&ai, 0, sizeof ai);
+            ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            ai.descriptorPool = seapool;
+            ai.descriptorSetCount = 1;
+            ai.pSetLayouts = &sealayout;
+            VKCHK(vkAllocateDescriptorSets(dev, &ai, &frames[i].sea_set));
+            memset(&bi, 0, sizeof bi);
+            bi.buffer = frames[i].sea_buf;
+            bi.range = sizeof(ps2_sea_uniform);
+            memset(&w, 0, sizeof w);
+            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet = frames[i].sea_set;
+            w.descriptorCount = 1;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            w.pBufferInfo = &bi;
+            vkUpdateDescriptorSets(dev, 1, &w, 0, NULL);
+        }
     }
 
     if (make_image(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
@@ -2049,6 +2103,34 @@ static int vk_init(void) {
                 ps2_log("vk: wrapping blends will clamp -- resolve pipeline failed");
             }
         }
+        if (light_fs && sea_fs) {
+            VkPipelineDepthStencilStateCreateInfo ds;
+            VkFormat rgba8 = VK_FORMAT_R8G8B8A8_UNORM;
+            st[1].module = light_fs;
+            rci.pColorAttachmentFormats = &rgba8;
+            rci.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
+            gp.pDepthStencilState = NULL;
+            gp.layout = gs_layout;
+            light_ok = vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                                 &light_pipe) == VK_SUCCESS;
+            memset(&ds, 0, sizeof(ds));
+            ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+            ds.maxDepthBounds = 1.0f;
+            st[1].module = sea_fs;
+            rci.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+            gp.pDepthStencilState = &ds;
+            cba.blendEnable = VK_TRUE;
+            cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cba.colorBlendOp = VK_BLEND_OP_ADD;
+            cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.alphaBlendOp = VK_BLEND_OP_ADD;
+            cba.colorWriteMask = 0x7;
+            if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                          &sea_pipe) != VK_SUCCESS) light_ok = 0;
+        }
+        if (!light_ok) ps2_log("vk: modern lighting is not available");
     }
     return 0;
 }
@@ -2667,6 +2749,345 @@ static void reserve_texture_staging(vk_frame *fr) {
     ps2_log("vk: texture staging grew to %zu MB", capacity >> 20);
 }
 
+/* Modern lighting (light.frag): once the game has drawn its 3D scene and is
+   about to draw the HUD, the scene is copied with a chain of half-size copies
+   for the glow, and drawn back over itself with contact shadows from the depth
+   buffer.  Leaves no target selected. */
+#define LIGHT_LEVELS 8u
+static VkImage light_img;
+static VkDeviceMemory light_mem;
+static VkImageView light_view;
+static VkDescriptorSet light_set;
+static u32 light_w, light_h;
+
+static int light_prepare(void) {
+    u32 w = rt_w * rt_scale, h = rt_h * rt_scale;
+    if (light_img && light_w == w && light_h == h) return 0;
+    if (light_img) {
+        vkDeviceWaitIdle(dev);
+        vkDestroyImageView(dev, light_view, NULL);
+        vkDestroyImage(dev, light_img, NULL);
+        vkFreeMemory(dev, light_mem, NULL);
+        light_img = VK_NULL_HANDLE;
+    }
+    if (make_image_levels(w, h, LIGHT_LEVELS, VK_FORMAT_R8G8B8A8_UNORM,
+                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                          | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT,
+                          &light_img, &light_mem, &light_view) != 0) {
+        light_ok = 0;
+        return -1;
+    }
+    light_w = w;
+    light_h = h;
+    if (light_set) rebind_set_s(light_set, light_view, light_sampler);
+    else light_set = alloc_set_s(light_view, light_sampler);
+    return light_set ? 0 : -1;
+}
+
+/* t: the scene; zt: its depth, not yet written to by the HUD. */
+static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
+                       u32 used_w, u32 used_h, VkDescriptorSet sea_set) {
+    VkImageMemoryBarrier2 b[2];
+    VkRenderingAttachmentInfo col;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    VkRect2D sc;
+    VkDescriptorSet sets[3];
+    struct { float area[4]; } lp;
+    u32 k;
+    if (light_prepare() != 0) return -1;
+    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    barrier_fill(&b[0], t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+                 t->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    barrier_fill(&b[1], light_img, VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    b[1].subresourceRange.levelCount = LIGHT_LEVELS;
+    barrier_flush(cmd, b, 2);
+    for (k = 0; k < LIGHT_LEVELS; k++) {
+        VkImageBlit r;
+        u32 from = k ? k - 1u : 0u;
+        memset(&r, 0, sizeof r);
+        r.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        r.srcSubresource.mipLevel = from;
+        r.srcSubresource.layerCount = 1;
+        r.dstSubresource = r.srcSubresource;
+        r.dstSubresource.mipLevel = k;
+        r.srcOffsets[1].x = light_w >> from ? (s32)(light_w >> from) : 1;
+        r.srcOffsets[1].y = light_h >> from ? (s32)(light_h >> from) : 1;
+        r.srcOffsets[1].z = 1;
+        r.dstOffsets[1].x = light_w >> k ? (s32)(light_w >> k) : 1;
+        r.dstOffsets[1].y = light_h >> k ? (s32)(light_h >> k) : 1;
+        r.dstOffsets[1].z = 1;
+        vkCmdBlitImage(cmd, k ? light_img : t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       light_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r,
+                       k ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        barrier_fill(&b[0], light_img, VK_IMAGE_ASPECT_COLOR_BIT,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        b[0].subresourceRange.baseMipLevel = k;
+        barrier_flush(cmd, b, 1);
+    }
+    barrier_fill(&b[0], light_img, VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    b[0].subresourceRange.levelCount = LIGHT_LEVELS;
+    barrier_fill(&b[1], t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    barrier_flush(cmd, b, 2);
+    t->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (zt->dlayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        barrier(cmd, zt->depth, VK_IMAGE_ASPECT_DEPTH_BIT,
+                zt->dlayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        zt->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    memset(&vp, 0, sizeof vp);
+    vp.width = (float)light_w;
+    vp.height = (float)light_h;
+    vp.maxDepth = 1.0f;
+    memset(&sc, 0, sizeof sc);
+    sc.extent.width = (used_w < rt_w ? used_w : rt_w) * rt_scale;
+    sc.extent.height = (used_h < rt_h ? used_h : rt_h) * rt_scale;
+    memset(&lp, 0, sizeof lp);
+    lp.area[0] = (float)sc.extent.width / (float)light_w;
+    lp.area[1] = (float)sc.extent.height / (float)light_h;
+    /* the used part fills a screen of the game's shape */
+    lp.area[2] = ps2_vk_game_aspect() * (float)sc.extent.height / (float)sc.extent.width;
+    lp.area[3] = log2f((float)rt_scale);
+
+    memset(&col, 0, sizeof col);
+    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    col.imageView = t->cview;
+    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    col.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = light_w;
+    ri.renderArea.extent.height = light_h;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &col;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, light_pipe);
+    sets[0] = light_set;
+    sets[1] = zt->dset;
+    sets[2] = sea_set;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
+    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof lp, &lp);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    barrier(cmd, t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    /* the whole picture changed: the next self-read copies all of it */
+    t->snap_valid = 0;
+    t->sdx0 = t->sdy0 = 0;
+    t->sdx1 = (s32)rt_w;
+    t->sdy1 = (s32)rt_h;
+    stat_lit++;
+    return 0;
+}
+
+/* What a draw is to the lighting pass: LIGHT_NEW starts a scene (a clear
+   or sky at the farthest depth, over everything), LIGHT_SOLID is part of it, LIGHT_HUD lies on top
+   of it at the nearest depth. */
+enum { LIGHT_OTHER, LIGHT_NEW, LIGHT_SOLID, LIGHT_HUD };
+static int light_kind(const vk_draw *d) {
+    float z0 = 2.0f, z1 = -1.0f, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    u32 k, test = d->depth & 3u, write = (d->depth >> 2) & 1u;
+    if (d->tex_rt || d->tex_self || d->fb_w < 480u || d->rt >= RT_SLOTS || !d->count
+        || d->first > rep_nverts || d->count > rep_nverts - d->first) return LIGHT_OTHER;
+    for (k = d->first; k < d->first + d->count; k++) {
+        const ps2_vk_vertex *v = &rep_verts[k];
+        if (v->z < z0) z0 = v->z;
+        if (v->z > z1) z1 = v->z;
+        if (v->x < x0) x0 = v->x;
+        if (v->x > x1) x1 = v->x;
+        if (v->y < y0) y0 = v->y;
+        if (v->y > y1) y1 = v->y;
+    }
+    if (test == 1u) {
+        if (write && z1 < 1.2e-5f && x1 - x0 >= (float)d->fb_w - 1.0f && y1 - y0 >= 400.0f)
+            return LIGHT_NEW;
+        return !write && z0 >= 0.99999f ? LIGHT_HUD : LIGHT_OTHER;
+    }
+    return write && z0 > 0.0f && z1 < 0.99999f ? LIGHT_SOLID : LIGHT_OTHER;
+}
+
+/* Modern sea (ps2_sea.c, sea.glsl).  AC4 draws the ground as tiles whose
+   textures are half transparent where there is water, and again with drifting
+   cloud shadows, whose texture positions are positions on the map. */
+static int sea_ready;       /* this frame's camera is solved */
+static int sea_far;         /* the sea goes on beyond the tiles */
+static u64 stat_sea, stat_sea_lost;
+
+static int sea_ground(const vk_draw *d) {
+    return d->topology == PS2_VK_TRIANGLES && d->wrap == 10u && d->blend == 0x144u
+        && (d->depth & 7u) == 7u && d->tex != 0xFFFF && !d->tex_rt && d->fb_w >= 480u;
+}
+
+/* The game's fog grows in a straight line with distance; the line is fitted to
+   the vertices of the scene, whose fog and 1/distance (q) are both known. */
+static struct { double n, d, f, dd, df; u32 color; } light_fog;
+
+static void light_fog_add(const vk_draw *d) {
+    const ps2_vk_vertex *v = &rep_verts[d->first];
+    double dist, f = 1.0 - v->fog;
+    if (!(f > 0.02 && f < 0.98) || !(v->q > 0.0f) || !(v->z > 0.0f)) return;
+    dist = 5.7 / (v->z + 8.6e-5);
+    light_fog.n += 1.0;
+    light_fog.d += dist;
+    light_fog.f += f;
+    light_fog.dd += dist * dist;
+    light_fog.df += dist * f;
+    light_fog.color = d->fogcol;
+}
+
+/* The game's glitter on the water: added where the ground tiles left the
+   alpha of water. */
+static int sea_sparkle(const vk_draw *d) {
+    return d->date && d->blend == 0x158u && d->tex != 0xFFFF && !d->tex_rt && d->wrap == 0u
+        && d->fb_w >= 480u && d->count > 6u;
+}
+
+/* The game's haze curtain: flat sheets in the horizon's colours that hide where
+   the ground tiles end. */
+static int sea_curtain(const vk_draw *d) {
+    const ps2_vk_vertex *v = &rep_verts[d->first];
+    return d->blend == 0x164u && d->tex == 0xFFFF && !d->tex_rt && d->fb_w >= 480u
+        && d->count >= 3u && v[0].z == v[d->count - 1u].z && v[0].z > 8e-6f && v[0].z < 2e-5f;
+}
+
+/* 1 if the first triangle of a ground tile shows water in its middle, 0 if
+   land, -1 if unknown.  The tile's texture has half the alpha of land there. */
+static int sea_tile_water(const vk_draw *d) {
+    const ps2_vk_vertex *v = &rep_verts[d->first];
+    const vk_texture *t = d->tex < ntextures ? &textures[d->tex] : NULL;
+    float q = v[0].q + v[1].q + v[2].q;
+    s32 x, y;
+    u32 a;
+    if (!t || !t->rgba || !(q > 0.0f)) return -1;
+    x = (s32)((v[0].s + v[1].s + v[2].s) / q * d->tex_w);
+    y = (s32)((v[0].t + v[1].t + v[2].t) / q * d->tex_h);
+    if (x < d->minu) x = d->minu;
+    if (x > d->maxu) x = d->maxu;
+    if (y < d->minv) y = d->minv;
+    if (y > d->maxv) y = d->maxv;
+    if (x < 0 || y < 0 || (u32)x >= t->w || (u32)y >= t->h) return -1;
+    a = t->rgba[((size_t)(u32)y * t->w + (u32)x) * 4u + 3u];
+    return a > 90u && a < 170u;
+}
+
+/* Reads this frame's camera, sky, fog and water from its draws. */
+static void sea_prepare(vk_frame *fr) {
+    static ps2_sea_point points[8192];
+    static ps2_sky_point sky[2048];
+    static ps2_sea_uniform uniform;
+    ps2_sea_camera cam;
+    u32 i, k, n = 0, ns = 0, ground = 0, wet = 0, known = 0;
+    static float ocean = -1.0f;
+    const vk_draw *view = NULL;
+    sea_ready = 0;
+    memset(&light_fog, 0, sizeof light_fog);
+    if (!ps2_cfg.scene_lighting || !light_ok || !fr->sea_set) return;
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if (d->first > rep_nverts || d->count > rep_nverts - d->first) continue;
+        if (light_kind(d) == LIGHT_SOLID) light_fog_add(d);
+        if (sea_ground(d)) {
+            int w = d->count >= 3u ? sea_tile_water(d) : -1;
+            if (w >= 0) { known++; wet += (u32)w; }
+            ground++;
+            view = d;
+            continue;
+        }
+        if (d->topology != PS2_VK_TRIANGLES || d->fb_w < 480u) continue;
+        if (d->tex_rt && !d->tex_self && d->wrap == 15u && d->blend == 0x144u && (d->depth & 7u) == 2u) {
+            for (k = d->first; k < d->first + d->count && n < 8192u; k++) {
+                const ps2_vk_vertex *v = &rep_verts[k];
+                if (!(v->q > 0.0f) || !(v->z > 0.0f)) continue;
+                points[n].x = v->x; points[n].y = v->y;
+                points[n].s = v->s; points[n].t = v->t; points[n].q = v->q;
+                n++;
+            }
+        } else if ((d->depth & 7u) == 5u && !d->tex_rt && d->tex == 0xFFFF) {
+            for (k = d->first; k < d->first + d->count && ns < 2048u; k++) {
+                const ps2_vk_vertex *v = &rep_verts[k];
+                if (!(v->z > 5e-6f && v->z < 1.2e-5f)) continue;
+                sky[ns].x = v->x; sky[ns].y = v->y;
+                sky[ns].r = v->r / 255.0f; sky[ns].g = v->g / 255.0f; sky[ns].b = v->b / 255.0f;
+                ns++;
+            }
+        }
+    }
+    memset(uniform.fog, 0, sizeof uniform.fog);
+    memset(uniform.view, 0, sizeof uniform.view);
+    uniform.eye[3] = 0.0f;
+    uniform.view[2] = (float)rt_scale;
+    {   double spread = light_fog.n * light_fog.dd - light_fog.d * light_fog.d;
+        double slope = light_fog.n >= 8.0 && spread > 1.0
+                     ? (light_fog.n * light_fog.df - light_fog.d * light_fog.f) / spread : 0.0;
+        if (slope > 0.0) {
+            uniform.fog[0] = (float)(light_fog.color & 0xFFu) / 255.0f;
+            uniform.fog[1] = (float)((light_fog.color >> 8) & 0xFFu) / 255.0f;
+            uniform.fog[2] = (float)((light_fog.color >> 16) & 0xFFu) / 255.0f;
+            uniform.fog[3] = 1.0f;
+            uniform.view[0] = (float)slope;
+            uniform.view[1] = (float)((light_fog.f - slope * light_fog.d) / light_fog.n);
+        }
+    }
+    memcpy(fr->sea_ptr, &uniform, sizeof uniform);
+    memset(&cam, 0, sizeof cam);
+    if (!ground || !ns) {       /* the opening draws its sky another way: leave its sea alone */
+        ps2_sea_sky(&cam, sky, 0, &uniform);
+        return;
+    }
+    if (known >= 8u) {
+        float share = (float)wet / (float)known;
+        ocean = ocean < 0.0f ? share : ocean + 0.03f * (share - ocean);
+    }
+    {   float s = (ocean - 0.3f) / 0.3f;        /* mostly land: no sea beyond the tiles */
+        s = s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
+        uniform.view[3] = s * s * (3.0f - 2.0f * s);
+        sea_far = s > 0.5f;
+    }
+    if (!ps2_sea_solve(points, n, (float)view->fb_w, (float)(view->scissor[3] + 1),
+                       ps2_vk_game_aspect(), &cam, &uniform)) {
+        if (stat_sea_lost++ % 16u == 0u)
+            ps2_log("sea: camera not solved from %u points of %u ground draws (field %llu)", n, ground,
+                    (unsigned long long)ps2_kernel_vblank_count());
+        return;
+    }
+    if (!ps2_sea_sky(&cam, sky, ns, &uniform)) return;
+    ps2_sea_waves((double)ps2_kernel_vblank_count() / 59.94, &uniform);
+    memcpy(fr->sea_ptr, &uniform, sizeof uniform);
+    if (trace_frame && stat_frames == trace_frame)
+        ps2_log("sea: %u points, focal %.1f, %.0f units a map, %.0f m up at %.0f, %.0f, water %u of %u",
+                n, cam.focal, cam.units, cam.height, uniform.eye[0], uniform.eye[1], wet, known);
+    stat_sea++;
+    sea_ready = 1;
+}
+
 static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     VkViewport vp;
     u32 i;
@@ -2674,12 +3095,14 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     u32 cur_fb_w = 0;
     int cur_rt = -1, cur_zrt = -1;
     int clip_open = 0;
+    /* the scene being drawn, its solid draws so far, and the last of them */
+    u32 light_rt = RT_SLOTS, light_solid = 0, light_last = 0;
     VkPipeline bound_pipe = VK_NULL_HANDLE;
     VkDescriptorSet bound_sets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet bound_clut = VK_NULL_HANDLE;
     VkRect2D bound_sc = {{0, 0}, {0, 0}};
     gs_push bound_pc;
-    int have_sc = 0, have_pc = 0;
+    int have_sc = 0, have_pc = 0, have_sea = 0, far_sea = 0;
     u32 bound_fix = ~0u;
     int vb = 0;
     float line_w = (float)rt_scale, point_sz = (float)rt_scale;
@@ -2700,6 +3123,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
     }
     reserve_texture_staging(fr);
+    sea_prepare(fr);
     for (i = 0; i < rep_ndraws; i++) {
         u16 ti = rep_draws[i].tex;
         if (ti != 0xFFFF && ti < ntextures) {
@@ -2781,6 +3205,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 && (sf < 0 || (u32)sf == d->frag_flags)
                 && (st < 0 || (u32)st == d->tex_rt)) continue;
         }
+        if (sea_ready && (sea_sparkle(d) || (sea_far && sea_curtain(d)))) continue;
         VkDescriptorSet set = white_set;
         VkRect2D sc;
         gs_push pc;
@@ -2798,9 +3223,36 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             bound_clut = VK_NULL_HANDLE;
             have_sc = 0;
             have_pc = 0;
+            have_sea = 0;
             bound_fix = ~0u;
             cur_fb_w = 0;
             vb = 0;
+        }
+        if (ps2_cfg.scene_lighting && light_ok) {
+            int kind = light_kind(d);
+            if (kind == LIGHT_NEW) {
+                light_rt = d->rt;
+                light_solid = 0;
+                far_sea = sea_ready;
+            }
+            else if (kind == LIGHT_SOLID && d->rt == light_rt) {
+                light_solid++;
+                light_last = i;
+            }
+            else if (kind == LIGHT_HUD && d->rt == light_rt && !clip_open) {
+                if (light_solid >= 20u && rts[d->rt].created && rts[zrt].created
+                    && light_scene(cmd, &rts[d->rt], &rts[zrt], d->fb_w,
+                                   (u32)(d->scissor[3] + 1), fr->sea_set) == 0) {
+                    cur_rt = cur_zrt = -1;
+                    bound_pipe = VK_NULL_HANDLE;
+                    bound_sets[0] = bound_sets[1] = VK_NULL_HANDLE;
+                    bound_clut = VK_NULL_HANDLE;
+                    have_sc = 0;
+                    have_pc = 0;
+                    have_sea = 0;
+                }
+                light_rt = RT_SLOTS;    /* once a scene */
+            }
         }
         if (d->rt < RT_SLOTS && rts[d->rt].created
             && ((int)d->rt != cur_rt || (int)zrt != cur_zrt)) {
@@ -2929,7 +3381,14 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             }
         }
 
+        if (!have_sea) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    gs_layout, 2, 1, &fr->sea_set, 0, NULL);
+            have_sea = 1;
+        }
+
         memset(&pc, 0, sizeof(pc));
+        pc.water = sea_ready && sea_ground(d);
         pc.scale = (float)rt_scale;
         pc.point_size = point_sz;
         pc.inv_size[0] = 2.0f / (float)rt_w;
@@ -3029,9 +3488,27 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
         vkCmdDraw(cmd, d->count, 1, d->first, 0);
         stat_draws++;
+        if (far_sea && !clip_open) {        /* right over the sky */
+            sc.offset.x = sc.offset.y = 0;
+            sc.extent.width = (d->fb_w < rt_w ? d->fb_w : rt_w) * rt_scale;
+            sc.extent.height = ((u32)(d->scissor[3] + 1) < rt_h ? (u32)(d->scissor[3] + 1) : rt_h) * rt_scale;
+            vkCmdSetScissor(cmd, 0, 1, &sc);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sea_pipe);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            bound_pipe = VK_NULL_HANDLE;
+            have_sc = 0;
+            far_sea = 0;
+        }
     }
 
     if (clip_open) colclip_resolve(cmd, &rts[cur_rt], &rts[cur_zrt]);
+    if (light_rt < RT_SLOTS && light_solid >= 20u && rts[light_rt].created) {
+        /* a scene without a HUD, such as the start of a mission */
+        const vk_draw *d = &rep_draws[light_last];
+        u32 z = d->zrt < RT_SLOTS && rts[d->zrt].created ? d->zrt : light_rt;
+        if (light_scene(cmd, &rts[light_rt], &rts[z], d->fb_w,
+                        (u32)(d->scissor[3] + 1), fr->sea_set) == 0) stat_lit_late++;
+    }
     if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
     stat_verts += rep_nverts;
 }
@@ -5088,6 +5565,10 @@ void ps2_video_report(void) {
     if (stat_selfreads)
         ps2_log("vk: %llu draws read back the target they were drawing into",
                 (unsigned long long)stat_selfreads);
+    if (stat_lit)
+        ps2_log("vk: modern lighting in %llu scenes, %llu of them without a HUD; sea in %llu, camera not solved in %llu",
+                (unsigned long long)stat_lit, (unsigned long long)stat_lit_late,
+                (unsigned long long)stat_sea, (unsigned long long)stat_sea_lost);
     if (stat_dropped)
         ps2_log("vk: %llu fields dropped (replaced by a newer one before the "
                 "renderer took them)", (unsigned long long)stat_dropped);
