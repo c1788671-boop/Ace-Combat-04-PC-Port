@@ -31,7 +31,7 @@ void ps2_pad_publish(int port, const ps2_pad_state *st);
 #define VK_TEX_BYTES    (512u << 20)
 
 /* the uniform block of sea.glsl */
-typedef struct { ps2_sea_uniform sea; ps2_craft_uniform craft; } scene_uniform;
+typedef struct { ps2_sea_uniform sea; ps2_craft_uniform craft; ps2_glass_uniform glass; } scene_uniform;
 
 typedef struct {
     u32 seq;
@@ -2840,6 +2840,8 @@ static int light_prepare(void) {
     return light_set ? 0 : -1;
 }
 
+static VkDescriptorSet cloud_cover;     /* what the clouds leave to be seen of this scene; 0 without clouds */
+
 /* t: the scene; zt: its depth, not yet written to by the HUD. */
 static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
                        u32 used_w, u32 used_h, VkDescriptorSet sea_set) {
@@ -2848,8 +2850,8 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     VkRenderingInfo ri;
     VkViewport vp;
     VkRect2D sc;
-    VkDescriptorSet sets[3];
-    struct { float area[4]; } lp;
+    VkDescriptorSet sets[4];
+    struct { float area[4], clouded; } lp;
     u32 k;
     if (light_prepare() != 0) return -1;
     if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
@@ -2923,6 +2925,7 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     /* the used part fills a screen of the game's shape */
     lp.area[2] = ps2_vk_game_aspect() * (float)sc.extent.height / (float)sc.extent.width;
     lp.area[3] = log2f((float)rt_scale);
+    lp.clouded = cloud_cover ? 1.0f : 0.0f;
 
     memset(&col, 0, sizeof col);
     col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -2944,7 +2947,8 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     sets[0] = light_set;
     sets[1] = zt->dset;
     sets[2] = sea_set;
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
+    sets[3] = cloud_cover ? cloud_cover : light_set;    /* not read without clouds */
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 4, sets, 0, NULL);
     vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof lp, &lp);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -3219,22 +3223,57 @@ static u32 cloud_gather(ps2_cloud_card *out, u32 most, float *w, float *h, ps2_c
 #define GAME_LENS_X 0x4D0090u
 #define GAME_LENS_Y 0x4D00A4u
 #define GAME_SUN 0x2A2A60u
+#define GAME_CRAFT 0x4CFF90u            /* the aircraft that is flown or watched: x, y, z, 1, pitch, yaw, roll */
+static double scene_craft[3][3];        /* its right, down and nose in the picture's axes */
+
+/* The same for a camera of the game, just read. */
+static void craft_seen(const ps2_cloud_camera *cam, double out[3][3]) {
+    const float *g = (const float *)(ps2_ram + GAME_CRAFT);
+    double ca, sa, cb, sb, cc, sc, a[3][3], gap = 0.0;
+    int i, k;
+    for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) out[i][k] = i == k;
+    if (!cam->ok) return;
+    for (i = 0; i < 7; i++) if (!isfinite(g[i])) return;
+    /* game axes: x east, y down, z north */
+    gap = fmax(gap, fabs(cam->at[0] - g[0] / 4.92));
+    gap = fmax(gap, fabs(cam->at[1] - g[2] / 4.92));
+    gap = fmax(gap, fabs(cam->at[2] + g[1] / 4.92));
+    if (gap > 30.0) return;
+    ca = cos(g[4]); sa = sin(g[4]); cb = cos(g[5]); sb = sin(g[5]); cc = cos(g[6]); sc = sin(g[6]);
+    a[0][0] = cb * cc + sb * sa * sc;  a[0][2] = -ca * sc; a[0][1] = -sb * cc + cb * sa * sc;
+    a[1][0] = -cb * sc + sb * sa * cc; a[1][2] = -ca * cc; a[1][1] = sb * sc + cb * sa * cc;
+    a[2][0] = sb * ca;                 a[2][2] = sa;       a[2][1] = cb * ca;
+    for (i = 0; i < 3; i++) {
+        out[i][0] = a[i][0] * cam->right[0] + a[i][1] * cam->right[1] + a[i][2] * cam->right[2];
+        out[i][1] = a[i][0] * cam->down[0] + a[i][1] * cam->down[1] + a[i][2] * cam->down[2];
+        out[i][2] = a[i][0] * cam->ahead[0] + a[i][1] * cam->ahead[1] + a[i][2] * cam->ahead[2];
+    }
+}
+
 static int cloud_camera(float w, float h, ps2_cloud_camera *cam) {
     static ps2_cloud_camera kept[3];
+    static double craft[3][3][3];
     static u32 back = 1, wrong;
     ps2_cloud_camera solved;
     u32 k;
     kept[2] = kept[1];
     kept[1] = kept[0];
     kept[0].ok = 0;
+    memmove(craft[1], craft[0], 2 * sizeof craft[0]);
     if (ps2_ram)
         ps2_cloud_game_camera((const float *)(ps2_ram + GAME_VIEW), *(const float *)(ps2_ram + GAME_LENS_X),
                               *(const float *)(ps2_ram + GAME_LENS_Y), w, h, &kept[0]);
+    if (ps2_ram) craft_seen(&kept[0], craft[0]);
+    memcpy(scene_craft, craft[back], sizeof scene_craft);
     if (sea_cam.ok) {
         ps2_cloud_sea_camera(&sea_cam, &solved);
         for (k = 0; k < 3; k++) {
             u32 try = (back + k) % 3u;
-            if (kept[try].ok && ps2_cloud_camera_gap(&kept[try], &solved) < 0.006) { back = try; break; }
+            if (kept[try].ok && ps2_cloud_camera_gap(&kept[try], &solved) < 0.006) {
+                back = try;
+                memcpy(scene_craft, craft[back], sizeof scene_craft);
+                break;
+            }
         }
         if (k < 3) wrong = 0;
         else if (wrong < 1000u) wrong++;
@@ -3267,15 +3306,18 @@ static u32 effect_kind(const vk_draw *d) {
 
 static ps2_cloud_camera scene_cam;      /* the picture's camera */
 static float scene_sun[4];              /* direction to the sun, east, north, up; w: 1 when ready */
+static ps2_cloud_sky sky;
+static ps2_cloud_flight flight;
+static int flight_on;                   /* the clouds act on the aircraft flown */
+static u8 *noise_kept;                  /* the values of noise_img */
 
 static void cloud_prepare(vk_frame *fr) {
-    static ps2_cloud_sky sky;
     static ps2_cloud_uniform u;
     static float w = 512.0f, h = 448.0f;
     ps2_cloud_card cards[64];
     ps2_cloud_camera cam;
     u32 n;
-    cloud_ready = 0;
+    cloud_ready = flight_on = 0;
     cloud_count = 0;
     effect_sun[3] = scene_sun[3] = 0.0f;
     if (!ps2_cfg.scene_lighting || !light_ok
@@ -3318,6 +3360,11 @@ static void cloud_prepare(vk_frame *fr) {
     stat_cloud_cards += n;
     stat_clouds += cloud_count;
     u.down[3] = (float)fmod((double)ps2_kernel_vblank_count() / 59.94, 6000.0);
+    flight_on = ps2_cfg.scene_flight != 0;
+    u.lit[3] = flight_on ? 1.0f : 0.0f;
+    u.sun[3] = (float)flight.way[0];
+    u.shade[3] = (float)flight.way[1];
+    u.depth[3] = (float)flight.way[2];
     u.ahead[3] = ps2_cfg.scene_clouds == 1 ? 20.0f : ps2_cfg.scene_clouds == 2 ? 30.0f : 44.0f;
     memcpy(fr->cloud_ptr, &u, sizeof u);
 }
@@ -3356,7 +3403,12 @@ static int noise_make(void) {
     if (make_buffer(4u * n * n * n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                     &noise_buf, &noise_bmem, &noise_ptr) != 0) return -1;
-    ps2_cloud_noise(noise_ptr);
+    if (!noise_kept) {
+        noise_kept = malloc(4u * n * n * n);
+        if (!noise_kept) return -1;
+        ps2_cloud_noise(noise_kept);
+    }
+    memcpy(noise_ptr, noise_kept, 4u * n * n * n);
     noise_set = alloc_set_s(noise_view, sampler_mip);
     return noise_set ? 0 : -1;
 }
@@ -3469,6 +3521,7 @@ static int cloud_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt, u32 use
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
         noise_there = 1;
     }
+    cloud_cover = cloud_img_set;
     scene_depth_readable(cmd, zt);
     barrier(cmd, cloud_img, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -3686,6 +3739,20 @@ static int craft_solid(const vk_draw *d) {
     return 0;
 }
 
+/* From the pilot's seat: solid parts very close by. */
+static int seat_view(void) {
+    u32 i, n = 0;
+    for (i = 0; i < rep_ndraws && n < 3u; i++)
+        if (craft_solid(&rep_draws[i]) && rep_verts[rep_draws[i].first].z > 0.4f
+            && rep_verts[rep_draws[i].first].z < 0.9999f) n++;
+    return n >= 3u;
+}
+
+/* The canopy's glass, drawn over everything seen through it. */
+static int seat_glass(const vk_draw *d) {
+    return d->blend == 0x144u && craft_solid(d) && rep_verts[d->first].z > 0.1f && rep_verts[d->first].z < 0.9999f;
+}
+
 static int craft_shine(const vk_draw *d, const vk_draw *base) {
     return (d->blend == 0x158u || d->blend == 0x168u) && !(d->frag_flags & 0xFFFFu) && !d->wrap
         && d->count == base->count && d->rt == base->rt && d->topology == base->topology
@@ -3695,6 +3762,63 @@ static int craft_shine(const vk_draw *d, const vk_draw *base) {
 
 static u32 snorm2(float a, float b) {
     return ((u32)(s32)lrintf(a * 32767.0f) & 0xFFFFu) | (u32)(s32)lrintf(b * 32767.0f) << 16;
+}
+
+static int scene_seat;                  /* the picture is seen from the pilot's seat */
+
+/* Water on the canopy, and the clouds' shadow on it. */
+static void flight_prepare(vk_frame *fr) {
+    ps2_glass_uniform u;
+    if (!fr->sea_set) return;
+    memset(&u, 0, sizeof u);
+    if (flight_on && noise_kept) {
+        double craft[3][3];
+        int k, c;
+        ps2_cloud_fly(&flight, &sky, noise_kept, scene_cam.at, scene_sun, (double)ps2_kernel_vblank_count() / 59.94);
+        for (k = 0; k < 3; k++) for (c = 0; c < 3; c++)
+            craft[k][c] = scene_craft[k][0] * scene_cam.right[c] + scene_craft[k][1] * scene_cam.down[c]
+                        + scene_craft[k][2] * scene_cam.ahead[c];
+        ps2_cloud_glass(&flight, &scene_cam, (const double (*)[3])craft, scene_sun, &u);
+        if (!scene_seat) u.wind[3] = 0.0f;        /* no glass in this view */
+        u.area[0] = 2.0f * (float)scene_cam.cx;
+        u.area[1] = 2.0f * (float)scene_cam.cy;
+        u.area[2] = 0.06f;
+        if (trace_frame && stat_frames == trace_frame)
+            ps2_log("flight: cloud %.2f sun %.2f wet %.2f run %.2f, %.0f m/s, seat %d", flight.inside, flight.light,
+                    flight.wet, flight.run, flight.speed, scene_seat);
+    }
+    memcpy((u8 *)fr->sea_ptr + offsetof(scene_uniform, glass), &u, sizeof u);
+}
+
+/* The cockpit, and aircraft with the game's own light, are lit at their corners: darkens those
+   when a cloud stands before the sun. */
+static void flight_shade(vk_frame *fr) {
+    float dim, shine;
+    u32 i, k;
+    if (!flight_on || !noise_kept || flight.light > 0.995f) return;
+    shine = 0.25f + 0.75f * flight.light;
+    dim = 0.72f + 0.28f * flight.light;
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        ps2_vk_vertex *v;
+        float by = dim;
+        if (craft_ready && craft_mark[i]) continue;
+        if (!craft_solid(d)) {
+            const ps2_vk_vertex *c;
+            if ((d->blend != 0x158u && d->blend != 0x168u) || d->topology != PS2_VK_TRIANGLES || d->wrap || d->fb_w < 480u
+                || !d->count || d->first > rep_nverts || d->count > rep_nverts - d->first) continue;
+            c = &rep_verts[d->first];
+            if (!(c->z > 0.0f && c->z < 0.9999f) || c->q < 0.002f) continue;
+            by = shine;
+        } else if (rep_verts[d->first].q < 0.002f) continue;    /* further than 100 m */
+        v = (ps2_vk_vertex *)fr->vptr + d->first;
+        for (k = 0; k < d->count; k++) {
+            const ps2_vk_vertex *c = &rep_verts[d->first + k];
+            v[k].r = c->r * by;
+            v[k].g = c->g * by;
+            v[k].b = c->b * by;
+        }
+    }
 }
 
 static void craft_prepare(vk_frame *fr) {
@@ -3790,7 +3914,7 @@ static void craft_prepare(vk_frame *fr) {
         /* as much light as the game has all round, more of it from above; half of its blue
            goes, as the sky's colour comes back with the reflections */
         float all = 0.5f * (mean + last[8 + c] + 0.35f * last[4 + c]);
-        u.sunlight[c] = last[c];
+        u.sunlight[c] = last[c] * (flight_on ? 0.42f + 0.58f * flight.light : 1.0f);
         u.above[c] = 1.6f * all;
         u.below[c] = (0.5f + 0.7f * low) * (0.7f * mean + 0.3f * all);
         /* the game's second light stands for what comes back from below */
@@ -3963,7 +4087,10 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     }
     sea_prepare(fr);
     cloud_prepare(fr);
+    scene_seat = ps2_cfg.scene_lighting && light_ok && seat_view();
+    flight_prepare(fr);
     craft_prepare(fr);
+    flight_shade(fr);
     for (i = 0; i < rep_ndraws; i++) {
         u16 ti = rep_draws[i].tex;
         if (ti != 0xFFFF && ti < ntextures) {
@@ -4054,12 +4181,15 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         u32 effect = EFFECT_NONE;
         if (ps2_cfg.scene_lighting && light_ok) {
             int kind = light_kind(d);
+            /* the light comes before the glass, whose tint is not part of the haze */
+            if (scene_seat && kind != LIGHT_NEW && d->rt == light_rt && light_solid && seat_glass(d)) kind = LIGHT_HUD;
             if (kind == LIGHT_NEW || (scene_sky_seen(d) && !(light_rt == d->rt && light_solid))) {
                 light_rt = d->rt;
                 light_solid = 0;
                 far_sea = sea_ready;
                 effects_step = effect_sun[3] > 0.0f;
                 cloud_step = !cloud_ready ? 0 : cloud_count ? 1 : 2;
+                cloud_cover = VK_NULL_HANDLE;
             }
             else if (kind == LIGHT_SOLID && d->rt == light_rt) {
                 light_solid++;

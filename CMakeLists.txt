@@ -240,6 +240,7 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag light.frag sea.frag cloud.
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/sea.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/cloud.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/glass.glsl"
     COMMENT "glslc ${SH}")
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")
 endforeach()

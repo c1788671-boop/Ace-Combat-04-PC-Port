@@ -33,6 +33,18 @@ float density(vec3 p, int i, vec2 r, float fine) {
     return clamp(d * mix(2.4, 8.0, fine), 0.0, 1.0) * smoothstep(0.0, 0.12, inside);
 }
 
+// Wisps too small to see from outside: from a few metres to 60 across and drawn out along
+// the flight, they rush past whoever flies through.  far: distance in metres.  Returns 0
+// to 1, most of it empty.
+float wisp(vec3 p, float far) {
+    vec3 way = vec3(cloud.sun.w, cloud.shade.w, cloud.depth.w);
+    p -= way * dot(p, way) * 0.6;
+    vec4 a = textureLod(noise, p / 140.0 + 0.13, 0.0), b = textureLod(noise, p / 43.0 + 0.59, 0.0);
+    float fine = 1.0 - smoothstep(30.0, 110.0, far), n = 0.60 * a.r + 0.25 * a.b + 0.25 * b.g;
+    if (fine > 0.0) n += fine * 0.30 * (textureLod(noise, p / 15.0 + 0.31, 0.0).g - 0.45);
+    return smoothstep(0.55, 0.72, n);
+}
+
 float phase(float c, float g) { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5); }
 
 void main() {
@@ -62,7 +74,7 @@ void main() {
         // the longer the way through, the more steps; closer ones near the camera
         float way = t1 - t0;
         int n = max(int(float(steps) * clamp(way * stretch / whole, 0.25, 1.0)), 4);
-        float bend = t0 <= 0.0 ? 2.0 : 1.0, last = 0.0;
+        float bend = t0 <= 0.0 ? 2.0 + cloud.lit.w : 1.0, last = 0.0;
         for (int k = 0; k < n && through > 0.015; k++) {
             float u = pow((float(k) + turn) / float(n), bend), next = pow((float(k) + 1.0) / float(n), bend);
             float part = (next - last) * way * stretch;
@@ -70,7 +82,12 @@ void main() {
             vec3 p = dir * (t0 + u * way) - middle;
             float d = density(p, i, r, 1.0);
             if (d <= 0.0) continue;
-            float folds = wisps;
+            float folds = wisps, far = (t0 + u * way) * stretch, close = cloud.lit.w * (1.0 - smoothstep(120.0, 420.0, far));
+            if (close > 0.0) {
+                float w = wisp(p, far);
+                d *= mix(1.0, 0.25 + 8.0 * w, close);
+                folds += close * (0.05 + 0.42 * w);             // light comes from all sides in there
+            }
             float over = 0.0, before = 0.0;
             float shift = fract(turn + 0.618034 * float(k));
             for (int s = 0; s < 5; s++) {               // what stands between here and the sun
@@ -83,7 +100,7 @@ void main() {
             float sun = (0.75 * exp(-over) + 0.35 * exp(-0.22 * over)) * glow;
             vec3 c = cloud.shade.rgb * (0.68 + 0.45 * high) * (0.62 + 0.8 * folds) + cloud.lit.rgb * sun * (0.44 + 0.2 * high) * (0.75 + 0.5 * folds);
             float left = exp(-d * thick * part);
-            float seen = faint * exp(-(t0 + u * way) * stretch / 17000.0);      // the haze between here and there
+            float seen = faint * exp(-far / 17000.0);      // the haze between here and there
             light += through * (1.0 - left) * c * seen;
             veil += through * (1.0 - left) * (1.0 - seen);
             through *= left;

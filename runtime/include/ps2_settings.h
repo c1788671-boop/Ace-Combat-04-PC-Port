@@ -45,6 +45,7 @@ typedef struct ps2_settings {
     int   scene_lighting;
     int   scene_effects;        /* explosions, smoke and trails */
     int   scene_aircraft;       /* light, reflections and shadows on aircraft */
+    int   scene_flight;         /* clouds wet the canopy, rush past and shade the aircraft */
     int   scene_clouds;         /* 0 the game's own, 1..3 volumes, finer and finer */
     float sharpen;
     int   scale_filter;

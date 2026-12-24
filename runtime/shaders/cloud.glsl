@@ -5,7 +5,7 @@ layout(set = 2, binding = 0) uniform Clouds {
     vec4 right, down, ahead;    // the picture's axes; w: how many clouds, seconds, steps through one
     vec4 lens;                  // focal lengths and middle, in the game's pixels
     vec4 sun;                   // direction to the sun
-    vec4 shade, lit;            // the mission's cloud colours
+    vec4 shade, lit;            // the mission's cloud colours; lit.w: 1 for wisps close by
     vec4 depth;                 // stored depth = x / distance - y; z: where the sky begins
     vec4 place[MOST];           // middle, seen from the camera; w: seed
     vec4 size[MOST];            // half sizes sideways and upwards; z: how solid, 0 to 1

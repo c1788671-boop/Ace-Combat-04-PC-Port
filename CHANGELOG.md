@@ -2,17 +2,28 @@
 
 ## Unreleased
 
-- New option **F4 > Post-processing > Modern lighting** (`[postfx] scene_lighting`, off by
-  default): waves that move and mirror the sky on the sea, thinner haze, contact shadows, glow
-  around bright areas and deeper contrast. It is applied to the 3D scene before the HUD is drawn.
+- The modern look described below is on by default, with clouds at High. Each part can be switched
+  off in **F4 > Post-processing**; without **Modern lighting** the picture is that of the original
+  game. A settings file that already names an option keeps its value. Apart from the opening and the
+  demonstration flights, it has been tested in the first mission only.
+- New option **F4 > Post-processing > Modern lighting** (`[postfx] scene_lighting`): waves that
+  move and mirror the sky on the sea, thinner haze, contact shadows, glow around bright areas and
+  deeper contrast. It is applied to the 3D scene before the HUD is drawn.
   Tested in the first mission only. With it off, six captured scenes replay byte for byte as before.
 - With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as
   volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
   to fly into and out of. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
-  core that cools to red, and lights smoke and missile trails. Both are off by default.
-- With modern lighting, **Modern aircraft lighting** (`[postfx] scene_aircraft`, off by default)
+  core that cools to red, and lights smoke and missile trails.
+- With modern lighting, **Modern aircraft lighting** (`[postfx] scene_aircraft`)
   lights every pixel of an aircraft instead of its corners: smooth curves, reflections of the sky and
   the sun that follow panel lines and rivets, and shadows of its own wings and tail.
+- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`):
+  inside a cloud the view whites out and wisps rush past; in the cockpit view drops of water gather
+  on the canopy, bend what is behind them, stream back with the wind and dry one by one outside;
+  and a cloud before the sun darkens the aircraft and its cockpit.
+- The sea and islands behind a cloud no longer show through it as an outline and a line across the
+  picture, and that line is gone from high cockpit views too: the clearing of the haze now leaves
+  clouds and canopy glass alone.
 - Modern lighting, sea and clouds read the depth scale from each picture instead of using that of
   the first mission. Missions with another scale, zoomed views and the cockpit view got a weaker
   picture or none of it, and clouds in the opening changed shape from frame to frame.

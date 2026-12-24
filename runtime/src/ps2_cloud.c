@@ -209,6 +209,138 @@ u32 ps2_cloud_view(const ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
     return n;
 }
 
+/* ---- flying among the clouds ----
+   The same clouds as cloud.frag draws, without their finest billows. */
+static double noise_at(const u8 *noise, const double p[3]) {
+    const int n = PS2_CLOUD_NOISE;
+    int i, k, c[3], d[3];
+    double f[3], sum = 0.0;
+    for (i = 0; i < 3; i++) {
+        double x = (p[i] - floor(p[i])) * n - 0.5, whole = floor(x);
+        f[i] = x - whole;
+        c[i] = ((int)whole + n) % n;
+        d[i] = (c[i] + 1) % n;
+    }
+    for (k = 0; k < 8; k++) {
+        int x = k & 1 ? d[0] : c[0], y = k & 2 ? d[1] : c[1], z = k & 4 ? d[2] : c[2];
+        sum += (k & 1 ? f[0] : 1.0 - f[0]) * (k & 2 ? f[1] : 1.0 - f[1]) * (k & 4 ? f[2] : 1.0 - f[2])
+             * noise[4 * ((z * n + y) * n + x)];
+    }
+    return sum / 255.0;
+}
+
+static double full_wide(const ps2_cloud *c) { return 0.66 * c->radius[0]; }
+static double full_high(const ps2_cloud *c) { return 0.56 * c->radius[1]; }
+
+/* p: from the middle of the cloud */
+static double density_at(const ps2_cloud *c, const u8 *noise, const double p[3], double seconds) {
+    double r = full_wide(c), x = p[0] / r, y = p[1] / r, z = p[2] / full_high(c), inside, at[3], d;
+    if (z < 0.0) z *= 1.5;
+    inside = 1.0 - x * x - y * y - z * z;
+    if (inside <= 0.0) return 0.0;
+    at[0] = p[0] / (1.9 * r) + c->seed;
+    at[1] = p[1] / (1.9 * r) + c->seed * 7.13;
+    at[2] = p[2] / (1.9 * r) + c->seed * 3.71 - 0.0015 * seconds;
+    d = noise_at(noise, at) - (0.70 - 0.58 * sqrt(inside)) + 0.10;
+    d = fmin(fmax(2.4 * d, 0.0), 1.0);
+    return inside < 0.12 ? d * inside / 0.12 : d;
+}
+
+/* Sums up what the clouds hold back on the way to the sun. */
+static double sun_blocked(const ps2_cloud_sky *sky, const u8 *noise, const double at[3],
+                          const float sun[3], double seconds) {
+    double sum = 0.0;
+    int i, k, s;
+    for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
+        const ps2_cloud *c = &sky->cloud[i];
+        double v[3], a = 0.0, b = 0.0, e = -1.0, t0, t1, r[3], root;
+        if (!c->used || c->shown <= 0.02f) continue;
+        r[0] = r[1] = full_wide(c);
+        r[2] = full_high(c);
+        for (k = 0; k < 3; k++) {
+            v[k] = at[k] - c->at[k];
+            a += sun[k] * sun[k] / (r[k] * r[k]);
+            b += sun[k] * v[k] / (r[k] * r[k]);
+            e += v[k] * v[k] / (r[k] * r[k]);
+        }
+        root = b * b - a * e;
+        if (root <= 0.0) continue;
+        root = sqrt(root);
+        t0 = fmax((-b - root) / a, 0.0);
+        t1 = (-b + root) / a;
+        if (t1 <= t0) continue;
+        for (s = 0; s < 12; s++) {
+            double t = t0 + (t1 - t0) * (s + 0.5) / 12.0, p[3];
+            for (k = 0; k < 3; k++) p[k] = v[k] + sun[k] * t;
+            sum += density_at(c, noise, p, seconds) * (t1 - t0) / 12.0 * (3.0 + 22.0 * c->shown) / (2.0 * r[0]);
+        }
+    }
+    return sum;
+}
+
+void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *noise,
+                   const double at[3], const float sun[3], double seconds) {
+    double dt = seconds - f->seconds, inside = 0.0, light, v[3], moved;
+    int i, k, cut;
+    for (k = 0; k < 3; k++) v[k] = at[k] - f->at[k];
+    moved = sqrt(dot3(v, v));
+    cut = !f->any || dt < 0.0 || dt > 1.0 || moved > 150.0;     /* another flight */
+    if (!cut && dt <= 0.0) return;                              /* the same picture again */
+    for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
+        const ps2_cloud *c = &sky->cloud[i];
+        if (!c->used) continue;
+        for (k = 0; k < 3; k++) v[k] = at[k] - c->at[k];
+        inside = fmax(inside, density_at(c, noise, v, seconds) * fmin(4.0 * c->shown, 1.0));
+    }
+    light = exp(-0.5 * sun_blocked(sky, noise, at, sun, seconds));
+    f->inside = (float)inside;
+    if (cut) {
+        if (!f->any || moved > 5000.0) f->wet = 0.0f;
+        f->light = (float)light;
+    } else {
+        double wind;
+        for (k = 0; k < 3; k++) f->way[k] = moved > 0.2 ? (at[k] - f->at[k]) / moved : 0.0;
+        f->speed += (fmin(moved / dt, 800.0) - f->speed) * (1.0 - exp(-dt / 0.3));
+        wind = fmin(f->speed / 250.0, 2.0);
+        f->light += (float)((light - f->light) * (1.0 - exp(-dt / 0.2)));
+        f->wet += (float)(dt * (0.9 * inside * (1.0 - f->wet) - (inside > 0.05 ? 0.0 : 0.04 + 0.16 * wind)));
+        f->wet = f->wet < 0.0f ? 0.0f : f->wet > 1.0f ? 1.0f : f->wet;
+        f->run = fmod(f->run + dt * (0.02 + 0.8 * wind), 512.0);
+    }
+    memcpy(f->at, at, sizeof f->at);
+    f->seconds = seconds;
+    f->any = 1;
+}
+
+void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
+                     const double craft[3][3], const float sun[3], ps2_glass_uniform *u) {
+    /* the wind flows up the windscreen and back over the canopy, as if it came from below the nose */
+    const double low = 0.80;
+    const double *axis[3];
+    double wind[3], over[3], toward[3];
+    int k;
+    for (k = 0; k < 3; k++) {
+        wind[k] = cos(low) * craft[2][k] + sin(low) * craft[1][k];
+        over[k] = sin(low) * craft[2][k] - cos(low) * craft[1][k];
+        toward[k] = sun[k];
+    }
+    axis[0] = cam->right; axis[1] = cam->down; axis[2] = cam->ahead;
+    for (k = 0; k < 3; k++) {
+        u->wind[k] = (float)dot3(wind, axis[k]);
+        u->side[k] = (float)dot3(craft[0], axis[k]);
+        u->over[k] = (float)dot3(over, axis[k]);
+        u->light[k] = (float)dot3(toward, axis[k]);
+    }
+    u->wind[3] = f->wet;
+    u->side[3] = (float)f->run;
+    u->over[3] = (float)fmin(f->speed / 250.0, 1.0);
+    u->light[3] = f->light;
+    u->lens[0] = (float)cam->fx;
+    u->lens[1] = (float)cam->fy;
+    u->lens[2] = (float)cam->cx;
+    u->lens[3] = (float)cam->cy;
+}
+
 static u32 mix_bits(u32 x, u32 y, u32 z, u32 salt) {
     u32 v = x * 1597334673u ^ y * 3812015801u ^ z * 2798796415u ^ salt * 1979697957u;
     v ^= v >> 15; v *= 2246822519u;

@@ -131,6 +131,57 @@ int main(void) {
             CHECK(seam <= 2 * middle + 8, "noise %d has a seam: %d, inside %d", c, seam, middle);
         }
     }
+    /* flying through one cloud, with the sun straight above */
+    {   static u8 noise[4 * PS2_CLOUD_NOISE * PS2_CLOUD_NOISE * PS2_CLOUD_NOISE];
+        static const float sun[3] = { 0, 0, 1 };
+        const double craft[3][3] = { { 1, 0, 0 }, { 0, 0, -1 }, { 0, 1, 0 } };      /* level, to the north */
+        ps2_cloud_flight fly = {0}, under = {0};
+        ps2_glass_uniform g, look;
+        double wettest = 0, before = -1, darkest = 1, p[3] = { 0, -4000, 3000 }, low[3] = { 0, 0, 500 };
+        float last;
+        ps2_cloud_noise(noise);
+        memset(&sky, 0, sizeof sky);
+        sky.cloud[0].used = 1;
+        sky.cloud[0].at[2] = 3000;
+        sky.cloud[0].radius[0] = 2800; sky.cloud[0].radius[1] = 2100;
+        sky.cloud[0].solid = sky.cloud[0].shown = 0.8f;
+        for (int f = 0; f <= 60 * 40; f++) {
+            float was = fly.wet, lit = fly.light;
+            p[1] = -4000 + 200.0 * f / 60;                                  /* 200 m a second */
+            ps2_cloud_fly(&fly, &sky, noise, p, sun, 100 + f / 60.0);
+            if (p[1] < -2000) CHECK(fly.wet == 0 && fly.inside == 0, "wet before the cloud, at %.0f m", p[1]);
+            if (f) CHECK(fabs(fly.wet - was) < 0.03 && fabs(fly.light - lit) < 0.1, "water or light jumped at %.0f m", p[1]);
+            if (fly.wet > wettest) wettest = fly.wet;
+            if (fly.light < darkest) darkest = fly.light;
+            CHECK(fly.wet >= 0 && fly.wet <= 1 && fly.light >= 0 && fly.light <= 1.0001, "out of range at %.0f m", p[1]);
+        }
+        CHECK(wettest > 0.8 && darkest < 0.1, "the cloud hardly wets (%.2f) or darkens (%.2f)", wettest, darkest);
+        CHECK(fly.wet == 0 && fly.light > 0.99, "still wet (%.2f) or dark (%.2f) far behind the cloud", fly.wet, fly.light);
+        CHECK(fabs(fly.speed - 200) < 2 && fabs(fly.way[1] - 1) < 1e-6, "speed %.0f", fly.speed);
+        ps2_cloud_fly(&under, &sky, noise, low, sun, 0);
+        CHECK(under.light < 0.2 && under.inside == 0, "no shadow under the cloud: %.2f", under.light);
+        low[0] = 5000;
+        ps2_cloud_fly(&under, &sky, noise, low, sun, 0.1);
+        CHECK(under.light > 0.99, "shadow beside the cloud: %.2f", under.light);
+        last = fly.wet = 0.5f;
+        before = fly.run;
+        ps2_cloud_fly(&fly, &sky, noise, p, sun, fly.seconds);
+        CHECK(fly.wet == last && fly.run == before, "the same picture again moved the water");
+        /* the water stays on the glass when the pilot looks around */
+        matrix(m, p, 0, 0, 0);
+        ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
+        ps2_cloud_glass(&fly, &cam, craft, sun, &g);
+        CHECK(fabs(g.side[0] - 1) < 1e-5 && g.wind[1] > 0.5f && g.wind[2] > 0.5f && g.over[2] > 0.5f && g.over[1] < -0.5f,
+              "the wind comes from the wrong side");
+        matrix(m, p, 0.7, 0.2, 0);
+        ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
+        ps2_cloud_glass(&fly, &cam, craft, sun, &look);
+        for (int k = 0; k < 3; k++) {
+            double back = look.wind[0] * cam.right[k] + look.wind[1] * cam.down[k] + look.wind[2] * cam.ahead[k];
+            double want = cos(0.80) * craft[2][k] + sin(0.80) * craft[1][k];
+            CHECK(fabs(back - want) < 1e-5, "the water turns with the pilot's head");
+        }
+    }
     if (wrong) { printf("%d things wrong\n", wrong); return 1; }
     printf("clouds: %d followed over 3600 frames, %d of them inside one; noise repeats without a seam\n", known, inside);
     return 0;

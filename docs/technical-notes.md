@@ -270,6 +270,17 @@ General fixes that AC4 exposed:
   has them too when its capture holds the game's memory (`--capture` does); without, it uses the
   solved camera and a fixed sun, and keeps the game's cards where that camera is missing.
   `tools/test_cloud.py` checks the following and the noise.
+- **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the
+  same clouds as the shader, without their finest billows, where the camera is and on 12 steps
+  through each towards the sun. That gives how wet the glass is, how far the wind has pushed the
+  water, and how much sun arrives. `glass.glsl` (in `light.frag`) places the drops by the direction
+  they are seen in, in axes fixed to the aircraft, so they stay on the glass when the pilot looks
+  around; the attitude is at `0x4CFF90` (x, y, z, 1, pitch, yaw, roll of the aircraft flown or
+  watched), and the view matrix of the same frame gives the rest. Drops need at least three parts of
+  a cockpit in the picture. `cloud.frag` adds wisps in the nearest 420 m. The game lights a cockpit at
+  its corners, so `flight_shade` scales those colours. `light.frag` also reads the picture of the
+  clouds, to clear the haze only from what they leave to be seen, and in a cockpit it runs before the
+  canopy glass is drawn, whose tint is no haze either.
 - **Explosions and smoke** (`scene_effects`, `gsreplay --effects`): sprites with clamped textures at
   depth 1B after the solid scene. `gs.frag` redraws them as `pc.water` says: 2 dark smoke, 3 trail,
   4 fire. `scene_depth.frag` copies the depth first, so that they can thin out in front of things.

@@ -43,8 +43,8 @@ typedef struct { ps2_cloud cloud[PS2_CLOUD_KNOWN]; double at[3]; int any; } ps2_
 typedef struct {
     float right[4], down[4], ahead[4];      /* w: count, seconds, steps */
     float lens[4];                          /* fx, fy, cx, cy in game pixels */
-    float sun[4];                           /* direction to the sun; w: 1 when known */
-    float shade[4], lit[4];                 /* the mission's cloud colours */
+    float sun[4];                           /* direction to the sun; w here, in shade and in depth: the way the camera flies */
+    float shade[4], lit[4];                 /* the mission's cloud colours; lit w: 1 for wisps close by */
     float depth[4];                         /* as in ps2_sea_uniform */
     float place[PS2_CLOUD_MOST][4];         /* middle, from the camera; w: seed */
     float size[PS2_CLOUD_MOST][4];          /* half sizes sideways and upwards; z: how solid */
@@ -65,6 +65,36 @@ void ps2_cloud_follow(ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
 /* Fills the uniform block with the clouds in view, nearest first; returns how many. */
 u32 ps2_cloud_view(const ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
                    float w, float h, ps2_cloud_uniform *u);
+
+/* What the clouds do to an aircraft that flies among them. */
+typedef struct {
+    float inside;               /* 0..1, how dense the cloud is around it */
+    float light;                /* 0..1, how much of the sun reaches it */
+    float wet;                  /* 0..1, how much water is on the glass */
+    double run;                 /* how far the wind has pushed the water, in radians seen from the seat */
+    double speed;               /* metres a second */
+    double at[3], seconds;
+    double way[3];              /* where it is going; length 1, or 0 when it hardly moves */
+    int any;
+} ps2_cloud_flight;
+
+/* Light on the canopy glass, the end of the block in sea.glsl.  Directions are in the
+   picture's axes: right, down, ahead. */
+typedef struct {
+    float wind[4];              /* where the wind meets the glass; w: how wet it is */
+    float side[4];              /* across that, to the aircraft's right; w: how far the water has run */
+    float over[4];              /* across both, upwards; w: 0..1, the wind's strength */
+    float lens[4];              /* focal lengths and middle, in game pixels */
+    float light[4];             /* direction to the sun; w: how much of it arrives */
+    float area[4];              /* the picture's size in game pixels; z: stored depth of the cockpit and nearer */
+} ps2_glass_uniform;
+
+/* `noise`: the values of ps2_cloud_noise.  Moves the flight on to this frame. */
+void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *noise,
+                   const double at[3], const float sun[3], double seconds);
+/* `craft`: the aircraft's right, down and nose, east, north, up. */
+void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
+                     const double craft[3][3], const float sun[3], ps2_glass_uniform *u);
 
 /* Noise that repeats on every side: a cube of PS2_CLOUD_NOISE^3 RGBA values.  R: billows,
    G, B, A: finer and finer cells. */

@@ -710,6 +710,13 @@ void tab_post() {
     if (ImGui::Combo("Clouds", &ps2_cfg.scene_clouds, CLOUD_QUALITY, 4)) gfx_changed(0);
     help("Thick clouds lit by the sun that you can fly through, in the places of the game's flat "
          "ones. High is the sharpest and costs the graphics card the most. Needs modern lighting.");
+    ImGui::BeginDisabled(!ps2_cfg.scene_clouds);
+    bool wet = ps2_cfg.scene_flight != 0;
+    if (ImGui::Checkbox("Clouds act on the aircraft", &wet)) { ps2_cfg.scene_flight = wet; gfx_changed(0); }
+    help("Inside a cloud, wisps rush past and drops of water gather on the canopy, then stream back and "
+         "dry once you are out. A cloud in front of the sun darkens your aircraft and its cockpit. "
+         "Drops need the cockpit view. Needs the clouds above.");
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
 
     ImGui::SeparatorText("Anti-aliasing and sharpness");

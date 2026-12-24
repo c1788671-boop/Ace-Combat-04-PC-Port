@@ -378,6 +378,9 @@ int main(int argc, char **argv) {
 
     ps2_settings_disable_file();
     ps2_settings_load();
+    /* the game's own look, unless asked for: replays are compared with it */
+    ps2_cfg.scene_lighting = ps2_cfg.scene_effects = ps2_cfg.scene_aircraft = ps2_cfg.scene_flight = 0;
+    ps2_cfg.scene_clouds = 0;
     g_cap_disable = 1;
     ps2_wall_seconds();
 
@@ -392,6 +395,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--lighting")) ps2_cfg.scene_lighting = 1;
         else if (!strcmp(argv[i], "--effects")) ps2_cfg.scene_effects = 1;
         else if (!strcmp(argv[i], "--aircraft")) ps2_cfg.scene_aircraft = 1;
+        else if (!strcmp(argv[i], "--flight")) ps2_cfg.scene_flight = 1;
         else if (!strcmp(argv[i], "--clouds") && i + 1 < argc) ps2_cfg.scene_clouds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--widescreen")) {
             ps2_cfg.widescreen = 1;

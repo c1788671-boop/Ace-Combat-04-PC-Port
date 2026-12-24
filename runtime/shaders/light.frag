@@ -7,8 +7,10 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 layout(set = 0, binding = 0) uniform sampler2D scene;   // with smaller and smaller copies as its levels
 layout(set = 1, binding = 0) uniform sampler2D depth;
+layout(set = 3, binding = 0) uniform sampler2D cover;   // the clouds' own light; alpha: how much of the scene they leave
 layout(push_constant) uniform PC {
     vec4 area;      // used part of the images (uv), width of a pixel over its height, glow level of a 448-line picture
+    float clouded;  // 1: `cover` holds clouds
 } pc;
 #include "sea.glsl"
 
@@ -47,8 +49,12 @@ vec3 blurred(vec2 uv, float level) {    // four taps hide the squares of the sma
                  + textureLod(scene, clamp(uv + vec2(-t.x, t.y), t, hi), level).rgb);
 }
 
+#include "glass.glsl"
+
 void main() {
     vec2 uv = v_uv;
+    vec4 water = vec4(0.0);
+    if (sea.wind.w > 0.0) water = glass_water(uv);
     vec4 here = textureLod(scene, uv, 0.0);
     float z = textureLod(depth, uv, 0.0).r, gain = 1.0, shade = 1.0;
     if (z > SKY) {
@@ -56,6 +62,12 @@ void main() {
         shade = 1.0 - SHADOW * (1.0 - fog_at(z)) * contact(uv, nearness(z));
     }
     vec3 c = max(sea.fog.rgb + (here.rgb - sea.fog.rgb) * gain, 0.0) * shade;
+    vec4 cloud = pc.clouded > 0.0 ? textureLod(cover, uv, 0.0) : vec4(0.0, 0.0, 0.0, 1.0);
+    if (cloud.a < 0.999) {      // only what is behind the cloud has that haze and those shadows
+        vec3 behind = max(here.rgb - cloud.rgb - cloud.a * sea.fog.rgb, -cloud.a * sea.fog.rgb);
+        c = max(here.rgb - cloud.a * sea.fog.rgb - behind + (cloud.a * sea.fog.rgb + behind * gain) * shade, 0.0);
+    }
+    c = c * (1.0 - water.x) + water.yzw;
     // clouds, waves and folds in the ground stand out from what is around them
     float around = dot(blurred(uv, 4.5), LUMA), y = dot(here.rgb, LUMA);
     c *= 1.0 + LOCAL * clamp((y - around) / max(around, 0.15), -0.15, 0.4);

@@ -17,6 +17,10 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 sunlight, above, below;        // colours of the light
     vec4 c_sky, c_line, c_ground;       // colours that are mirrored
     vec4 map[3];            // position to place in the shadow map
+    // water on the canopy (ps2_cloud.h), directions in the camera's axes too
+    vec4 wind, side, over;  // against the wind, and across it; w: how wet, how far the water has run, the wind's strength
+    vec4 g_lens, g_sun;     // focal lengths and middle; direction to the sun, w: how much of it arrives
+    vec4 g_area;            // the picture's size in the game's pixels; z: stored depth of the cockpit
 } sea;
 
 #define SKY sea.depth.z             // stored depth of the sky and beyond
