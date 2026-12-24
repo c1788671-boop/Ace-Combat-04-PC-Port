@@ -19,6 +19,7 @@
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 #include "ps2_cloud.h"
+#include "ps2_craft.h"
 #include "ps2_sea.h"
 
 u64 ps2_kernel_vblank_count(void);
@@ -28,6 +29,9 @@ void ps2_pad_publish(int port, const ps2_pad_state *st);
 #define VK_MAX_DRAWS    (1u << 16)
 #define VK_MAX_TEXTURES 8192
 #define VK_TEX_BYTES    (512u << 20)
+
+/* the uniform block of sea.glsl */
+typedef struct { ps2_sea_uniform sea; ps2_craft_uniform craft; } scene_uniform;
 
 typedef struct {
     u32 seq;
@@ -798,6 +802,7 @@ static VkCompareOp compare_of_ztst(u32 z) {
 
 static int trace_mask_pipe_env = -1;
 
+#define DEPTH_ONLY (1u << 12)       /* in `depth`: no picture is drawn */
 static VkPipeline get_pipeline(u32 topology, u32 blend, u32 depth) {
     u64 key = ((u64)topology << 40) | ((u64)blend << 16) | depth;
     VkPipelineShaderStageCreateInfo stages[2];
@@ -937,14 +942,15 @@ static VkPipeline get_pipeline(u32 topology, u32 blend, u32 depth) {
     if ((depth >> 9) & 1u) colfmt = VK_FORMAT_R32G32B32A32_SFLOAT;
     memset(&rci, 0, sizeof(rci));
     rci.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-    rci.colorAttachmentCount = 1;
+    rci.colorAttachmentCount = depth & DEPTH_ONLY ? 0u : 1u;
     rci.pColorAttachmentFormats = &colfmt;
     rci.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+    cb.attachmentCount = rci.colorAttachmentCount;
 
     memset(&gp, 0, sizeof(gp));
     gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     gp.pNext = &rci;
-    gp.stageCount = 2;
+    gp.stageCount = depth & DEPTH_ONLY ? 1u : 2u;
     gp.pStages = stages;
     gp.pVertexInputState = &vin;
     gp.pInputAssemblyState = &ia;
@@ -1975,12 +1981,12 @@ static int vk_init(void) {
             VkDescriptorSetAllocateInfo ai;
             VkDescriptorBufferInfo bi;
             VkWriteDescriptorSet w;
-            if (make_buffer(sizeof(ps2_sea_uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            if (make_buffer(sizeof(scene_uniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                             | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                             &frames[i].sea_buf, &frames[i].sea_mem, &frames[i].sea_ptr) != 0)
                 return -1;
-            memset(frames[i].sea_ptr, 0, sizeof(ps2_sea_uniform));
+            memset(frames[i].sea_ptr, 0, sizeof(scene_uniform));
             memset(&ai, 0, sizeof ai);
             ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             ai.descriptorPool = seapool;
@@ -1989,7 +1995,7 @@ static int vk_init(void) {
             VKCHK(vkAllocateDescriptorSets(dev, &ai, &frames[i].sea_set));
             memset(&bi, 0, sizeof bi);
             bi.buffer = frames[i].sea_buf;
-            bi.range = sizeof(ps2_sea_uniform);
+            bi.range = sizeof(scene_uniform);
             memset(&w, 0, sizeof w);
             w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet = frames[i].sea_set;
@@ -2961,6 +2967,16 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
    or sky at the farthest depth, over everything), LIGHT_SOLID is part of it, LIGHT_HUD lies on top
    of it at the nearest depth. */
 enum { LIGHT_OTHER, LIGHT_NEW, LIGHT_SOLID, LIGHT_HUD };
+/* The game stores depth as z = A / distance - B, distance in its units.  A and B change with
+   the lens and from mission to mission, but the vertices of solid things have 1 / distance
+   too (q), so each picture tells its own. */
+static double scene_depth[2] = { 5.7131, 8.65e-5 };
+/* 1 / distance: the sky is drawn at 60000 units, the opening's a little nearer */
+#define SKY_LEAST 1.724e-5
+#define SKY_MOST  1.76e-5
+static double sky_near = SKY_LEAST;
+static double nearness(float z) { return ((double)z + scene_depth[1]) / scene_depth[0]; }
+
 static int light_kind(const vk_draw *d) {
     float z0 = 2.0f, z1 = -1.0f, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     u32 k, test = d->depth & 3u, write = (d->depth >> 2) & 1u;
@@ -2976,7 +2992,7 @@ static int light_kind(const vk_draw *d) {
         if (v->y > y1) y1 = v->y;
     }
     if (test == 1u) {
-        if (write && z1 < 1.2e-5f && x1 - x0 >= (float)d->fb_w - 1.0f && y1 - y0 >= 400.0f)
+        if (write && nearness(z1) < sky_near && x1 - x0 >= (float)d->fb_w - 1.0f && y1 - y0 >= 400.0f)
             return LIGHT_NEW;
         /* the sun's glint on the sea (blend 158) is as near, and part of the scene */
         return !write && z0 >= 0.99999f && d->blend != 0x158u ? LIGHT_HUD : LIGHT_OTHER;
@@ -2990,6 +3006,76 @@ static int light_kind(const vk_draw *d) {
 static int sea_ready;       /* this frame's camera is solved */
 static int scene_sky;       /* this frame has the sky of a flight */
 static int scene_lit;       /* the last one was lit */
+static int scene_out;       /* this frame has a sky, clouds or the ground */
+static int scene_any;       /* or at least something solid; some lists of draws are only a copy of the last picture */
+static int cloud_card(const vk_draw *d);
+static int craft_solid(const vk_draw *d);
+static ps2_sky_point scene_skies[2048];     /* the sky's vertices */
+static u32 scene_nsky;
+static float scene_haze[3] = {0.52f, 0.57f, 0.66f};     /* the fog's colour */
+static int scene_sky_draw(const vk_draw *d) {
+    return d->topology == PS2_VK_TRIANGLES && d->fb_w >= 480u && (d->depth & 7u) == 5u && !d->tex_rt
+        && d->tex == 0xFFFF && d->first <= rep_nverts && d->count <= rep_nverts - d->first;
+}
+
+/* The sky itself, also when it ends at the horizon. */
+static int scene_sky_seen(const vk_draw *d) {
+    u32 k;
+    if (!scene_sky || !scene_sky_draw(d)) return 0;
+    for (k = d->first; k < d->first + d->count; k++) {
+        double near = nearness(rep_verts[k].z);
+        if (rep_verts[k].z > 0.0f && near > 1.6e-5 && near < SKY_MOST) return 1;
+    }
+    return 0;
+}
+
+static void scene_depth_find(void) {
+    struct { double n, q, z, qq, qz, zz, a, b; int ok; } fit[2];     /* the world; a cockpit, or one aircraft */
+    double top = 0.0;
+    u32 i, k, c;
+    memset(fit, 0, sizeof fit);
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if (d->topology != PS2_VK_TRIANGLES || d->fb_w < 480u || d->first > rep_nverts || d->count > rep_nverts - d->first) continue;
+        if (scene_sky_draw(d)) {
+            for (k = d->first; k < d->first + d->count; k++) if (rep_verts[k].z > top) top = rep_verts[k].z;
+            continue;
+        }
+        if ((d->depth & 0x1Eu) != 0x1Eu || d->tex == 0xFFFF || d->tex_rt) continue;
+        for (k = d->first; k < d->first + d->count; k++) {
+            double q = rep_verts[k].q, z = rep_verts[k].z;
+            if (!(q > 1.2e-5 && q < 0.2 && z > 0.0 && z < 0.9999)) continue;
+            c = q > 1.0 / 600.0;
+            fit[c].n += 1.0; fit[c].q += q; fit[c].z += z;
+            fit[c].qq += q * q; fit[c].qz += q * z; fit[c].zz += z * z;
+        }
+    }
+    for (c = 0; c < 2; c++) {
+        double n = fit[c].n, qq, qz, zz;
+        if (n < 12.0) continue;
+        qq = fit[c].qq - fit[c].q * fit[c].q / n;
+        qz = fit[c].qz - fit[c].q * fit[c].z / n;
+        zz = fit[c].zz - fit[c].z * fit[c].z / n;
+        if (!(zz > n * 9e-12) || !(qq > 0.0)) continue;             /* all as far: no line to see */
+        fit[c].a = qz / qq;
+        fit[c].b = fit[c].a * fit[c].q / n - fit[c].z / n;
+        /* two lenses in one picture are not one line */
+        fit[c].ok = zz - qz * fit[c].a < n * 1e-13 + 1e-9 * zz && fit[c].a > 0.05 && fit[c].a < 500.0 && fit[c].b > 0.0;
+    }
+    for (c = 0; c < 3; c++) {       /* what fits the sky; the last picture's before a cockpit's */
+        double a = c == 1 ? scene_depth[0] : fit[c / 2].a, b = c == 1 ? scene_depth[1] : fit[c / 2].b, sky;
+        if (c != 1 && !fit[c / 2].ok) continue;
+        sky = (top + b) / a;
+        if (top > 0.0 && !(sky > 1.62e-5 && sky < SKY_MOST)) continue;
+        if (top == 0.0 && c == 1 && fit[1].ok) continue;
+        scene_depth[0] = a;
+        scene_depth[1] = b;
+        sky_near = fmax(SKY_LEAST, sky + 1.5e-7 / a);
+        return;
+    }
+}
+
+static float scene_deep[4];                             /* the water's, if the sea is drawn */
 static int sea_far;         /* the sea goes on beyond the tiles */
 static u64 stat_sea, stat_sea_lost;
 
@@ -3006,7 +3092,7 @@ static void light_fog_add(const vk_draw *d) {
     const ps2_vk_vertex *v = &rep_verts[d->first];
     double dist, f = 1.0 - v->fog;
     if (!(f > 0.02 && f < 0.98) || !(v->q > 0.0f) || !(v->z > 0.0f)) return;
-    dist = 5.7 / (v->z + 8.6e-5);
+    dist = 1.0 / nearness(v->z);
     light_fog.n += 1.0;
     light_fog.d += dist;
     light_fog.f += f;
@@ -3027,7 +3113,7 @@ static int sea_sparkle(const vk_draw *d) {
 static int sea_curtain(const vk_draw *d) {
     const ps2_vk_vertex *v = &rep_verts[d->first];
     return d->blend == 0x164u && d->tex == 0xFFFF && !d->tex_rt && d->fb_w >= 480u
-        && d->count >= 3u && v[0].z == v[d->count - 1u].z && v[0].z > 8e-6f && v[0].z < 2e-5f;
+        && d->count >= 3u && v[0].z == v[d->count - 1u].z && nearness(v[0].z) > 1.655e-5 && nearness(v[0].z) < 1.87e-5;
 }
 
 /* 1 if the first triangle of a ground tile shows water in its middle, 0 if
@@ -3179,6 +3265,9 @@ static u32 effect_kind(const vk_draw *d) {
     return v->r + v->g + v->b < 96.0f ? EFFECT_SMOKE : EFFECT_TRAIL;
 }
 
+static ps2_cloud_camera scene_cam;      /* the picture's camera */
+static float scene_sun[4];              /* direction to the sun, east, north, up; w: 1 when ready */
+
 static void cloud_prepare(vk_frame *fr) {
     static ps2_cloud_sky sky;
     static ps2_cloud_uniform u;
@@ -3188,16 +3277,30 @@ static void cloud_prepare(vk_frame *fr) {
     u32 n;
     cloud_ready = 0;
     cloud_count = 0;
-    effect_sun[3] = 0.0f;
-    if (!ps2_cfg.scene_lighting || !light_ok || !(ps2_cfg.scene_clouds || ps2_cfg.scene_effects)) return;
+    effect_sun[3] = scene_sun[3] = 0.0f;
+    if (!ps2_cfg.scene_lighting || !light_ok
+        || !(ps2_cfg.scene_clouds || ps2_cfg.scene_effects || ps2_cfg.scene_aircraft)) return;
+    if (!scene_any) return;
     n = cloud_gather(cards, 64, &w, &h, &u);
     if (!cloud_camera(w, h, &cam)) return;
+    cam.depth[0] = scene_depth[0];
+    cam.depth[1] = scene_depth[1];
+    u.depth[0] = (float)scene_depth[0];
+    u.depth[1] = (float)scene_depth[1];
+    u.depth[2] = (float)(sky_near * scene_depth[0] - scene_depth[1]);
     u.sun[0] = -0.5f; u.sun[1] = -0.3f; u.sun[2] = 0.812f;
     if (ps2_ram) {
         const float *s = (const float *)(ps2_ram + GAME_SUN);
         float size = s[0] * s[0] + s[1] * s[1] + s[2] * s[2];
         if (size > 0.99f && size < 1.01f) { u.sun[0] = s[0]; u.sun[1] = s[2]; u.sun[2] = -s[1]; }
     }
+    scene_cam = cam;
+    memcpy(scene_sun, u.sun, 3 * sizeof(float));
+    scene_sun[3] = 1.0f;
+    if (trace_frame && stat_frames == trace_frame)
+        ps2_log("camera: right %.5f,%.5f,%.5f down %.5f,%.5f,%.5f ahead %.5f,%.5f,%.5f lens %.2f,%.2f sun %.5f,%.5f,%.5f depth %.4f,%.3e",
+                cam.right[0], cam.right[1], cam.right[2], cam.down[0], cam.down[1], cam.down[2],
+                cam.ahead[0], cam.ahead[1], cam.ahead[2], cam.fx, cam.fy, u.sun[0], u.sun[1], u.sun[2], cam.depth[0], cam.depth[1]);
     if (ps2_cfg.scene_effects && effects_ok) {
         u32 k;
         memset(effect_sun, 0, sizeof effect_sun);
@@ -3444,7 +3547,7 @@ static int effects_scene(VkCommandBuffer cmd, vk_target *zt, u32 used_w, u32 use
 /* Reads this frame's camera, sky, fog and water from its draws. */
 static void sea_prepare(vk_frame *fr) {
     static ps2_sea_point points[8192];
-    static ps2_sky_point sky[2048];
+    ps2_sky_point *sky = scene_skies;
     static ps2_sea_uniform uniform;
     ps2_sea_camera cam;
     u32 i, k, n = 0, ns = 0, ground = 0, wet = 0, known = 0;
@@ -3452,9 +3555,16 @@ static void sea_prepare(vk_frame *fr) {
     const vk_draw *view = NULL;
     sea_ready = 0;
     scene_sky = 0;
+    scene_out = scene_any = 0;
+    scene_nsky = 0;
+    scene_deep[3] = 0.0f;
     sea_cam.ok = 0;
     memset(&light_fog, 0, sizeof light_fog);
     if (!ps2_cfg.scene_lighting || !light_ok || !fr->sea_set) return;
+    scene_depth_find();
+    uniform.depth[0] = (float)scene_depth[0];
+    uniform.depth[1] = (float)scene_depth[1];
+    uniform.depth[2] = (float)(sky_near * scene_depth[0] - scene_depth[1]);
     for (i = 0; i < rep_ndraws; i++) {
         const vk_draw *d = &rep_draws[i];
         if (d->first > rep_nverts || d->count > rep_nverts - d->first) continue;
@@ -3475,10 +3585,10 @@ static void sea_prepare(vk_frame *fr) {
                 points[n].s = v->s; points[n].t = v->t; points[n].q = v->q;
                 n++;
             }
-        } else if ((d->depth & 7u) == 5u && !d->tex_rt && d->tex == 0xFFFF) {
+        } else if (scene_sky_draw(d)) {
             for (k = d->first; k < d->first + d->count && ns < 2048u; k++) {
                 const ps2_vk_vertex *v = &rep_verts[k];
-                if (!(v->z > 5e-6f && v->z < 1.2e-5f)) continue;
+                if (!(v->z > 0.0f && nearness(v->z) > 1.6e-5 && nearness(v->z) < SKY_MOST)) continue;
                 sky[ns].x = v->x; sky[ns].y = v->y;
                 sky[ns].r = v->r / 255.0f; sky[ns].g = v->g / 255.0f; sky[ns].b = v->b / 255.0f;
                 ns++;
@@ -3486,6 +3596,13 @@ static void sea_prepare(vk_frame *fr) {
         }
     }
     scene_sky = ns > 0;
+    scene_nsky = ns;
+    scene_out = ns || ground;
+    scene_any = scene_out;
+    for (i = 0; i < rep_ndraws; i++) {
+        if (!scene_out) scene_out = cloud_card(&rep_draws[i]);
+        if (!scene_any) scene_any = scene_out || craft_solid(&rep_draws[i]);
+    }
     memset(uniform.fog, 0, sizeof uniform.fog);
     memset(uniform.view, 0, sizeof uniform.view);
     uniform.eye[3] = 0.0f;
@@ -3498,13 +3615,15 @@ static void sea_prepare(vk_frame *fr) {
             uniform.fog[1] = (float)((light_fog.color >> 8) & 0xFFu) / 255.0f;
             uniform.fog[2] = (float)((light_fog.color >> 16) & 0xFFu) / 255.0f;
             uniform.fog[3] = 1.0f;
+            memcpy(scene_haze, uniform.fog, sizeof scene_haze);
             uniform.view[0] = (float)slope;
             uniform.view[1] = (float)((light_fog.f - slope * light_fog.d) / light_fog.n);
         }
     }
     memcpy(fr->sea_ptr, &uniform, sizeof uniform);
     memset(&cam, 0, sizeof cam);
-    if (!ground || !ns) {       /* the opening draws its sky another way: leave its sea alone */
+    /* the opening has a lens of its own and lays clouds below the horizon too: leave its sea alone */
+    if (!ground || !ns || fabs(scene_depth[0] - 1.0) < 0.02) {
         ps2_sea_sky(&cam, sky, 0, &uniform);
         return;
     }
@@ -3531,8 +3650,247 @@ static void sea_prepare(vk_frame *fr) {
     if (trace_frame && stat_frames == trace_frame)
         ps2_log("sea: %u points, focal %.1f, %.0f units a map, %.0f m up at %.0f, %.0f, water %u of %u",
                 n, cam.focal, cam.units, cam.height, uniform.eye[0], uniform.eye[1], wet, known);
+    memcpy(scene_deep, uniform.deep, 3 * sizeof(float));
+    scene_deep[3] = 1.0f;
     stat_sea++;
     sea_ready = 1;
+}
+
+/* ---- light on aircraft (ps2_craft.c, gs.frag) ----
+   AC4's solid objects, aircraft before all, come as textured triangles lit at their
+   corners.  A detailed aircraft is drawn part by part, each followed by the same triangles
+   with a picture of a dim sun, added as strongly as the paint's alpha says.  gs.frag lights
+   the first and the second is left out. */
+enum { CRAFT_NONE, CRAFT_SKIP, CRAFT_GLOSS = 5, CRAFT_PLAIN = 6 };     /* the last two: gs.frag's `water` */
+#define CRAFT_MAP 2048u
+#define GAME_LIGHT 0x2A2AF0u            /* the sun's colour, a second light's, and at +0x40 what is everywhere */
+static u8 craft_mark[VK_MAX_DRAWS];
+static ps2_craft_vec craft_corner[3u * PS2_CRAFT_TRIS], craft_view[3u * PS2_CRAFT_TRIS],
+                     craft_normal[3u * PS2_CRAFT_TRIS], craft_place[3u * PS2_CRAFT_TRIS];
+static u8 craft_casts[PS2_CRAFT_TRIS];
+static VkImage craft_img;
+static VkDeviceMemory craft_mem;
+static VkImageView craft_map_view;
+static VkDescriptorSet craft_set;
+static int craft_ready;                 /* there is something to light */
+static u32 craft_shadow_tris;
+static u64 stat_craft_tris, stat_craft_frames;
+
+static int craft_solid(const vk_draw *d) {
+    u32 way = d->frag_flags & 0xFFFFu;
+    if (d->topology != PS2_VK_TRIANGLES || d->wrap || d->tex == 0xFFFF || d->tex_rt || d->clut_rt || d->date
+        || d->fb_w < 480u || (d->depth & 0x118u) != 0x18u || (d->depth & 3u) != 2u + (d->depth & 1u)
+        || !d->count || d->first > rep_nverts || d->count > rep_nverts - d->first) return 0;
+    if (d->blend == 0u) return way == 0x4068u || way == 0u;
+    if (d->blend == 0x44u || d->blend == 0x64u || d->blend == 0x144u) return way == 0x68u || way == 0x4068u;
+    return 0;
+}
+
+static int craft_shine(const vk_draw *d, const vk_draw *base) {
+    return (d->blend == 0x158u || d->blend == 0x168u) && !(d->frag_flags & 0xFFFFu) && !d->wrap
+        && d->count == base->count && d->rt == base->rt && d->topology == base->topology
+        && d->first <= rep_nverts && d->count <= rep_nverts - d->first
+        && !memcmp(&rep_verts[d->first], &rep_verts[base->first], 3 * sizeof(float));
+}
+
+static u32 snorm2(float a, float b) {
+    return ((u32)(s32)lrintf(a * 32767.0f) & 0xFFFFu) | (u32)(s32)lrintf(b * 32767.0f) << 16;
+}
+
+static void craft_prepare(vk_frame *fr) {
+    static ps2_craft_uniform u;
+    static u32 first[VK_MAX_DRAWS];
+    static float last[12];
+    static int away = 31;
+    const float *light = (const float *)(ps2_ram + GAME_LIGHT);
+    ps2_cloud_camera cam = scene_cam;
+    float wide = 512.0f, zoom, mean, high, low, z;
+    u32 i, k, t, tris = 0;
+    double agree = 0.0;
+    u32 shone = 0;
+    int c, seat = 0;
+    craft_ready = 0;
+    craft_shadow_tris = 0;
+    /* a model in a menu is drawn with other light: a flight begins with a sky, the ground or
+       clouds, and ends when there is nothing solid either */
+    away = scene_out ? 0 : scene_any && away <= 30 ? away : away + 1;
+    if (away > 30) return;
+    if (!ps2_cfg.scene_lighting || !ps2_cfg.scene_aircraft || !light_ok || !fr->sea_set || !ps2_ram
+        || !scene_sun[3]) return;
+    for (k = 0; k < 12; k++) last[k] = light[k + (k >= 8 ? 8 : 0)];
+    for (k = 0; k < 11; k++) if ((k & 3u) != 3u && !(last[k] >= 0.0f && last[k] <= 4.0f)) return;
+    if (last[0] + last[1] + last[2] + last[8] + last[9] + last[10] < 0.05f) return;
+
+    memset(craft_mark, 0, rep_ndraws);
+    /* seen from the pilot's seat: the cockpit is all around, and its instruments glow */
+    for (i = 0; i < rep_ndraws && !seat; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if (craft_solid(d) && rep_verts[d->first].z > 0.4f && rep_verts[d->first].z < 0.9999f) seat = 1;
+    }
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        const ps2_vk_vertex *v;
+        if (!craft_solid(d)) continue;
+        v = &rep_verts[d->first];
+        /* one draw may hold several aircraft, near and far */
+        for (k = 0, z = 0.0f; k < d->count; k++) if (v[k].z > z) z = v[k].z;
+        if (!(nearness(z) > 1.0 / 6500.0 && z < (seat ? 0.05f : 0.9999f))) continue;
+        if (d->count / 3u > PS2_CRAFT_TRIS - tris) break;
+        wide = (float)d->fb_w;
+        craft_mark[i] = CRAFT_PLAIN;
+        first[i] = tris;
+        for (t = 0; t < d->count / 3u; t++, tris++) {
+            for (k = 0; k < 3; k++) craft_corner[3 * tris + k] = (ps2_craft_vec){ v[3 * t + k].x, v[3 * t + k].y, v[3 * t + k].z };
+            craft_casts[tris] = d->blend != 0x144u;
+        }
+        if (i + 1u < rep_ndraws && craft_shine(&rep_draws[i + 1u], d)) {
+            craft_mark[i] = CRAFT_GLOSS;
+            craft_mark[++i] = CRAFT_SKIP;
+        }
+    }
+    if (!tris) return;
+    cam.cx = 0.5 * wide;
+    ps2_craft_normals(&cam, craft_corner, tris, craft_view, craft_normal);
+    for (i = 0; i + 1u < rep_ndraws; i++) {
+        const ps2_vk_vertex *v = &rep_verts[rep_draws[i + 1u].first];
+        if (craft_mark[i] != CRAFT_GLOSS) continue;
+        for (k = 0; k < rep_draws[i].count / 3u * 3u; k++)
+            if (v[k].q > 0.0f) {
+                ps2_craft_vec *n = &craft_normal[3u * first[i] + k], was = *n;
+                ps2_craft_shine(&cam, v[k].s / v[k].q, v[k].t / v[k].q, n);
+                if (n->x != was.x || n->y != was.y) { agree += n->x * was.x + n->y * was.y + n->z * was.z; shone++; }
+            }
+    }
+
+    memset(&u, 0, sizeof u);
+    u.lens[0] = (float)(1.0 / cam.fx);
+    u.lens[1] = (float)(1.0 / cam.fy);
+    u.lens[2] = (float)cam.cx;
+    u.lens[3] = (float)cam.cy;
+    for (k = 0; k < 3; k++) {
+        u.sun[0] += scene_sun[k] * (float)cam.right[k];
+        u.sun[1] += scene_sun[k] * (float)cam.down[k];
+        u.sun[2] += scene_sun[k] * (float)cam.ahead[k];
+    }
+    u.up[0] = (float)cam.right[2];
+    u.up[1] = (float)cam.down[2];
+    u.up[2] = (float)cam.ahead[2];
+    ps2_craft_sky(&cam, scene_skies, scene_nsky, scene_haze, &u);
+    for (c = 0; c < 3; c++) u.ground[c] = scene_deep[3] > 0.0f ? 1.3f * scene_deep[c] : 0.55f * scene_haze[c];
+    mean = high = low = 0.0f;
+    for (c = 0; c < 3; c++) {
+        high += (u.sky[c] + u.skyline[c]) / 6.0f;
+        low += u.ground[c] / 3.0f;
+        mean += (last[8 + c] + 0.35f * last[4 + c]) / 3.0f;
+    }
+    if (high < 0.05f) high = 0.05f;
+    if (low < 0.02f) low = 0.02f;
+    low = low < 0.9f * high ? low / high : 0.9f;        /* the ground gives back less than the sky gives */
+    for (c = 0; c < 3; c++) {
+        /* as much light as the game has all round, more of it from above; half of its blue
+           goes, as the sky's colour comes back with the reflections */
+        float all = 0.5f * (mean + last[8 + c] + 0.35f * last[4 + c]);
+        u.sunlight[c] = last[c];
+        u.above[c] = 1.6f * all;
+        u.below[c] = (0.5f + 0.7f * low) * (0.7f * mean + 0.3f * all);
+        /* the game's second light stands for what comes back from below */
+        if (u.below[c] < last[8 + c] + 0.65f * last[4 + c]) u.below[c] = last[8 + c] + 0.65f * last[4 + c];
+    }
+    craft_shadow_tris = u.sun[0] * u.up[0] + u.sun[1] * u.up[1] + u.sun[2] * u.up[2] > -0.2f
+                      ? ps2_craft_shadow(craft_view, tris, craft_casts, craft_place, &u) : 0;
+    if (3u * craft_shadow_tris > VK_MAX_VERTS - rep_nverts) craft_shadow_tris = 0;
+    for (k = 0; k < 3u * craft_shadow_tris; k++) {
+        ps2_vk_vertex v = {0};
+        v.x = craft_place[k].x;
+        v.y = craft_place[k].y;
+        v.z = craft_place[k].z;
+        ((ps2_vk_vertex *)fr->vptr)[rep_nverts + k] = v;
+    }
+    /* the directions travel in fields only sprites use */
+    zoom = 342.76f / (float)cam.fx;
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if (craft_mark[i] < CRAFT_GLOSS) continue;
+        for (k = 0; k < d->count / 3u * 3u; k++) {
+            const ps2_craft_vec *n = &craft_normal[3u * first[i] + k];
+            ps2_vk_vertex *v = (ps2_vk_vertex *)fr->vptr + d->first + k;
+            float seen = (4500.0f - craft_view[3u * first[i] + k].z * zoom) / 2000.0f;     /* far off the game's light returns */
+            seen = seen < 0.0f ? 0.0f : seen > 1.0f ? 1.0f : seen;
+            v->clamp_u = snorm2(n->x, n->y);
+            v->clamp_v = snorm2(n->z, seen);
+        }
+    }
+    if (trace_frame && stat_frames == trace_frame)
+        ps2_log("aircraft: sun %.2f,%.2f,%.2f above %.2f,%.2f,%.2f below %.2f,%.2f,%.2f sky %.2f,%.2f,%.2f line %.2f,%.2f,%.2f ground %.2f,%.2f,%.2f, game %.2f,%.2f,%.2f second %.2f,%.2f,%.2f, %u of %u corners have the game's direction, %.4f alike",
+                u.sunlight[0], u.sunlight[1], u.sunlight[2], u.above[0], u.above[1], u.above[2], u.below[0], u.below[1], u.below[2],
+                u.sky[0], u.sky[1], u.sky[2], u.skyline[0], u.skyline[1], u.skyline[2], u.ground[0], u.ground[1], u.ground[2],
+                last[8], last[9], last[10], last[4], last[5], last[6], shone, 3u * tris, shone ? agree / shone : 0.0);
+    memcpy((u8 *)fr->sea_ptr + offsetof(scene_uniform, craft), &u, sizeof u);
+    stat_craft_tris += tris;
+    stat_craft_frames++;
+    craft_ready = 1;
+}
+
+/* Draws the shadow map.  Leaves no target selected. */
+static int craft_shadows(VkCommandBuffer cmd, vk_frame *fr) {
+    VkRenderingAttachmentInfo dep;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    VkRect2D sc;
+    VkPipeline pipe;
+    VkDeviceSize zero = 0;
+    gs_push pc;
+    if (!craft_img) {
+        if (make_image(CRAFT_MAP, CRAFT_MAP, VK_FORMAT_D32_SFLOAT,
+                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                       VK_IMAGE_ASPECT_DEPTH_BIT, &craft_img, &craft_mem, &craft_map_view) != 0) {
+            craft_img = VK_NULL_HANDLE;
+            return -1;
+        }
+        craft_set = alloc_set_s(craft_map_view, sampler_point);
+    }
+    pipe = get_pipeline(PS2_VK_TRIANGLES, 0, DEPTH_ONLY | 6u);
+    if (!craft_set || !pipe) return -1;
+    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    barrier(cmd, craft_img, VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    memset(&dep, 0, sizeof dep);
+    dep.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    dep.imageView = craft_map_view;
+    dep.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    dep.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    dep.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = ri.renderArea.extent.height = CRAFT_MAP;
+    ri.layerCount = 1;
+    ri.pDepthAttachment = &dep;
+    memset(&vp, 0, sizeof vp);
+    vp.width = vp.height = (float)CRAFT_MAP;
+    vp.maxDepth = 1.0f;
+    memset(&sc, 0, sizeof sc);
+    sc.extent.width = sc.extent.height = CRAFT_MAP;
+    memset(&pc, 0, sizeof pc);
+    pc.inv_size[0] = pc.inv_size[1] = 2.0f;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdSetLineWidth(cmd, 1.0f);
+    vkCmdSetBlendConstants(cmd, (const float[4]){0});
+    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof pc, &pc);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &fr->vbuf, &zero);
+    vkCmdDraw(cmd, 3u * craft_shadow_tris, 1, rep_nverts, 0);
+    vkCmdEndRendering(cmd);
+    barrier(cmd, craft_img, VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    return 0;
 }
 
 /* after a pass of our own: nothing is bound any more */
@@ -3583,32 +3941,6 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
     }
     reserve_texture_staging(fr);
-    sea_prepare(fr);
-    cloud_prepare(fr);
-    for (i = 0; i < rep_ndraws; i++) {
-        u16 ti = rep_draws[i].tex;
-        if (ti != 0xFFFF && ti < ntextures) {
-            vk_texture *t = &textures[ti];
-            if (t->rgba && t->uploaded_gen != (int)t->generation)
-                upload_texture(cmd, fr, t);
-        }
-        if (rep_draws[i].clut_tex && rep_draws[i].clut_tex <= ntextures) {
-            vk_texture *t = &textures[rep_draws[i].clut_tex - 1];
-            if (t->rgba && t->uploaded_gen != (int)t->generation)
-                upload_texture(cmd, fr, t);
-        }
-        if (rep_draws[i].rt < RT_SLOTS) create_target(&rts[rep_draws[i].rt]);
-        if (rep_draws[i].zrt < RT_SLOTS) create_target(&rts[rep_draws[i].zrt]);
-        if (rep_draws[i].tex_rt && rep_draws[i].tex_rt <= RT_SLOTS)
-            create_target(&rts[rep_draws[i].tex_rt - 1]);
-    }
-
-    select_target(cmd, &rts[0], &rts[0]);
-    cur_rt = 0;
-    cur_zrt = 0;
-
-    vb = 0;
-
     {   /* debugging: PS2_TRACE_AT_FIELD=N traces the first frame from field N */
         static u64 at[16];
         static int nat = -1, next;
@@ -3629,6 +3961,34 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             next++;
         }
     }
+    sea_prepare(fr);
+    cloud_prepare(fr);
+    craft_prepare(fr);
+    for (i = 0; i < rep_ndraws; i++) {
+        u16 ti = rep_draws[i].tex;
+        if (ti != 0xFFFF && ti < ntextures) {
+            vk_texture *t = &textures[ti];
+            if (t->rgba && t->uploaded_gen != (int)t->generation)
+                upload_texture(cmd, fr, t);
+        }
+        if (rep_draws[i].clut_tex && rep_draws[i].clut_tex <= ntextures) {
+            vk_texture *t = &textures[rep_draws[i].clut_tex - 1];
+            if (t->rgba && t->uploaded_gen != (int)t->generation)
+                upload_texture(cmd, fr, t);
+        }
+        if (rep_draws[i].rt < RT_SLOTS) create_target(&rts[rep_draws[i].rt]);
+        if (rep_draws[i].zrt < RT_SLOTS) create_target(&rts[rep_draws[i].zrt]);
+        if (rep_draws[i].tex_rt && rep_draws[i].tex_rt <= RT_SLOTS)
+            create_target(&rts[rep_draws[i].tex_rt - 1]);
+    }
+
+    if (craft_ready && craft_shadow_tris && craft_shadows(cmd, fr) != 0) craft_ready = 0;
+    select_target(cmd, &rts[0], &rts[0]);
+    cur_rt = 0;
+    cur_zrt = 0;
+
+    vb = 0;
+
     for (i = 0; i < rep_ndraws; i++) {
         vk_draw *d = &rep_draws[i];
         VkPipeline pipe;
@@ -3668,6 +4028,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
         if (sea_ready && (sea_sparkle(d) || (sea_far && sea_curtain(d)))) continue;
         if (cloud_step == 2 && cloud_card(d)) continue;
+        if (craft_ready && craft_mark[i] == CRAFT_SKIP) continue;
         VkDescriptorSet set = white_set;
         VkRect2D sc;
         gs_push pc;
@@ -3693,7 +4054,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         u32 effect = EFFECT_NONE;
         if (ps2_cfg.scene_lighting && light_ok) {
             int kind = light_kind(d);
-            if (kind == LIGHT_NEW) {
+            if (kind == LIGHT_NEW || (scene_sky_seen(d) && !(light_rt == d->rt && light_solid))) {
                 light_rt = d->rt;
                 light_solid = 0;
                 far_sea = sea_ready;
@@ -3836,6 +4197,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 vb = 0;
             }
             if (effect) dset = zscene_set;
+            else if (craft_ready && craft_mark[i] && craft_shadow_tris) dset = craft_set;
             {   VkDescriptorSet sets[2];
                 sets[0] = set; sets[1] = dset;
                 if (bound_sets[0] != sets[0] || bound_sets[1] != sets[1]) {
@@ -3867,7 +4229,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
 
         memset(&pc, 0, sizeof(pc));
-        pc.water = effect ? effect : sea_ready && sea_ground(d);
+        pc.water = effect ? effect : craft_ready && craft_mark[i] ? craft_mark[i] : sea_ready && sea_ground(d);
         pc.scale = (float)rt_scale;
         pc.point_size = point_sz;
         pc.inv_size[0] = 2.0f / (float)rt_w;
@@ -3904,6 +4266,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         pc.fogcol[2] = (float)((d->fogcol >> 16) & 0xFF) / 255.0f;
         pc.fogcol[3] = 1.0f;
         if (effect) memcpy(pc.fogcol, effect_sun, sizeof pc.fogcol);      /* they have no fog */
+        else if (pc.water >= CRAFT_GLOSS && d->blend == 0x144u) pc.fogcol[3] = 0.0f;
         if (!have_pc || memcmp(&pc, &bound_pc, sizeof pc)) {
             vkCmdPushConstants(cmd, gs_layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -6053,6 +6416,9 @@ void ps2_video_report(void) {
         ps2_log("vk: modern lighting in %llu scenes, %llu of them without a HUD; sea in %llu, camera not solved in %llu",
                 (unsigned long long)stat_lit, (unsigned long long)stat_lit_late,
                 (unsigned long long)stat_sea, (unsigned long long)stat_sea_lost);
+    if (stat_craft_frames)
+        ps2_log("vk: aircraft lit in %llu scenes, %llu triangles in each",
+                (unsigned long long)stat_craft_frames, (unsigned long long)(stat_craft_tris / stat_craft_frames));
     if (stat_dropped)
         ps2_log("vk: %llu fields dropped (replaced by a newer one before the "
                 "renderer took them)", (unsigned long long)stat_dropped);

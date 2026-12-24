@@ -65,7 +65,9 @@ double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b
 
 /* The game draws a cloud at twice the stored depth of its distance, so that it is never
    cut by hills behind it. */
-static double card_distance(float z) { return 5.7 / (0.5 * (double)z + 8.67e-5) / UNITS; }
+static double card_distance(const ps2_cloud_camera *cam, float z) {
+    return cam->depth[0] / (0.5 * (double)z + cam->depth[1]) / UNITS;
+}
 
 static float seed_of(const ps2_cloud *c) {      /* keeps its look when met again */
     double r = floor(c->radius[0] / 40.0) * 0.6180339887 + floor(c->radius[1] / 40.0) * 0.7548776662;
@@ -98,7 +100,7 @@ void ps2_cloud_follow(ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
     sky->any = 1;
     for (k = 0; k < n; k++) {
         const ps2_cloud_card *c = &cards[k];
-        double d = card_distance(c->z), at[3], radius[2], best = 1e30;
+        double d = card_distance(cam, c->z), at[3], radius[2], best = 1e30;
         float solid = c->alpha / 128.0f;
         int found = -1, spare = -1;
         if (d < 50.0 || !(c->rx > 0.5f) || !(c->ry > 0.5f)) continue;

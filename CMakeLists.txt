@@ -64,6 +64,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_texpack.c
     runtime/src/ps2_sea.c
     runtime/src/ps2_cloud.c
+    runtime/src/ps2_craft.c
     runtime/src/ps2_state.c
     runtime/src/ps2_capture.c
     runtime/src/ps2_statecap.c

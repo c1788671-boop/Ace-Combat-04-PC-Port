@@ -21,6 +21,7 @@ typedef struct {
     double right[3], down[3], ahead[3];     /* the picture's axes in the world */
     double at[3];
     double fx, fy, cx, cy;                  /* game pixels */
+    double depth[2];                        /* stored depth = [0] / distance in game units - [1] */
 } ps2_cloud_camera;
 
 /* A cloud card as the game draws it: middle and half size in game pixels, stored
@@ -44,6 +45,7 @@ typedef struct {
     float lens[4];                          /* fx, fy, cx, cy in game pixels */
     float sun[4];                           /* direction to the sun; w: 1 when known */
     float shade[4], lit[4];                 /* the mission's cloud colours */
+    float depth[4];                         /* as in ps2_sea_uniform */
     float place[PS2_CLOUD_MOST][4];         /* middle, from the camera; w: seed */
     float size[PS2_CLOUD_MOST][4];          /* half sizes sideways and upwards; z: how solid */
 } ps2_cloud_uniform;

@@ -40,7 +40,7 @@ Repository: [PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/President
   overlay have received separate fixes. Original 4:3 presentation remains available.
 - **Windows controls and display:** keyboard/controller rebinding, analog settings,
   vibration, fullscreen, an original 04 application icon and an F4 settings menu.
-- **Image quality:** up to 8x internal resolution, UI smoothing, FXAA and sharpening, and optional modern lighting, sea, clouds and explosions (off by default).
+- **Image quality:** up to 8x internal resolution, UI smoothing, FXAA and sharpening, and optional modern lighting, sea, clouds, explosions and aircraft (off by default).
   These smooth the original assets; they do not add missing texture detail.
   [Optional replacement texture packs](#hd-textures) can supply higher-resolution art.
 - **Mods:** F4 lists installed mods and selects which load at startup. Lua mods

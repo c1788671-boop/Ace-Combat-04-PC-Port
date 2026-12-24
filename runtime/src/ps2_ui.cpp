@@ -702,6 +702,10 @@ void tab_post() {
     if (ImGui::Checkbox("Modern explosions and smoke", &fire)) { ps2_cfg.scene_effects = fire; gfx_changed(0); }
     help("Fire with a white-hot core that cools to red, smoke and missile trails lit by the sun, "
          "and no hard edge where they meet an aircraft or the ground. Needs modern lighting.");
+    bool metal = ps2_cfg.scene_aircraft != 0;
+    if (ImGui::Checkbox("Modern aircraft lighting", &metal)) { ps2_cfg.scene_aircraft = metal; gfx_changed(0); }
+    help("Sunlight, sky and ground light on every pixel of an aircraft, reflections that follow its "
+         "panel lines, and shadows of its own wings and tail. Needs modern lighting.");
     static const char *const CLOUD_QUALITY[] = {"Original", "Low", "Medium", "High"};
     if (ImGui::Combo("Clouds", &ps2_cfg.scene_clouds, CLOUD_QUALITY, 4)) gfx_changed(0);
     help("Thick clouds lit by the sun that you can fly through, in the places of the game's flat "

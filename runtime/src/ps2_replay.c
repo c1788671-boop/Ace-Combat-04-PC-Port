@@ -391,6 +391,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--bench")) bench = 1;
         else if (!strcmp(argv[i], "--lighting")) ps2_cfg.scene_lighting = 1;
         else if (!strcmp(argv[i], "--effects")) ps2_cfg.scene_effects = 1;
+        else if (!strcmp(argv[i], "--aircraft")) ps2_cfg.scene_aircraft = 1;
         else if (!strcmp(argv[i], "--clouds") && i + 1 < argc) ps2_cfg.scene_clouds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--widescreen")) {
             ps2_cfg.widescreen = 1;

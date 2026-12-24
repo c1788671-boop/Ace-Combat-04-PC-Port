@@ -10,6 +10,12 @@
   volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
   to fly into and out of. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
   core that cools to red, and lights smoke and missile trails. Both are off by default.
+- With modern lighting, **Modern aircraft lighting** (`[postfx] scene_aircraft`, off by default)
+  lights every pixel of an aircraft instead of its corners: smooth curves, reflections of the sky and
+  the sun that follow panel lines and rivets, and shadows of its own wings and tail.
+- Modern lighting, sea and clouds read the depth scale from each picture instead of using that of
+  the first mission. Missions with another scale, zoomed views and the cockpit view got a weaker
+  picture or none of it, and clouds in the opening changed shape from frame to frame.
 - Modern lighting stays on when only the sky is in view, and no longer takes the sun's glint on the
   sea for the HUD, which left explosions out of the lighting in some frames.
 - Movie sound no longer skips and repeats in the intro and story cutscenes (#5). It was read by

@@ -23,6 +23,7 @@ typedef struct {
     float horizon[4], high[4], deep[4];
     float fog[4], view[4];
     float wave[PS2_SEA_WAVES][4], drift[PS2_SEA_WAVES][4];
+    float depth[4];             /* stored depth = x / distance - y; z: where the sky begins */
 } ps2_sea_uniform;
 
 typedef struct {

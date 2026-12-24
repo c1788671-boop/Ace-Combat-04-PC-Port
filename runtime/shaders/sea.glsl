@@ -10,13 +10,20 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 view;              // xy: fog amount = x * distance in game units + y; z: internal resolution; w: how much of the map is sea
     vec4 wave[WAVES];       // direction, 1 / wavelength, slope
     vec4 drift[WAVES];      // xy: how far the wave has moved, in wavelengths
+    vec4 depth;             // stored depth = x / distance - y; z: where the sky begins
+    // light on aircraft (ps2_craft.h), directions in the camera's axes: right, down, ahead
+    vec4 lens;              // 1 / focal lengths, middle of the picture
+    vec4 sun, up;           // w: how much a unit is in the shadow map; 1 when there is one
+    vec4 sunlight, above, below;        // colours of the light
+    vec4 c_sky, c_line, c_ground;       // colours that are mirrored
+    vec4 map[3];            // position to place in the shadow map
 } sea;
 
-const float SKY = 1.2e-5;           // stored depth of the sky and beyond
+#define SKY sea.depth.z             // stored depth of the sky and beyond
 const float CLEARER = 1.8;
 
-// 1 / distance.  AC4 stores depth as a line in it: z = 5.7 / distance - 8.6e-5.
-float nearness(float z) { return (z + 8.6e-5) / 5.7; }
+// 1 / distance; stored depth is a straight line in it.
+float nearness(float z) { return (z + sea.depth.y) / sea.depth.x; }
 
 float fog_at(float z) { return sea.fog.w * clamp(sea.view.x / nearness(z) + sea.view.y, 0.0, 0.98); }
 

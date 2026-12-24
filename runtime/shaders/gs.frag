@@ -5,6 +5,7 @@ layout(location = 1) in vec3 v_stq;
 layout(location = 2) in float v_fog;
 layout(location = 3) flat in uint v_round_uv;
 layout(location = 4) flat in uvec2 v_clamp;
+layout(location = 5) in vec4 v_craft;
 
 layout(location = 0, index = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_blend;
@@ -26,7 +27,9 @@ layout(push_constant) uniform PC {
     float tex_scale;
     uint  clut_xy;
     uint  water;    // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
-                    // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex
+                    // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex;
+                    // 5, 6: aircraft, with the shadow map in dsttex; 5: its alpha is how much it shines;
+                    // fogcol.w: 0 for its glass
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
 
@@ -240,6 +243,63 @@ vec4 effect(vec4 c, vec2 tc, vec2 dx, vec2 dy, int hd) {
     return vec4(col, a);
 }
 
+// How much sun reaches a place on an aircraft, 0 to 1.
+float craft_sun(vec3 p, vec3 normal, float facing) {
+    if (sea.up.w == 0.0) return 1.0;
+    float texel = 1.0 / (sea.sun.w * float(textureSize(dsttex, 0).x)), slant = 1.0 - facing;
+    p += normal * (0.35 + 3.0 * texel * slant);
+    vec4 q = vec4(p, 1.0);
+    vec3 at = vec3(dot(sea.map[0], q), dot(sea.map[1], q), dot(sea.map[2], q));
+    if (any(lessThan(at, vec3(0.0))) || any(greaterThan(at, vec3(1.0)))) return 1.0;
+    float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    float wide = max(0.45 * sea.sun.w, 1.5 / float(textureSize(dsttex, 0).x)), sum = 0.0;
+    float slack = 0.25 * length(sea.map[2].xyz);
+    for (int i = 0; i < 12; i++) {
+        float a = turn + float(i) * 2.3999632;
+        vec2 uv = at.xy + vec2(cos(a), sin(a)) * wide * sqrt((float(i) + 0.5) / 12.0);
+        vec2 part = fract(uv * vec2(textureSize(dsttex, 0)) - 0.5);
+        vec4 open = step(textureGather(dsttex, uv), vec4(at.z + slack));    // the four around it, blended
+        sum += mix(mix(open.w, open.z, part.x), mix(open.x, open.y, part.x), part.y);
+    }
+    return sum / 12.0;
+}
+
+// An aircraft in the light of the sun, the sky and the ground.  c: the game's colour, paint: the texture's.
+vec4 craft(vec4 c, vec3 paint) {
+    bool glass = pc.fogcol.w == 0.0;
+    vec3 p = vec3((gl_FragCoord.xy / pc.scale - sea.lens.zw) * sea.lens.xy, 1.0) / nearness(gl_FragCoord.z), eye = -normalize(p);
+    vec3 normal = normalize(v_craft.xyz + vec3(0.0, 0.0, -1e-5));
+    if (pc.water == 5u && !glass) {     // seams and rivets lie a little deeper than the skin
+        vec3 px = dFdx(p), py = dFdy(p), rx = cross(py, normal), ry = cross(normal, px);
+        float size = dot(px, rx), deep = 0.035 * min(c.a, 0.6);
+        vec3 lean = (dFdx(deep) * rx + dFdy(deep) * ry) * sign(size) / max(abs(size), 1e-9);
+        normal = normalize(normal - lean * min(1.0, 0.35 / max(length(lean), 1e-6)));
+    }
+    float sun = dot(normal, sea.sun.xyz), up = dot(normal, sea.up.xyz), see = max(dot(normal, eye), 0.0);
+    float clear = glass ? 1.0 - smoothstep(0.5, 0.95, c.a) : 0.0;
+    float gloss = mix(pc.water == 5u ? min(c.a, 1.3) : 0.35, 1.3, clear);
+    float lit = sun > 0.0 ? smoothstep(0.0, 0.12, sun) * craft_sun(p, normal, sun) : 0.0;
+    vec3 light = sea.sunlight.rgb * max(sun, 0.0) * lit + mix(sea.below.rgb, sea.above.rgb, 0.5 + 0.5 * up);
+    if (pc.water == 5u && !glass) paint *= 0.80 + 0.20 * smoothstep(0.12, 0.46, c.a);     // dirt and panel lines, which shine less
+    vec3 col = paint * light;
+    // the sun in the paint: a small bright spot in a wide sheen
+    float at = max(dot(normal, normalize(sea.sun.xyz + eye)), 0.0), edge = pow(1.0 - see, 4.0);
+    float rough = mix(mix(0.62, 0.34, min(gloss, 1.0)), 0.2, clear), a2 = pow(rough, 4.0), spot = a2 / (at * at * (a2 - 1.0) + 1.0);
+    vec3 shine = sea.sunlight.rgb * lit * gloss * (0.9 * spot * spot + 0.30 * pow(at, 10.0)) * (0.8 + 1.2 * edge);
+    // and the sky and the ground around it
+    float mirror = dot(reflect(-eye, normal), sea.up.xyz), soft = 0.05 + 0.4 * rough;
+    vec3 around = mix(sea.c_ground.rgb, mix(sea.c_line.rgb, sea.c_sky.rgb, smoothstep(0.0, 0.7, mirror)), smoothstep(-soft, soft, mirror));
+    float much = min(gloss * (0.14 + 0.55 * edge), 0.75);
+    float cover = c.a;
+    if (glass) {        // what is mirrored lies over what is seen through it
+        float bright = clamp(max(shine.r, max(shine.g, shine.b)), 0.0, 1.0);
+        cover = 1.0 - (1.0 - min(c.a, 1.0)) * (1.0 - much) * (1.0 - bright);
+        col = (col * min(c.a, 1.0) * (1.0 - much) + around * much + shine) / max(cover, 0.01);
+    } else col = mix(col, around, much) + shine;
+    col = mix(col, 1.0 - 0.2 * exp(-(col - 0.8) / 0.2), step(0.8, col));     // bright paint keeps its shape
+    return mix(c, vec4(col, cover), v_craft.w);
+}
+
 void main() {
     out_blend = vec4(1.0);
     /* GS texels per pixel, taken here before anything can discard: a
@@ -413,7 +473,8 @@ void main() {
             a   = tcc ? t.a : af;
         }
         c = vec4(rgb, a);
-        if (pc.water > 1u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
+        if (pc.water >= 5u) c = craft(c, t.rgb);
+        else if (pc.water > 1u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
     } else {
         c.rgb *= 128.0 / 255.0;
     }

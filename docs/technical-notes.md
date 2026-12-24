@@ -249,26 +249,41 @@ General fixes that AC4 exposed:
   wraps it. With no pack and dumping off, every capture replays pixel-identical.
 - **Modern lighting** (F4, `[postfx] scene_lighting`, `gsreplay --lighting`): `light.frag` runs once
   a frame before the first HUD draw, or at the end of the list if there is no HUD. AC4 stores depth
-  as `z = 5.7 / distance - 8.6e-5` and its fog is linear in distance, so the haze can be thinned.
+  as `z = A / distance - B` and its fog is linear in distance, so the haze can be thinned. A and B
+  change with the lens and from mission to mission (5.71 and 8.65e-5 in mission 1, 1.0 and 1.4e-5 in
+  the opening); `scene_depth_find` fits them to each picture's vertices, whose q is 1 / distance. The
+  sky is at 60000 units everywhere. A unit is 1 / 4.92 metre.
   The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees: `ps2_sea.c` solves it
   each frame from the cloud shadow layer over the ground, whose texture positions are fixed to the
   map (one repeat = 131072 units). Water is the part of a ground tile with half alpha. The end of
   the log counts lit scenes and those whose camera was not solved. `tools/test_sea.py` checks the
-  solver. The constants were measured in mission 1.
+  solver. The water's constants were measured in mission 1; the opening keeps the game's sea.
 - **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and
-  draws that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = 5.7 /
-  distance - 8.67e-5`), and fades it out before the player reaches it. `ps2_cloud.c` turns the cards
+  draws that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = A /
+  distance - B`), and fades it out before the player reaches it. `ps2_cloud.c` turns the cards
   into places in the world, follows them from frame to frame, and keeps one that fades nearby.
   `cloud.frag` walks through them at up to four pixels per game pixel, whatever the internal
   resolution; `cloud_mix.frag` lays the result over the scene. In the game the camera comes from its
   view matrix at `0x4D0050` (one frame ahead of the picture; focal lengths at `0x4D0090` and
   `0x4D00A4`) and the sun from `0x2A2A60`, both with y down. That matrix is checked against the
-  camera solved over the sea whenever there is one. A replay has no game memory, so it uses the
+  camera solved over the sea whenever there is one. A replay
+  has them too when its capture holds the game's memory (`--capture` does); without, it uses the
   solved camera and a fixed sun, and keeps the game's cards where that camera is missing.
   `tools/test_cloud.py` checks the following and the noise.
 - **Explosions and smoke** (`scene_effects`, `gsreplay --effects`): sprites with clamped textures at
   depth 1B after the solid scene. `gs.frag` redraws them as `pc.water` says: 2 dark smoke, 3 trail,
   4 fire. `scene_depth.frag` copies the depth first, so that they can thin out in front of things.
+- **Aircraft** (`scene_aircraft`, `gsreplay --aircraft`): AC4 lights solid objects at their corners
+  and sends only the colours: ambient (`0x2A2B30`) + sun (`0x2A2AF0`) + a second light (`0x2A2B00`,
+  direction `0x2A2A70`), 128 = the paint as it is. `ps2_craft.c` works out again from the triangles
+  which way each corner faces. A detailed aircraft is drawn part by part, each followed by the same
+  triangles with a 128x128 picture of a dim sun, added by the paint's alpha; where that is looked up
+  is the artists' own direction (s = 0.5 + 0.5 east, t = 0.5 - 0.5 north), so it is used instead and
+  that second pass is left out. `gs.frag` (`pc.water` 5 and 6) then lights every pixel: sun with a
+  2048x2048 shadow map around the nearest object, light from the sky and from the ground, reflections
+  as strong as the paint's alpha, which holds panel lines and rivets. Cockpits seen from the seat and
+  models in menus keep the game's light, and it returns far off. `tools/test_craft.py` checks the
+  directions and the shadow map on made-up bodies.
 
 Debug switches added: `PS2_SNAP_AT=<field>` (state snapshot at a field), `PS2_TRACE_DMA4`,
 `PS2_TRACE_MC`, `PS2_IPU_STATS`, `PS2_TRACE_AT_FIELD=<field,...>` (draw trace of the frame

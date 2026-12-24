@@ -44,7 +44,7 @@ static u32 draw(ps2_cloud_card *out, const ps2_cloud_camera *cam, double (*cloud
         if (z < 60) continue;
         ps2_cloud_card c = { (float)(cam->cx + cam->fx * x / z), (float)(cam->cy + cam->fy * y / z),
                              (float)(cam->fx * cloud[k][3] / z), (float)(cam->fy * 0.75 * cloud[k][3] / z),
-                             (float)(2.0 * (5.7 / (z * 4.92) - 8.67e-5)), 0 };
+                             (float)(2.0 * (cam->depth[0] / (z * 4.92) - cam->depth[1])), 0 };
         if (c.x + c.rx < 0 || c.x - c.rx > 512 || c.y + c.ry < 0 || c.y - c.ry > 448) continue;
         full = 90.0 * fmin(fmax((z / cloud[k][3] - 0.8) / 0.6, 0), 1);      /* gone before the player is there */
         if (full < 1) continue;
@@ -82,6 +82,7 @@ int main(void) {
         at[1] += 4;
         matrix(m, at, yaw, pitch, roll);
         CHECK(ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam), "camera refused in frame %d", f);
+        cam.depth[0] = 5.7131; cam.depth[1] = 8.65e-5;
         CHECK(fabs(cam.at[0] - at[0]) + fabs(cam.at[1] - at[1]) + fabs(cam.at[2] - at[2]) < 0.1, "camera in the wrong place");
         ps2_cloud_follow(&sky, &cam, cards, draw(cards, &cam, cloud), 512, 448);
         u32 n = ps2_cloud_view(&sky, &cam, 512, 448, &u);
