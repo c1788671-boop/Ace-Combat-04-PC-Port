@@ -135,6 +135,8 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
   one of the 448 rows thick in every direction (`ps2_hud_line`). At the original resolution the smallest
   digits get hard to read. Up to 150 notes a frame take 7 KB of the megabyte the game has for its packets, of which
   it used 390 KB at most in the flights measured. `tools/test_hud.py` checks the sums and the notes in made-up lists.
+  The game takes one sign from the wrong place in the HUD's font, the red TGT beside a target: from column 104 on
+  instead of 107, which cut off an arm of its last letter. `sign` puts that right; all the others fit.
 - High and Ultra use bilinear sampling for enlarged screen-space UI art, which smooths map and HUD icons; original PS2 texture data remains native resolution unless a replacement-texture pack is enabled. For internal resolution that follows the window, pick Ultra and set Internal resolution to Auto (the smallest factor that covers the window, up to 8x).
 - `sceSifSetDma` writes to IOP RAM; the first `sceMcGetInfo` reports a newly inserted card;
   the graphics machine stays on the EE thread by default (`PS2_ASYNC_GFX=1` brings the

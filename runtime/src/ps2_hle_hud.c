@@ -250,6 +250,17 @@ static int picture(ps2_ctx *ctx, void *user) {
     return 0;
 }
 
+/* func_0015FEE0(list, which, x, y, column, row, width, height) draws a sign out of the HUD's font.  The red
+   TGT beside a target is 26 columns wide and taken from column 104 on, but the word stands in 110 to 132: its last
+   letter lost an arm and it read TG1.  From 107 on all of it is there, and it ends right before the
+   target's frame, as FRND does. */
+#define TARGET_SIGN 0x00166418u                 /* who asks for it: func_00165AB8 */
+static int sign(ps2_ctx *ctx, void *user) {
+    (void)user;
+    if (ctx->r[31].uw[0] == TARGET_SIGN && ctx->r[8].uw[0] == 104u * 16u) ctx->r[8].ud[0] = 107u * 16u;
+    return 0;
+}
+
 /* func_002512B8 gets the place its packets go to and returns where they end. */
 static u32 words_at;
 static int words(ps2_ctx *ctx, void *user) {
@@ -272,7 +283,7 @@ static int words_end(ps2_ctx *ctx, void *user) {
 void ps2_hle_hud_attach(void) {
     static const char who[] = "ac4-hud";
     int ok = ps2_hook_before(0x001041E8u, packet, NULL, 0, who) > 0 && ps2_hook_before(0x00104250u, packet, NULL, 0, who) > 0
-          && ps2_hook_before(0x00104338u, picture, NULL, 0, who) > 0
+          && ps2_hook_before(0x00104338u, picture, NULL, 0, who) > 0 && ps2_hook_before(0x0015FEE0u, sign, NULL, 0, who) > 0
           && ps2_hook_before(0x002512B8u, words, NULL, 0, who) > 0 && ps2_hook_after(0x002512B8u, words_end, NULL, 0, who) > 0;
     for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
         ok = ok && ps2_hook_before(parts[i].fn, begin, (void *)i, 0, who) > 0 && ps2_hook_after(parts[i].fn, end, NULL, 0, who) > 0;

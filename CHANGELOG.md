@@ -48,6 +48,8 @@
   the marks beside targets, the sights and the radio's captions. Each part keeps its place at the edge, in
   the middle or at its target. The radar, the map, the picture of the aircraft and all menus are as large as
   before. Its lines are equally thick in all directions and at all internal resolutions.
+- The red TGT beside a target is whole. The original takes it three columns too far to the left out of
+  its font, so that the last letter lost an arm and it read TG1.
 - The cameras move like those of a modern flight game. Outside, the aircraft sinks and shows its back in a
   hard turn, so that there is more to see of where it goes, runs ahead of the camera at full power until the
   afterburner burns and the camera closes up, and comes closer when it brakes; a look around or at the

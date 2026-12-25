@@ -182,6 +182,14 @@ static void lists(void) {
     CHECK(c.r[2].uw[0] == 0x400460 && ps2_r64(0x400450) == 0 && ps2_r64(0x400458) == PS2_HUD_NOTE, "and behind it one that ends this");
 }
 
+/* The font's TGT stands in the columns 110 to 132. */
+static u32 taken(u32 caller, u32 from) { c.r[31].ud[0] = caller; c.r[8].ud[0] = from * 16u; call(0x0015FEE0, 0); return c.r[8].uw[0] / 16u; }
+static void signs(void) {
+    fresh();
+    CHECK(taken(0x166418, 104) <= 110 && taken(0x166418, 104) + 26 >= 133, "the sign TGT is cut off");
+    CHECK(taken(0x166488, 190) == 190 && taken(0x162E74, 36) == 36 && taken(0x16086C, 104) == 104, "another sign is taken from the wrong place");
+}
+
 int main(void) {
     ps2_ram = calloc(1, 0x2000000);
     if (!ps2_ram) return 1;
@@ -189,6 +197,7 @@ int main(void) {
     ps2_hle_hud_attach();
     sums();
     lists();
+    signs();
     if (wrong) { printf("%d checks of the flight display failed\n", wrong); return 1; }
     puts("PASS: the flight display is as small as it should be, each part around its own point, and nothing else is touched");
     return 0;
