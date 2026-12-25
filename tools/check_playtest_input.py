@@ -38,10 +38,17 @@ for source in ('host','script'):
         buttons=sum(1<<bit for j,bit in enumerate(physical.values()) if combination & (1<<j))
         host=buttons if source=='host' else 0
         values={**physical,'buttons':buttons,'host':host,
-                'l2':255 if host>>8&1 else 0,'r2':255 if host>>9&1 else 0}
+                'l2':255 if host>>8&1 else 0,'r2':255 if host>>9&1 else 0,
+                'l1':255 if host>>10&1 else 0,'r1':255 if host>>11&1 else 0}
         decoded=[eval(assign[i],{},values) for i in (14,15,16,17)]
         assert decoded==[255 if combination & (1<<j) else 0 for j in range(4)],(source,combination,decoded)
 partial={**physical,'buttons':1<<8,'host':1<<8,'l2':100,'r2':0}
 assert eval(assign[16],{},partial)==100 and eval(assign[17],{},partial)==0
+# AC4 reads the pad with libpad, whose report starts two bytes later; thrust is analogue there
+lib=s[s.index('void hle_scePadRead('):]
+lib=dict((int(i),c_to_py(e)) for i,e in re.findall(r'd\[(1[6-9])\]\s*=\s*([^;]+);',lib[:lib.index('ps2_put_mem')]))
+thrust={**physical,'buttons':1<<11,'host':1<<11,'l1':0,'r1':70,'l2':0,'r2':0}
+assert [eval(lib[i],{},thrust) for i in (16,17,18,19)]==[0,70,0,0]
+assert eval(lib[17],{},{**thrust,'host':0})==255
 print('Standard pad capabilities, map selection, 16 simultaneous shoulder combinations '
       'from host and script, and analogue trigger pressure: PASS')

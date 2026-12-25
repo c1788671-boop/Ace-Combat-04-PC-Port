@@ -9,6 +9,7 @@ src = (root/'runtime/src/ps2_gs.c').read_text()
 start = src.index('static float ws_area;')
 end = src.index('static void vk_triangle_draw(', start)
 prelude = r'''
+#include "ps2_hud.h"
 #include "ps2_vk.h"
 #include "ps2_settings.h"
 #include <math.h>
@@ -18,7 +19,10 @@ prelude = r'''
 ps2_settings ps2_cfg;
 int ps2_gif_path = 2;
 u32 ps2_gs_frame_count, gs_prim;
-u64 gs_stat_ws_hud, gs_stat_ws_cue;
+u64 gs_stat_ws_hud, gs_stat_ws_cue, gs_stat_hud;
+enum { GS_HUD = PS2_HUD_NOTE };
+static u64 gs_reg[128], gs_offset;
+static u64 xyoff_reg(void) { return gs_offset; }
 #define PSM_T8H 27
 #define PSM_T4HL 36
 #define PSM_T4HH 44
@@ -168,11 +172,38 @@ int main(void) {
         for(int k=0;k<6;k++) diamond[k].z=1;
         assert(!ws_seeker_sprite(&cue,diamond,6));
     }
+    /* The flight HUD leaves notes about its parts (ps2_hud.h): each goes by its note alone, nothing
+       is guessed from where it is drawn.  One at the left edge, the point it shrinks around at 36.5, 72.5. */
+    for(int wide=0;wide<2;wide++) for(int stretched=0;stretched<2;stretched++) {
+        float by=wide && !stretched ? 0.75f : 1.0f;
+        ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448; st.tme=st.fst=st.tex_point=1;
+        ps2_vk_vertex v[6]={{0}};
+        ps2_cfg.widescreen=wide; ps2_cfg.hud_layout=stretched ? PS2_HUD_STRETCHED : PS2_HUD_EDGES;
+        gs_offset=0x7000ull<<32 | 0x7000;
+        gs_reg[GS_HUD]=ps2_hud_write(&(ps2_hud_note){.x=0x7000+36*16,.y=0x7000+72*16,.still=0x7000+16*16,.size=PS2_HUD_SIZE});
+        ps2_gs_frame_count=200+wide*2+stretched;
+        for(int k=0;k<6;k++) { v[k].x=20.5f; v[k].y=60.2f; v[k].z=1; v[k].round_uv=PS2_VK_RUV_CLAMP|1; }
+        v[2].x=v[5].x=28.5f; v[1].y=v[2].y=v[5].y=70.2f; v[1].t=v[2].t=v[5].t=10;
+        ws_hud(&st,v,6);
+        float left=16.5f+(36.5f+(20.5f-36.5f)*PS2_HUD_SIZE-16.5f)*by;
+        assert(fabsf(v[0].x-left)<0.02f && fabsf(v[2].x-v[0].x-8*PS2_HUD_SIZE*by)<0.02f);
+        /* its rows were put on the game's pixels first: 60.2 to 70.2 covers rows 60 to 69 */
+        assert(fabsf(v[0].y-(72.5f+(60-72.5f)*PS2_HUD_SIZE))<0.02f);
+        assert(fabsf(v[1].y-v[0].y-10*PS2_HUD_SIZE)<0.02f && fabsf(v[1].t-v[0].t-10)<0.001f);
+        assert(!st.tex_point && v[0].round_uv==PS2_VK_RUV_CLAMP);
+        assert(!ps2_gs_ws_pillar(640));
+        /* What VU1 draws has nothing to do with it, and a line between two points of the world stays. */
+        ps2_gif_path=1; v[0].x=20.5f; ws_hud(&st,v,2); assert(v[0].x==20.5f); ps2_gif_path=2;
+        gs_reg[GS_HUD]=ps2_hud_write(&(ps2_hud_note){.size=PS2_HUD_SIZE,.placed=1});
+        ws_hud(&st,v,2); assert(v[0].x==20.5f);
+        gs_reg[GS_HUD]=0;
+    }
+    ps2_cfg.hud_layout=PS2_HUD_EDGES;
     ps2_cfg.widescreen=0;
     ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448;
     ps2_vk_vertex v[2]={{0}}; v[0].x=120; v[1].x=140;
     ws_hud(&st,v,2); assert(v[0].x==120 && v[1].x==140);
-    puts("PASS: menu highlights/cells/guides agree; objectives scan stays centered; clears/copies unchanged; opening clouds cover the screen; 512-column flight cannot pillarbox without HUD; menu/fade expiry; seeker follows target across caption/warning/corner rows; captions stay distinct; widescreen-off unchanged");
+    puts("PASS: menu highlights/cells/guides agree; objectives scan stays centered; clears/copies unchanged; opening clouds cover the screen; 512-column flight cannot pillarbox without HUD; menu/fade expiry; seeker follows target across caption/warning/corner rows; captions stay distinct; flight HUD parts shrink around their own points; widescreen-off unchanged");
 }
 '''
 compiler, env = compiler_environment()
@@ -180,5 +211,6 @@ with tempfile.TemporaryDirectory() as tmp:
     tmp=Path(tmp); c=tmp/'test.c'; exe=tmp/'test.exe'
     c.write_text(prelude+src[start:end]+test)
     subprocess.run([compiler,'-std=gnu2x','-O2',
-                    '-I'+str(root/'runtime/include'),str(c),'-lm','-o',str(exe)],check=True,env=env)
+                    '-I'+str(root/'runtime/include'),str(c),
+                    str(root/'runtime/src/ps2_hud.c'),'-lm','-o',str(exe)],check=True,env=env)
     subprocess.run([str(exe)],check=True,env=env)

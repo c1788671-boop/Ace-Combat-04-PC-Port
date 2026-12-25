@@ -33,9 +33,11 @@ Repository: [PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/President
   title-screen demonstration flights provide only limited additional coverage.
 - **Audio and saving:** music, radio, voices and effects work in the tested
   sections; pre-mission SAVE and title-screen LOAD/CONTINUE have been verified.
-  The startup audio spike is fixed and confirmed in live play.
+  The startup audio spike is fixed and confirmed in live play. Modern sound effects replace
+  the engines, guns, missiles and explosions with real recordings (on by default; F4 > Quick).
 - **Widescreen:** an AC4 camera correction widens the 3D view while menus and
-  movies retain their 4:3 layout. HUD placement is configurable. Target diamonds,
+  movies retain their 4:3 layout. HUD placement is configurable, and the flight HUD is drawn as small
+  as that of a modern flight game. Target diamonds,
   hangar selector guides, downward-view effects and the objectives screen's scan
   overlay have received separate fixes. Original 4:3 presentation remains available.
 - **Windows controls and display:** keyboard/controller rebinding, analog settings,
@@ -43,6 +45,8 @@ Repository: [PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/President
 - **Image quality:** up to 8x internal resolution, UI smoothing, FXAA and sharpening, and modern lighting, sea, clouds you can fly through, explosions and aircraft (on by default; each can be switched off in F4 > Post-processing).
   These smooth the original assets; they do not add missing texture detail.
   [Optional replacement texture packs](#hd-textures) can supply higher-resolution art.
+- **Cameras:** the outside view, the pilot's head in the cockpit, looking around and the shaking of the
+  picture follow a modern flight game instead of the original's fixed angles and random jitter.
 - **Mods:** F4 lists installed mods and selects which load at startup. Lua mods
   use `ac4`; native mods use `ac4mod.h`. Legacy API names remain compatible.
   See the [mod guide](mods/README.md).
@@ -181,7 +185,7 @@ The launcher finds the ISO in the folder, keeps saves in `saves/`, and writes th
 
 ### Controls and the settings menu
 
-Controllers go through SDL; buttons map by position (bottom face = Cross, right = Circle, left = Square, top = Triangle; bumpers L1/R1, triggers L2/R2). Keyboard defaults:
+Controllers go through SDL; buttons map by position (bottom face = Cross, right = Circle, left = Square, top = Triangle; triggers L1/R1, which are brakes and thrust in flight and work by degrees, bumpers L2/R2, the rudder). Keyboard defaults:
 
 | PS2 | Keyboard |
 | --- | --- |
@@ -254,6 +258,9 @@ python tools/test_ac4_widescreen.py
 python tools/test_ac4_texture_pool.py
 python tools/test_patch.py
 python tools/test_settings.py
+python tools/test_sfx.py
+python tools/test_camera.py
+python tools/test_hud.py
 python tools/check_gs_sampling.py
 ```
 
@@ -292,4 +299,4 @@ for release practices and current repository limitations.
 
 Ace Combat is a trademark of Bandai Namco Entertainment. This project isn't affiliated with or endorsed by them. No game files are included or will be shared.
 
-The code is released under the Apache License 2.0 (see `LICENSE`), as is the project it is based on. Dear ImGui is MIT licensed (`third_party/imgui/LICENSE.txt`), and so is Lua (`third_party/lua/LICENSE.html`).
+The code is released under the Apache License 2.0 (see `LICENSE`), as is the project it is based on. Dear ImGui is MIT licensed (`third_party/imgui/LICENSE.txt`), and so is Lua (`third_party/lua/LICENSE.html`). The recordings in `runtime/sounds` are public domain (CC0); its `README.md` names their source.

@@ -24,6 +24,8 @@
 
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
+#include "ps2_settings.h"
+#include "ps2_sfx.h"
 #include <math.h>
 #include <pthread.h>
 #include <time.h>
@@ -263,10 +265,43 @@ static u32 snd_vol(u32 c, u32 off) {
     return (u32)v & 0x7FFFu;
 }
 
+/* The game varies most effects by up to some hundred cents (at +54) from the tone's own note
+   (transposed by the bytes at +52); bit 0 of +35: both ways.  This is the middle of that. */
+static u32 snd_usual_pitch(u32 c) {
+    double semis = (s8)ps2_r8(c + 52) + (s8)ps2_r8(c + 53) / 128.0;
+    u32 rate = ps2_r16(c + 58);
+    if (!(ps2_r8(c + 35) & 1u)) semis += (s16)ps2_r16(c + 54) / 200.0;
+    return (u32)(4096.0 * pow(2.0, semis / 12.0) * (rate ? rate : 48000u) / 48000.0);
+}
+
+/* What is heard from a place in the world waits in one of three lists (func_00219188 enters it,
+   func_00219330 starts it), of 8, 2 and 8 entries.  The number of a sound, at +4 of its key-on,
+   is noted in its entry (at +8 for a second layer), at +0x60 what it is: 0 an explosion on land,
+   1 of an aircraft, 2 in the water, 3 to 5 a bullet on land, on the water, on a target; and at
+   +0x70 how far away, in the units of the world, 4.92 to a metre. */
+#define SND_IN_WATER 2u
+static u32 snd_kind(u32 c, float *metres) {
+    static const struct { u32 at, n; } list[] = { { 0x34E790u, 8 }, { 0x34EBB0u, 2 }, { 0x34EFD0u, 8 } };
+    u32 id = ps2_r32(c + 4), i, k;
+    for (i = 0; id && i < 3; i++) for (k = 0; k < list[i].n; k++) {
+        u32 e = list[i].at + k * 0x80u;
+        if (ps2_r32(e + 4) != id && ps2_r32(e + 8) != id) continue;
+        *metres = (float)ps2_r32(e + 0x70) / 4.92f;
+        return ps2_r32(e + 0x60);
+    }
+    *metres = 0.0f;
+    return ~0u;
+}
+
 static void snd_key_on(u32 c) {
-    u32 v = ps2_r8(c + 14);
+    float metres;
+    u32 v = ps2_r8(c + 14), kind = snd_kind(c, &metres), usual = snd_usual_pitch(c);
     if (v >= 48) return;
+    if (getenv("PS2_SPU2_TRACE"))
+        ps2_log("ac4-sound: voice=%u bank=%u tone=%u kind=%d %.0f m away, usual pitch=%u", v, ps2_r16(c + 12), ps2_r16(c + 24),
+                (int)kind, metres, usual);
     ps2_spu2_command_lock();
+    ps2_sfx_about(ps2_r16(c + 12), ps2_r16(c + 24), usual, kind == SND_IN_WATER, metres);
     ps2_spu2_key_on(v, ps2_r32(c + 64), ps2_r32(c + 64), snd_note_pitch(c),
                     ps2_r16(c + 36), ps2_r16(c + 38),
                     (s16)(u16)(snd_vol(c, 44) << 1), (s16)(u16)(snd_vol(c, 46) << 1));
@@ -363,6 +398,15 @@ static int sound_rpc(ps2_ctx *ctx, u32 fno, u32 send, int ssize,
     }
     pthread_mutex_unlock(&snd_lock);
     return 0;
+}
+
+/* The aircraft that is flown, for the sound of the air around it. */
+void ps2_ac4_sfx_field(void) {
+    const float *g = (const float *)(ps2_ram + 0x4CFF90u);
+    double at[3];
+    if (!ps2_cfg.modern_sound || !ps2_ram || !isfinite(g[0]) || !isfinite(g[1]) || !isfinite(g[2])) return;
+    at[0] = g[0] / 4.92; at[1] = g[2] / 4.92; at[2] = -g[1] / 4.92;
+    ps2_sfx_fly(at, (double)ps2_kernel_vblank_count() / 59.94);
 }
 
 /* VAG.IRX (RPC 81000102), "AC4 VAG module", streams music and voice.  The
@@ -716,20 +760,18 @@ void ps2_ac4_services_register(void) {
    and no limit was found in the game: presumably the work itself took a console
    two fields, giving the 30 fps in the movie headers.  Here it often fits in
    one, so the video ran through its blocks in about half the time their sound
-   lasts and loaded new blocks over sound that had not played yet.  Hold each
-   call until two fields after the one before.  The deadline advances from the
-   last deadline, so one slow picture is made up and does not add delay. */
+   lasts and loaded new blocks over sound that had not played yet.  A briefing is
+   a movie too, but its voice is a VAG stream: its pictures were over after 30 of
+   48 seconds.  Hold each call until two fields after the one before, whenever a
+   movie is open.  The deadline advances from the last deadline, so one slow
+   picture is made up and does not add delay. */
+#define MOVIE_OPEN 0x4D90u      /* below gp: the movie, 0 if there is none */
 static u64 movie_ticks, movie_waits;
 
 void ps2_ac4_movie_tick(ps2_ctx *ctx) {
     static u64 due;
     u64 now = ps2_kernel_vblank_count();
-    int streaming;
-    (void)ctx;
-    pthread_mutex_lock(&snd_lock);
-    streaming = snd.streaming;
-    pthread_mutex_unlock(&snd_lock);
-    if (!streaming) { due = 0; return; }
+    if (!ps2_r32(ctx->r[28].uw[0] - MOVIE_OPEN)) { due = 0; return; }
     movie_ticks++;
     if (!due || now > due + 4u) due = now;      /* a new movie, or a stall */
     if (now < due) movie_waits++;

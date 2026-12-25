@@ -71,6 +71,8 @@ typedef struct ps2_settings {
     int   vibration;
     float vibration_strength; /* rumble motor scale, 0..1 */
     float volume;           /* master volume, 0..1 */
+    int   modern_sound;     /* recordings in place of the effects; wind, clouds and rain on the glass */
+    float engine_volume;    /* with it: the own engine, 1 as it was meant, 0..2 */
     int   mute_unfocused;   /* silence while the window is in the background */
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];

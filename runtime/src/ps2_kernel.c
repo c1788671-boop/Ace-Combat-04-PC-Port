@@ -1031,6 +1031,7 @@ static void deliver_vblank(void) {
     }
     run_dmac_completions();
     ps2_ac4_field_tick();
+    ps2_ac4_sfx_field();
     vblank_delivered++;
     {
         static int checked, want;

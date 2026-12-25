@@ -215,7 +215,7 @@ struct Group { const char *title; int acts[4]; };
 const Group GROUPS[] = {
     { "Face buttons", { PS2_ACT_CROSS, PS2_ACT_CIRCLE, PS2_ACT_SQUARE, PS2_ACT_TRIANGLE } },
     { "D-pad",        { PS2_ACT_UP, PS2_ACT_DOWN, PS2_ACT_LEFT, PS2_ACT_RIGHT } },
-    { "Shoulders",    { PS2_ACT_L1, PS2_ACT_R1, PS2_ACT_L2, PS2_ACT_R2 } },
+    { "Thrust (L1, R1) and rudder (L2, R2)", { PS2_ACT_L1, PS2_ACT_R1, PS2_ACT_L2, PS2_ACT_R2 } },
     { "Start, Select and stick clicks", { PS2_ACT_START, PS2_ACT_SELECT, PS2_ACT_L3, PS2_ACT_R3 } },
     { "Left stick",   { PS2_ACT_LS_UP, PS2_ACT_LS_DOWN, PS2_ACT_LS_LEFT, PS2_ACT_LS_RIGHT } },
     { "Right stick",  { PS2_ACT_RS_UP, PS2_ACT_RS_DOWN, PS2_ACT_RS_LEFT, PS2_ACT_RS_RIGHT } },
@@ -559,6 +559,22 @@ void tab_quick() {
         }
         help("Master volume of everything the game plays: music, voices and effects. The "
              "game's own sound options still apply underneath.");
+        bool deep = ps2_cfg.modern_sound != 0;
+        if (ImGui::Checkbox("Modern sound effects", &deep)) {
+            ps2_cfg.modern_sound = deep;
+            changed(0);
+        }
+        help("Plays recordings of real jets, guns, missiles and explosions in place of the game's "
+             "own low quality ones, with wind that grows with speed, and inside a cloud a muffled "
+             "engine and water pattering on the canopy. Music and radio stay as they are.");
+        ImGui::BeginDisabled(!deep);
+        float own = ps2_cfg.engine_volume * 100.0f;
+        if (ImGui::SliderFloat("Engine loudness", &own, 0.0f, 200.0f, "%.0f%%")) {
+            ps2_cfg.engine_volume = own / 100.0f;
+            changed(0);
+        }
+        ImGui::EndDisabled();
+        help("How loud your own engine is next to everything else, with modern sound effects.");
         bool mute = ps2_cfg.mute_unfocused != 0;
         if (ImGui::Checkbox("Mute when the window is in the background", &mute)) {
             ps2_cfg.mute_unfocused = mute;
@@ -713,9 +729,9 @@ void tab_post() {
     ImGui::BeginDisabled(!ps2_cfg.scene_clouds);
     bool wet = ps2_cfg.scene_flight != 0;
     if (ImGui::Checkbox("Clouds act on the aircraft", &wet)) { ps2_cfg.scene_flight = wet; gfx_changed(0); }
-    help("Inside a cloud, wisps rush past and drops of water gather on the canopy, then stream back and "
-         "dry once you are out. A cloud in front of the sun darkens your aircraft and its cockpit. "
-         "Drops need the cockpit view. Needs the clouds above.");
+    help("Inside a cloud, wisps rush past and beads of water gather on the canopy, and clear soon "
+         "after you are out. A cloud in front of the sun darkens your aircraft and its cockpit. "
+         "Drops need a view from the pilot's seat. Needs the clouds above.");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
 

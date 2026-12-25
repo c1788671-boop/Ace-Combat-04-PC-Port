@@ -52,6 +52,41 @@ void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam) {
     cam->cy = sea->cy;
 }
 
+u32 ps2_cloud_to_sea(const ps2_cloud_camera *cam, float w, float h, const double shift[2],
+                     const ps2_sea_point *p, u32 n, ps2_sea_camera *sea, ps2_sea_uniform *u) {
+    const double cx = 0.5 * w, cy = 0.5 * h, height = cam->at[2];
+    double slope;
+    u32 i, on = 0;
+    int k;
+    memset(sea, 0, sizeof *sea);
+    if (!cam->ok || !(height > 1.0)) return 0;
+    for (k = 0; k < 3; k++) {       /* metres east and north, times q, and q: 1 / distance in game units */
+        float *row = k == 0 ? u->px : k == 1 ? u->py : u->pq;
+        double by = k == 2 ? -1.0 / (UNITS * height) : 1.0 / UNITS;
+        double a = by * cam->right[k] / cam->fx, b = by * cam->down[k] / cam->fy;
+        row[0] = (float)a;
+        row[1] = (float)b;
+        row[2] = (float)(by * cam->ahead[k] - a * cx - b * cy);
+        sea->east[k] = k == 0 ? cam->right[0] : k == 1 ? cam->down[0] : cam->ahead[0];
+        sea->north[k] = k == 0 ? cam->right[1] : k == 1 ? cam->down[1] : cam->ahead[1];
+        sea->up[k] = k == 0 ? cam->right[2] : k == 1 ? cam->down[2] : cam->ahead[2];
+        sea->at[k] = cam->at[k] + (k < 2 ? shift[k] : 0.0);
+        u->eye[k] = (float)sea->at[k];
+    }
+    u->eye[3] = 1.0f;
+    sea->ok = 1;
+    sea->focal = cam->fy;
+    sea->pixel_shape = cam->fy / cam->fx;
+    sea->units = 131072.0;
+    sea->height = height;
+    sea->cx = cx;
+    sea->cy = cy;
+    slope = hypot(u->pq[0], u->pq[1]);
+    for (i = 0; i < n; i++)
+        on += fabs(u->pq[0] * p[i].x + u->pq[1] * p[i].y + u->pq[2] - p[i].q) < 1.5 * slope + 0.02 * p[i].q;
+    return on;
+}
+
 double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b) {
     double gap = 0.0;
     int i;
@@ -295,7 +330,7 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
     light = exp(-0.5 * sun_blocked(sky, noise, at, sun, seconds));
     f->inside = (float)inside;
     if (cut) {
-        if (!f->any || moved > 5000.0) f->wet = 0.0f;
+        if (!f->any || moved > 5000.0) f->wet = f->rain = 0.0f;
         f->light = (float)light;
     } else {
         double wind;
@@ -303,9 +338,12 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
         f->speed += (fmin(moved / dt, 800.0) - f->speed) * (1.0 - exp(-dt / 0.3));
         wind = fmin(f->speed / 250.0, 2.0);
         f->light += (float)((light - f->light) * (1.0 - exp(-dt / 0.2)));
-        f->wet += (float)(dt * (0.9 * inside * (1.0 - f->wet) - (inside > 0.05 ? 0.0 : 0.04 + 0.16 * wind)));
+        f->wet += (float)(dt * (1.6 * inside * (1.0 - f->wet) - (inside > 0.05 ? 0.0 : 0.05 + 0.22 * wind)));
         f->wet = f->wet < 0.0f ? 0.0f : f->wet > 1.0f ? 1.0f : f->wet;
-        f->run = fmod(f->run + dt * (0.02 + 0.8 * wind), 512.0);
+        /* small drops are there at once in a cloud, and dry within a second or two behind it */
+        f->rain += (float)((fmin(4.0 * inside, 1.0) - f->rain) * (1.0 - exp(-dt / (4.0 * inside > f->rain ? 0.1 : 0.8))));
+        /* drops creep at one pace whatever the speed, unless there is hardly any wind */
+        f->run = fmod(f->run + dt * fmin(f->speed / 120.0, 1.0), 512.0);
     }
     memcpy(f->at, at, sizeof f->at);
     f->seconds = seconds;
@@ -315,7 +353,7 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
 void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
                      const double craft[3][3], const float sun[3], ps2_glass_uniform *u) {
     /* the wind flows up the windscreen and back over the canopy, as if it came from below the nose */
-    const double low = 0.80;
+    const double low = 0.39;            /* its cosine and sine are LOW in glass.glsl */
     const double *axis[3];
     double wind[3], over[3], toward[3];
     int k;
@@ -331,9 +369,10 @@ void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
         u->over[k] = (float)dot3(over, axis[k]);
         u->light[k] = (float)dot3(toward, axis[k]);
     }
+    for (k = 0; k < 3; k++) u->up[k] = (float)axis[k][2];
     u->wind[3] = f->wet;
     u->side[3] = (float)f->run;
-    u->over[3] = (float)fmin(f->speed / 250.0, 1.0);
+    u->over[3] = f->rain;
     u->light[3] = f->light;
     u->lens[0] = (float)cam->fx;
     u->lens[1] = (float)cam->fy;

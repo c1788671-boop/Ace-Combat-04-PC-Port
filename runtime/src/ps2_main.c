@@ -524,6 +524,10 @@ int main(int argc, char **argv) {
     }
     {   extern void ps2_hook_ac4_widescreen_attach(void);
         ps2_hook_ac4_widescreen_attach(); }
+    {   extern void ps2_hle_camera_attach(void);
+        ps2_hle_camera_attach(); }
+    {   extern void ps2_hle_hud_attach(void);
+        ps2_hle_hud_attach(); }
     if (load_image(dir) != 0) return 1;
     ps2_mod_init();
     if (disc && ps2_vfs_open(disc) != 0)

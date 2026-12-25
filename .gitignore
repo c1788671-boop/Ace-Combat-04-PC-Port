@@ -43,3 +43,4 @@ SLES_*
 *.cache
 ac4_pipelines.*
 ac4_settings.ini
+!runtime/sounds/*.wav

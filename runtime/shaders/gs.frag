@@ -29,7 +29,7 @@ layout(push_constant) uniform PC {
     uint  water;    // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
                     // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex;
                     // 5, 6: aircraft, with the shadow map in dsttex; 5: its alpha is how much it shines;
-                    // fogcol.w: 0 for its glass
+                    // fogcol.w: 0 for its glass; 7: the sun's halo
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
 
@@ -473,8 +473,8 @@ void main() {
             a   = tcc ? t.a : af;
         }
         c = vec4(rgb, a);
-        if (pc.water >= 5u) c = craft(c, t.rgb);
-        else if (pc.water > 1u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
+        if (pc.water == 5u || pc.water == 6u) c = craft(c, t.rgb);
+        else if (pc.water > 1u && pc.water < 5u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
     } else {
         c.rgb *= 128.0 / 255.0;
     }
@@ -485,6 +485,10 @@ void main() {
     }
 
     if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
+    if (pc.water == 7u) {   // it fades in steps of one level, which are seen as rings; grain of half a level hides them
+        float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+        c.rgb += grain / 255.0 * min(c.rgb * 255.0, 1.0);
+    }
     if (water > 0.0) c.rgb = mix(c.rgb, sea_tile(gl_FragCoord.xy / pc.scale, gl_FragCoord.z), water);
 
     if (ate) {

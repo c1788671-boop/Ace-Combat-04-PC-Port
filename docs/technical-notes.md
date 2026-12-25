@@ -116,6 +116,25 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
   full coverage. Full-width indexed Z-zero UI sprites, including the objectives
   scan, use the centered transform and scissor even on a 512-column display.
   See [the regression notes](widescreen.md) for recorded evidence.
+- **Smaller flight display** (`ps2_hud.c`, `ps2_hle_hud.c`): AC4's flight HUD is drawn at 0.72 of its size
+  (`PS2_HUD_SIZE`), as small as that of a modern game of the series: in pictures of both, the way from SPEED
+  to ALT takes 67 % of the picture's height against 66 %, and the digits, the rows of the weapons and the
+  captions are as high. `func_0015EAE0` draws the HUD, one function for each part, and `func_0010BD68` the
+  captions of the radio. A hook in front of each part leaves a note in the draw lists it adds packets to, and
+  one behind it ends that: a write to GS register 0x0F, which does nothing on the console, with the point
+  that keeps its place, the column that does in a wide picture, and the size (`ps2_hud_write`). As the notes
+  travel with the game's packets, the renderer (`hud_part` in `ps2_gs.c`) meets them in the right order and
+  nothing has to be recognised by where it is drawn; `ws_hud` sees only what has no note, such as menus,
+  films and old captures. What stands at an edge shrinks towards its corner, speed and altitude, the course and
+  the warnings around the middle or the point the nose points to, and everything beside a target around the
+  target, whose place is read from whoever asks for the packet (`points`). The pitch ladder has to stay on the
+  horizon outside: its steps get shorter, not closer (`ps2_hud_rung`), and those above or below the ends
+  of the scales are left out. The radar, the enlarged map, the picture of the aircraft and all menus keep
+  their size, which is that of the modern game too. The GS draws a line one pixel thick, so that at higher
+  internal resolutions it became a hair and as thick or thin as its direction had it; lines of the HUD are
+  one of the 448 rows thick in every direction (`ps2_hud_line`). At the original resolution the smallest
+  digits get hard to read. Up to 150 notes a frame take 7 KB of the megabyte the game has for its packets, of which
+  it used 390 KB at most in the flights measured. `tools/test_hud.py` checks the sums and the notes in made-up lists.
 - High and Ultra use bilinear sampling for enlarged screen-space UI art, which smooths map and HUD icons; original PS2 texture data remains native resolution unless a replacement-texture pack is enabled. For internal resolution that follows the window, pick Ultra and set Internal resolution to Auto (the smallest factor that covers the window, up to 8x).
 - `sceSifSetDma` writes to IOP RAM; the first `sceMcGetInfo` reports a newly inserted card;
   the graphics machine stays on the EE thread by default (`PS2_ASYNC_GFX=1` brings the
@@ -155,7 +174,13 @@ General fixes that AC4 exposed:
 - **CLUTs drawn by the GPU** (`ps2_gs.c`, gs.frag set 3 `clutrt`): when a texture's CLUT lies
   in a render target newer than VRAM (AC4 renders its sun-halo palette every field), the
   texture is decoded to CLUT indices and gs.frag reads the colours from that render target
-  (frag flag bit 30, bit 31 for 4-bit; position in the `clut_xy` push constant).
+  (frag flag bit 30, bit 31 for 4-bit; position in the `clut_xy` push constant). Two targets
+  can lie over the same memory: the haze buffer (base `0x300000`) covers the palette's own
+  (`0x320000`). Their epochs only tell them apart if something was uploaded between the two,
+  as it is in the cockpit; seen from outside, the halo took its colours from the haze and had
+  rings and hard edges. Of equals `rt_covering` now takes the one drawn last (`gs_rt_turn`).
+  With modern lighting the halo also gets grain of half a level (gs.frag's `water` 7): it fades in
+  steps of one level of 255, which the added contrast made visible as fine rings.
   `PS2_NO_CLUT_RT=1` turns it off. PCSX2 needs its "CPU sprite render" hack for the same draw.
 - **presentation** (`ps2_video.c`): the submit signalled a "rendered" semaphore per frame in
   flight (3) for a 4-image MAILBOX swapchain, so under load the semaphore could be signalled
@@ -197,6 +222,14 @@ General fixes that AC4 exposed:
   `PS2_NO_PIXEL_MIP=1` goes back to one level per triangle, `PS2_NO_DYN_MIP=1` turns
   both off. The native-resolution captures change by at most 4/255 (distant terrain only);
   real time at 6x stays at 60 fields/s.
+- **mirrored terrain tiles** (`ps2_gs.c` `turn_sprite`): the map uses some 64x64 tiles mirrored (bits 0x400
+  and 0x800 of an entry). Far away their texture positions are mirrored; nearer than about 4100 units
+  plus twice the zoom, sub_0013B2F8 turns the tile itself: it uploads it to 0x3E00 as PSMT8H, draws it
+  with a sprite of context 2 into 0x3D00, mirrored and with only alpha written, and copies the result
+  into the cache with TRXDIR 2. The sprite was drawn by the video card and the copy read this side's
+  memory, so the tile showed what had last been in the cache there, mostly black. A sprite of that kind (a CT32
+  buffer 64 wide, FBMSK 0x00FFFFFF, DECAL) is now drawn in memory. `--gs-test` checks it, and the
+  shutdown report counts the tiles.
 - **PSMT8H indices from a render target** (`ps2_gs.c` `index_rt`/`clut_palette_texture`,
   gs.frag `flags.y` bit 1): in flight AC4 remaps the back buffer's alpha through a CLUT
   (TEX0 tbp 0, PSMT8H, FBMSK 00FFFFFF; entries `0x80 - i` below 128) and then blends its
@@ -252,35 +285,154 @@ General fixes that AC4 exposed:
   as `z = A / distance - B` and its fog is linear in distance, so the haze can be thinned. A and B
   change with the lens and from mission to mission (5.71 and 8.65e-5 in mission 1, 1.0 and 1.4e-5 in
   the opening); `scene_depth_find` fits them to each picture's vertices, whose q is 1 / distance. The
-  sky is at 60000 units everywhere. A unit is 1 / 4.92 metre.
+  sky is at 60000 units everywhere. A unit is 1 / 4.92 metre. In split screen both views share one picture and
+  one depth buffer, and the second follows the first without a clear of its own: its first solid draw right of the
+  middle starts another pass (`light_half`), and each pass samples its own half only (`left`, `margin`), as the
+  blurs of the glow otherwise carry the brighter view across the line.
   The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees: `ps2_sea.c` solves it
   each frame from the cloud shadow layer over the ground, whose texture positions are fixed to the
-  map (one repeat = 131072 units). Water is the part of a ground tile with half alpha. The end of
-  the log counts lit scenes and those whose camera was not solved. `tools/test_sea.py` checks the
+  map (one repeat = 131072 units). Water is the part of a ground tile with half alpha. Far tiles take
+  a region of the terrain texture (WMS 2), those near the aircraft clamp (WMS 1), and the game draws
+  each just before its cloud shadow with the same corners (`sea_ground`). Too few tiles in view, or
+  hills, give no camera, or a wrong one; the game's own (below) then serves if enough corners lie where
+  it sees the sea (`ps2_cloud_to_sea`). The colour of deep water is that of the game's tiles, texture
+  times vertex colour, which is the same in every view; the sky below the horizon, used at first, is
+  black at its lowest. The end of
+  the log counts lit scenes, those with the game's camera and those without any. `tools/test_sea.py` checks the
   solver. The water's constants were measured in mission 1; the opening keeps the game's sea.
-- **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and
-  draws that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = A /
-  distance - B`), and fades it out before the player reaches it. `ps2_cloud.c` turns the cards
-  into places in the world, follows them from frame to frame, and keeps one that fades nearby.
-  `cloud.frag` walks through them at up to four pixels per game pixel, whatever the internal
-  resolution; `cloud_mix.frag` lays the result over the scene. In the game the camera comes from its
-  view matrix at `0x4D0050` (one frame ahead of the picture; focal lengths at `0x4D0090` and
-  `0x4D00A4`) and the sun from `0x2A2A60`, both with y down. That matrix is checked against the
-  camera solved over the sea whenever there is one. A replay
-  has them too when its capture holds the game's memory (`--capture` does); without, it uses the
-  solved camera and a fixed sun, and keeps the game's cards where that camera is missing.
-  `tools/test_cloud.py` checks the following and the noise.
-- **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the
-  same clouds as the shader, without their finest billows, where the camera is and on 12 steps
-  through each towards the sun. That gives how wet the glass is, how far the wind has pushed the
-  water, and how much sun arrives. `glass.glsl` (in `light.frag`) places the drops by the direction
-  they are seen in, in axes fixed to the aircraft, so they stay on the glass when the pilot looks
-  around; the attitude is at `0x4CFF90` (x, y, z, 1, pitch, yaw, roll of the aircraft flown or
-  watched), and the view matrix of the same frame gives the rest. Drops need at least three parts of
-  a cockpit in the picture. `cloud.frag` adds wisps in the nearest 420 m. The game lights a cockpit at
-  its corners, so `flight_shade` scales those colours. `light.frag` also reads the picture of the
-  clouds, to clear the haze only from what they leave to be seen, and in a cockpit it runs before the
-  canopy glass is drawn, whose tint is no haze either.
+- **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and draws
+  that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = A / distance - B`),
+  and fades it out before the player reaches it. `ps2_cloud.c` turns the cards into places in the world,
+  follows them from frame to frame, and keeps one that fades nearby. `cloud.frag` walks through them at up
+  to four pixels per game pixel, whatever the internal resolution, in a number of steps that need not be
+  whole, or faint straight edges run where it changes. Four pixels that lie together begin their steps at
+  different places; `cloud_mix.frag` lays the result over the scene and blends exactly these four, whatever
+  the scale, so that nothing is left of their pattern: one part in 255 of it is not seen, but a film of the
+  game showed upright stripes. In the game the camera comes from its view matrix at `0x4D0050` (one frame
+  ahead of the picture; focal lengths at `0x4D0090` and `0x4D00A4`) and the sun from `0x2A2A60`, both with y
+  down. That matrix is checked against the camera solved over the sea whenever there is one. A replay has
+  them too when its capture holds the game's memory (`--capture` does); without, it uses the solved camera
+  and a fixed sun, and keeps the game's cards where that camera is missing. `tools/test_cloud.py` checks the
+  following and the noise.
+- **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the same
+  clouds as the shader, without their finest billows, where the camera is and on 12 steps through each
+  towards the sun. That gives how wet the glass is, how far the wind has pushed the water, and how much sun
+  arrives. `glass.glsl` (in `light.frag`) places the drops by the direction they are seen in, in axes fixed
+  to the aircraft, so they stay on the glass when the pilot looks around; the attitude is at `0x4CFF90` (x,
+  y, z, 1, pitch, yaw, roll of the aircraft flown or watched), and the view matrix of the same frame gives
+  the rest. How the water moves was measured in a player's own recording of a modern flight game, by
+  following thousands of drops from picture to picture. Where rain hits, a mark is there at once. Most rest
+  (`resting`): the larger they are, the longer, some for as long as it rains, and in between it patters for
+  hundredths of a second. Many are so faint that they are hardly seen one by one, but with too few of the
+  larger ones all of the glass seems to slide. The others creep away from a point 0.39 rad below the nose
+  (`creeping`), at 0.243 times their distance to it to the power of 1.62 a second whatever the airspeed,
+  neighbours nearly in step, on ways that rise near the nose and sink farther out (`way`). Seven of ten soak
+  away within half a second, the others are gone at once; some instead begin as a point, gather water, and
+  let go after one to three seconds. A few start near the nose and shoot across along the same ways at
+  almost four times that pace (`shooting`), as a slim dark head with a line behind it or as a pale band. The
+  rain comes in gusts (`gust`), and each drop asks for the one it fell in, so that nothing on the glass
+  changes when the next comes. All of it trembles ten times a second, each drop on its own: without that it
+  looks painted on. Beside the seat the wind tears off threads (`torn`). `keep` gives the outline, flat
+  along the wind as the glass leans back; no two are alike in width, bend and how torn their edge is. Inside
+  a cloud a drop is a grey flake with darker strokes, dark on one side and running out on the other (a small
+  one has a dark spot), and some of the large ones are even, with a dark rim; in the sun it shows the
+  picture upside down inside a dark edge, darkest away from the light. Drops need at least three parts of a
+  cockpit in the picture, or the game's camera at the pilot's head (`craft_ahead`). `cloud.frag` adds wisps
+  in the nearest 420 m. The game lights a cockpit at its corners, so `flight_shade` scales those colours.
+  `light.frag` also reads the picture of the clouds, to clear the haze only from what they leave to be seen,
+  and in a cockpit it runs before the canopy glass is drawn, whose tint is no haze either.
+- **Cameras** (`ps2_camera.c`, `ps2_hle_camera.c`): `func_0010CB80` fills one view of 0x440 bytes for each
+  player in every frame and `func_0010D760` works out two cameras from it: +0xB0 for the world and the HUD,
+  +0x270 for the cockpit or the own aircraft. A hook before that changes what the outside view adds to the
+  aircraft (+0x30 offset, +0x50 boom, +0x60 turn) and where the look angle goes; a second one, before
+  `func_001029E0` makes the matrices, bends both cameras for the pilot's head, the cockpit and the shaking. The
+  game turned the outside camera by 6, 12 and 3 frames of pitch, yaw and roll, moved it by the throttle, and
+  added a new random angle of up to 2.9 degrees in every frame while the controller rumbled (`func_00257360`,
+  which now answers 0; the rumble itself stays). The new numbers were measured in recordings of a modern game of
+  the series: the world, the aircraft or the cockpit, and the HUD were tracked separately from picture to
+  picture, and the camera's place was solved from points on the aircraft. Outside, the camera keeps looking
+  along the nose and is left behind by 0.183 degrees for each degree of turn, with 2.1 s to catch up (in a hard
+  turn the aircraft sinks by 10 degrees); it rolls 0.066 s late. The degrees are those of the lens from the
+  seat; outside the game's lens is longer (627.87 against 571.26, more in split screen) and the movements
+  smaller by as much, so that they look the same. The aircraft sits at most 10.5 degrees below the middle; a few
+  of the game's own settings, such as the F-4E's, were lower. A look to the side or at the target takes 0.245 s
+  (time constant) instead of 0.125 s, except in the cockpit. From the seat the head gives way by up to 2.5
+  degrees while the turn rate changes, out in 0.9 s and back in 0.9 s; the cockpit leans by up to 9 degrees and
+  moves by up to 2.5 degrees to the side of a roll, while the HUD stays upright. The pilot also moves along the
+  aircraft's axis, and the outside camera with the same rule nearer and further away, by what the thrust lever
+  does (+0x240 of the pilot's data, 0.5 idle, less the air brake) and not by the change of speed: at full power
+  the pilot goes 2.5 cm back and the aircraft 16 % ahead (time constant 0.34 s, twice); while the afterburner
+  burns (the game's event 1) both move to a place of their own, the pilot 2.1 cm further forward than at rest,
+  the camera 10 % closer, there in 4.5 s and back in 2.2 s. In five stretches of the recordings from the cockpit
+  this rule gives the size of the HUD's frame to within 0.3 to 0.7 %, in four from outside the distance to
+  within 1 to 5 % (measured in steps of 2.5 %). The brake throws the pilot 2.8 cm forward; that rests on two
+  short moments, which the rule meets only roughly, and the 18 % by which the outside camera then comes closer
+  are taken over from there. The game draws its cockpits ten times as large as they are, with the HUD's frame 24
+  to 45 units away. Clouds shake at 9 to 10 Hz, mostly sideways, the cockpit twice as much as the world, a thin
+  veil nearly as much as a thick cloud; an explosion shakes up and down at 7.5 Hz for 0.4 s when its wave
+  arrives, up to 2.5 km away; passing the speed of sound shakes a little for two seconds. The cannon, launches,
+  the afterburner, the air brake, hard turns and top speed do not. No recording shows a hit, a stall, wheels on
+  the ground or the far blasts of missions 6 and 9: those use the game's own events (`func_002576C8`) with
+  smooth shaking of the same kind. Recordings without a cockpit show straight flight only, so that view moves
+  like the cockpit's. The special views (events 0x14, 0x19, 0x1B, crash, end of the mission) are left alone.
+  `tools/test_camera.py` checks all of it on made-up flights.
+- **Modern sound effects** (`[audio] modern_sound`, `ps2_sfx.c`): recordings (`runtime/sounds`, read by
+  `ps2_sfx_load.c` on its own thread) stand in for waveforms of the game, voice by voice. The table
+  `stand_in` knows a waveform by a hash of its first 256 bytes (`PS2_SPU2_TRACE=1` prints it at each key-on)
+  and holds the pitch at which the recording plays unchanged; volume, side, pitch and envelope stay the
+  game's. A replaced voice still runs through its own waveform, silently, so that the game sees it end as
+  always. The game numbers its sounds by bank and tone (at +12 and +24 of a key-on). Bank 10 has the
+  effects; a weapon has three tones there, for the view without a cockpit, the cockpit and the view from
+  outside, with pitches or even waveforms of their own. Banks 1 to 9 and 12 are engines, one for each group
+  of aircraft: tones 0 to 3 are loops that the game blends by throttle (idle, body, roar, afterburner), 8 is
+  what is heard of it in the seat. Each bank has its own waveforms, so the player's engine goes by bank and
+  tone, always on voices 0 to 4; bank 12, the F-117, has no afterburner and the roar in its place. Thrust
+  and view are read from how the loops are blended. Speed and load come from the aircraft's place at
+  `0x4CFF90` once a field, clouds from `ps2_cloud_fly`. `AA93399C` is an aircraft that explodes within 800
+  m, `B6D343B3` one farther away (shells use it three octaves lower, which stays); `DEFEA05C` is a bullet
+  that hits; `8CD72039`, which swells for three seconds, is an aircraft passing close. `215E516A` is every
+  light missile, lower in the cockpit, and `A0E4F019` the same from outside; the QAAM shares both and is
+  known by its tones (29 to 31). A heavy missile (XMAA, XLAA, LASM) has two sounds: `523AABF3` when it is
+  let go, and 59 fields later, when its motor lights, that of the standard missile or, of several at once,
+  the QAAM's. Each recording for it holds both, so the first sound plays it up to its silence and the second
+  the rest (`missile`; `lights` finds the one that has fallen longest). A QAAM does not fall: its flame
+  shows three fields after its only sound begins, so the two parts follow that closely (`LEAVES`).
+  `E5339EA4` and `1E7355FB` are bombs leaving their rack, `325BFF2C` the explosion, `17E4387F` a second
+  layer within 200 m, which is silenced. The game has one explosion for bombs. Whether it is on land comes
+  from the lists in which sounds with a place wait for their turn (`snd_kind` in `ps2_hle_ac4.c`; the table
+  at `0x34E640` holds the tones of each kind for three distances), the usual pitch of what has no place,
+  such as a launch, from the key-on itself (`snd_usual_pitch`); `ps2_sfx_about` passes both on, and
+  `PS2_SPU2_TRACE=1` prints them. For a sound with a place the pitch in the key-on does not hold: in the
+  same call the game sets the waveform's own, a semitone lower for every 260 metres (`func_00219330`,
+  `func_0021A0F0`). A bomb that is near would play an octave too high, so a fifth of that is kept
+  (`ps2_sfx_play`). It turns no bomb down for being far away, though it knows how far each is (`+0x70` of the
+  entry in those lists; 30,000 units, six kilometres, is the most). So a bomb on land has its crack up to
+  `CRACKS` metres; from `THUMPS` metres on `bomb-far-*` thumps in its place, half as loud at twice the way. The
+  bombers of the first mission drop two a second, the first five kilometres and the rest 1.7 to 2.5 from a
+  player who flies with them. With the crack that was heard as a gun; with a long roll for each they ran
+  together into one rumble, so each swells within a tenth of a second and dies away quickly. Shots of one kind within 60 ms, a salvo, are turned down so that they add up to one
+  launch. The spray in a cloud follows how dense it is there, and lies mostly in the difference between left
+  and right. Two things are not the game's: the player's engine is brought to a
+  loudness that depends on the thrust alone (`COAST`, `THRUST`; `loudness` weighs the recordings as the ear
+  does, so that any set of them comes out alike, and `[audio] engine_volume` scales it), and the engines of
+  other aircraft are turned down (`BESIDE`), as the game plays ten of them at once in formation. Several
+  explosions at once are turned down together by a limiter that knows the whole stretch (`limit`), instead
+  of bending their bass. The cannon is three recordings joined on one beat (`cannon`): one of its starts, a
+  loop while the voice sounds and the fade; the shortest burst holds for about a fifth of a second; its
+  shots fall every `BEAT` frames, which the loop's length must be a multiple of. At full power the engine
+  would cover it, so it leaves a quarter of its loudness to the cannon while that fires (`ASIDE`). Bullets
+  that hit (`strike`): the game takes 3 dB off them for every 100 m and plays them faster the closer they are,
+  while the own cannon stays as loud, so that from 500 m on nothing was heard of a hit and nearby only a
+  tick. While the own cannon fires, a hit is as loud as the cannon asks for at 400 m (`STRIKES`; the recordings are
+  12 dB louder than the cannon between 2.6 and 12 kHz) and loses 3.3 dB each time the distance doubles; it is
+  played as recorded. The game reports up to 15 a second; each is heard, but one that follows closely on
+  another is quieter, so that together they stay as loud. Bullets of others are played 2.3 times as loud as
+  the game asks (`STRIKE`). The loader cuts each file to the length in its `fact` chunk, as the last packed
+  block is filled up with silence that a loop would play. The balance of each sound (`POWER`, `BANG` and so
+  on in `make_sounds.py`) was set from octave levels measured in a player's own recording of a modern flight
+  game; no sound was taken from it. The files hold a quarter of the loudness to leave room for peaks.
+  `tools/make_sounds.py` cuts them, `tools/test_sfx.py` checks the player and the set. The waveforms were
+  named in the first mission.
 - **Explosions and smoke** (`scene_effects`, `gsreplay --effects`): sprites with clamped textures at
   depth 1B after the solid scene. `gs.frag` redraws them as `pc.water` says: 2 dark smoke, 3 trail,
   4 fire. `scene_depth.frag` copies the depth first, so that they can thin out in front of things.

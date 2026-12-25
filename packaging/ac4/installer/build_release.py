@@ -45,9 +45,10 @@ def main():
     copy(BUILD / 'ac4.exe', 'runtime/ac4.exe')
     for name in ['SDL3.dll', 'libwinpthread-1.dll', 'libiconv-2.dll']:
         copy(UCRT / 'bin' / name, 'runtime/' + name)
-    for name in ['gs.vert', 'gs.frag', 'present.vert', 'present.frag',
-                 'gs_zcopy.frag', 'colclip.frag']:
-        copy(BUILD / 'shaders' / (name + '.spv'), 'runtime/shaders/' + name + '.spv')
+    for file in sorted((BUILD / 'shaders').glob('*.spv')):
+        copy(file, 'runtime/shaders/' + file.name)
+    for file in sorted((ROOT / 'runtime/sounds').iterdir()):
+        copy(file, 'runtime/sounds/' + file.name)
     for name in ['DIAGNOSTICS.bat']:
         copy(HERE.parent / name, name)
     copy(HERE / 'INSTALL.txt', 'README.txt')

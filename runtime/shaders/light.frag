@@ -11,6 +11,8 @@ layout(set = 3, binding = 0) uniform sampler2D cover;   // the clouds' own light
 layout(push_constant) uniform PC {
     vec4 area;      // used part of the images (uv), width of a pixel over its height, glow level of a 448-line picture
     float clouded;  // 1: `cover` holds clouds
+    float left;     // where this player's half of a split screen begins (uv), otherwise 0
+    float margin;   // how far the blurs stay away from the edges, in pixels of their level
 } pc;
 #include "sea.glsl"
 
@@ -30,7 +32,7 @@ float contact(vec2 uv, float q) {
         float r = 0.045 * sqrt((float(i) + 0.5) / float(PAIRS)), a = turn + float(i) * 2.3999632;
         vec2 step = vec2(cos(a) / pc.area.z, sin(a)) * r * height / size;
         vec2 u0 = uv + step, u1 = uv - step;
-        if (any(greaterThan(max(u0, u1), pc.area.xy)) || any(lessThan(min(u0, u1), vec2(0.0)))) continue;
+        if (any(greaterThan(max(u0, u1), pc.area.xy)) || any(lessThan(min(u0, u1), vec2(pc.left, 0.0)))) continue;
         float z0 = textureLod(depth, u0, 0.0).r, z1 = textureLod(depth, u1, 0.0).r;
         if (min(z0, z1) <= SKY) continue;                         // open sky blocks nothing
         float q0 = nearness(z0), q1 = nearness(z1);
@@ -43,10 +45,11 @@ float contact(vec2 uv, float q) {
 
 vec3 blurred(vec2 uv, float level) {    // four taps hide the squares of the small levels
     level = min(pc.area.w + level, float(textureQueryLevels(scene) - 1));
-    vec2 t = 0.75 / vec2(textureSize(scene, int(level))), hi = pc.area.xy - t;
-    return 0.25 * (textureLod(scene, min(uv + t, hi), level).rgb + textureLod(scene, max(uv - t, t), level).rgb
-                 + textureLod(scene, clamp(uv + vec2(t.x, -t.y), t, hi), level).rgb
-                 + textureLod(scene, clamp(uv + vec2(-t.x, t.y), t, hi), level).rgb);
+    vec2 texel = 1.0 / vec2(textureSize(scene, int(level))), t = 0.75 * texel, edge = pc.margin * texel;
+    vec2 lo = vec2(pc.left, 0.0) + edge, hi = pc.area.xy - edge;
+    return 0.25 * (textureLod(scene, min(uv + t, hi), level).rgb + textureLod(scene, max(uv - t, lo), level).rgb
+                 + textureLod(scene, clamp(uv + vec2(t.x, -t.y), lo, hi), level).rgb
+                 + textureLod(scene, clamp(uv + vec2(-t.x, t.y), lo, hi), level).rgb);
 }
 
 #include "glass.glsl"

@@ -1,7 +1,10 @@
 #include "ps2_runtime.h"
+#include "ps2_settings.h"
+#include "ps2_sfx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <SDL3/SDL.h>
 
 #define SPU2_RAM_SIZE   (2u * 1024u * 1024u)
@@ -61,6 +64,7 @@ typedef struct {
     u32 env_clock;
     int on;
     int loop;
+    ps2_sfx_voice modern;   /* the recording that stands in for it */
 } spu2_voice;
 
 static spu2_voice spu2_v[SPU2_VOICES];
@@ -88,6 +92,7 @@ void ps2_spu2_init(void) {
     if (ps2_spu2_ram) return;
     ps2_spu2_ram = (u8 *)calloc(1, SPU2_RAM_SIZE);
     if (!ps2_spu2_ram) ps2_fatal("cannot allocate SPU2 sound RAM");
+    ps2_sfx_load();
     memset(spu2_v, 0, sizeof spu2_v);
     spu2_endx = 0;
 }
@@ -150,6 +155,22 @@ static void adsr_step(spu2_voice *v) {
     }
 }
 
+/* Names a waveform by its beginning, wherever the game's bank put it. */
+static u32 wave_name(u32 ssa) {
+    u32 h = 2166136261u, k;
+    if (ssa > SPU2_RAM_SIZE - 256u) return 0;
+    for (k = 0; k < 256u; k++) h = (h ^ ps2_spu2_ram[ssa + k]) * 16777619u;
+    return h;
+}
+
+static int wave_loops(u32 at) {
+    for (; at <= SPU2_RAM_SIZE - 16u; at += 16u) {
+        u32 mark = (u32)ps2_spu2_ram[at + 1u] << 8;         /* the header's upper byte */
+        if (mark & SPU2_LOOP_END) return (mark & SPU2_LOOP_REP) != 0;
+    }
+    return 0;
+}
+
 void ps2_spu2_key_on(u32 i, u32 ssa, u32 lsax, u32 pitch,
                      u32 adsr1, u32 adsr2, s16 voll, s16 volr) {
     spu2_voice *v;
@@ -166,9 +187,10 @@ void ps2_spu2_key_on(u32 i, u32 ssa, u32 lsax, u32 pitch,
     v->voll = voll; v->volr = volr;
     v->adsr1 = adsr1; v->adsr2 = adsr2;
     v->phase = ADSR_ATTACK; v->env = 0; v->env_clock = 0; v->on = 1;
+    ps2_sfx_key_on(&v->modern, i, wave_name(v->ssa), wave_loops(v->ssa));
     if (getenv("PS2_SPU2_TRACE"))
-        ps2_log("spu2: key-on voice=%u ssa=%06X pitch=%u adsr=%04X/%04X volume=%d/%d header=%02X/%02X",
-            i, v->ssa, v->pitch, adsr1, adsr2, voll, volr,
+        ps2_log("spu2: %.2f s key-on voice=%u ssa=%06X wave=%08X pitch=%u adsr=%04X/%04X volume=%d/%d header=%02X/%02X",
+            (double)spu2_frames / SPU2_RATE, i, v->ssa, wave_name(v->ssa), v->pitch, adsr1, adsr2, voll, volr,
             v->ssa < SPU2_RAM_SIZE-1u ? ps2_spu2_ram[v->ssa] : 0,
             v->ssa < SPU2_RAM_SIZE-1u ? ps2_spu2_ram[v->ssa+1u] : 0);
     spu2_endx &= ~(1u << (i & 31u));
@@ -289,10 +311,56 @@ static void voice_sample(spu2_voice *v, u32 i, int *l, int *r) {
     adsr_step(v);
 }
 
+/* The same voices, with recordings in place of those that ps2_sfx.c has one for.  Each voice
+   still runs through its own waveform, so the game sees it begin and end as always.
+   n is at most 512. */
+static void mix_modern(s16 *out, u32 n) {
+    static float rest[1024];
+    u32 k, i;
+    memset(rest, 0, sizeof(float) * 2u * n);
+    ps2_sfx_begin(n);
+    for (i = 0; i < SPU2_VOICES; i++) {
+        spu2_voice *v = &spu2_v[i];
+        int keep = v->modern.role == SFX_NONE;
+        if (!v->on) {
+            if (v->modern.role > SFX_NONE) ps2_sfx_stop(&v->modern, i);
+            continue;
+        }
+        for (k = 0; k < n && v->on; k++) {
+            int l = 0, r = 0;
+            voice_sample(v, i, &l, &r);
+            if (keep) {
+                rest[k * 2] += (float)l / 32768.0f;
+                rest[k * 2 + 1] += (float)r / 32768.0f;
+            }
+        }
+        if (v->modern.role <= SFX_NONE) continue;
+        /* released: a loop fades as the game has it, anything else rings out */
+        if (!v->on || (v->phase == ADSR_RELEASE && (v->modern.role > SFX_LOOPS || v->modern.role == SFX_GUN)))
+            ps2_sfx_stop(&v->modern, i);
+        else {
+            float e = (float)v->env / (32768.0f * 32768.0f);
+            ps2_sfx_play(&v->modern, i, v->pitch, (float)v->voll * e, (float)v->volr * e);
+        }
+    }
+    ps2_sfx_end(rest, out);
+    spu2_frames += n;
+}
+
+static int spu2_modern;
+
 void ps2_spu2_mix(s16 *out, u32 n) {
     u32 k, i;
     if (!ps2_spu2_ram) { memset(out, 0, (size_t)n * 4u); return; }
     SDL_LockSpinlock(&spu2_lock);
+    if (!ps2_cfg.modern_sound && spu2_modern) ps2_sfx_reset();
+    spu2_modern = ps2_cfg.modern_sound;
+    ps2_sfx_engine(ps2_cfg.engine_volume);
+    if (spu2_modern) {
+        for (k = 0; k < n; k += 512u) mix_modern(out + k * 2u, n - k < 512u ? n - k : 512u);
+        SDL_UnlockSpinlock(&spu2_lock);
+        return;
+    }
     for (k = 0; k < n; k++) {
         int l = 0, r = 0;
         u32 nlive = 0, nenv = 0, nvol = 0;
@@ -455,6 +523,13 @@ int ps2_spu2_selftest(void) {
     spu2_expect("LOOP/END   is bit 8",  (h & SPU2_LOOP_END)   ? 1 : 0, 1);
     spu2_expect("LOOP       is bit 9",  (h & SPU2_LOOP_REP)   ? 1 : 0, 1);
     spu2_expect("LOOP/START is bit 10", (h & SPU2_LOOP_START) ? 1 : 0, 1);
+
+    memset(ps2_spu2_ram, 0, 4096);
+    ps2_spu2_ram[17] = 0x02; ps2_spu2_ram[33] = 0x06; ps2_spu2_ram[49] = 0x02; ps2_spu2_ram[65] = 0x03;
+    spu2_expect("a waveform with LOOP at its end is a loop", wave_loops(0), 1);
+    ps2_spu2_ram[65] = 0x01;
+    spu2_expect("one without it is not", wave_loops(0), 0);
+    memset(ps2_spu2_ram, 0, 4096);
 
     {
         s16 mix[256 * 2];

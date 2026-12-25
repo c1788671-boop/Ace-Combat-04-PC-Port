@@ -86,7 +86,8 @@ int main(void) {
     ps2_settings_defaults(&ps2_cfg);
     CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "defaults are not Low");
     CHECK(ps2_cfg.scene_lighting == 1 && ps2_cfg.scene_effects == 1 && ps2_cfg.scene_aircraft == 1
-          && ps2_cfg.scene_flight == 1 && ps2_cfg.scene_clouds == 3, "the modern look is not on by default");
+          && ps2_cfg.scene_flight == 1 && ps2_cfg.scene_clouds == 3 && ps2_cfg.modern_sound == 1
+          && ps2_cfg.engine_volume == 1.0f, "the modern look is not on by default");
     CHECK(ps2_settings_preset_matches(&ps2_cfg) == PS2_PRESET_LOW, "defaults do not match Low");
     CHECK(ps2_cfg.anisotropy == 0 && ps2_cfg.deinterlace == 1
           && ps2_cfg.fxaa == 0 && ps2_cfg.sharpen == 0.0f && ps2_cfg.scale_filter == PS2_SCALE_BILINEAR
@@ -121,7 +122,10 @@ int main(void) {
           && ps2_cfg.key[PS2_ACT_LS_UP][0] == SDL_SCANCODE_W && ps2_cfg.key[PS2_ACT_LS_UP][1] == SDL_SCANCODE_KP_8,
           "default keyboard map");
     CHECK(ps2_cfg.pad[PS2_ACT_CROSS][0] == PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_SOUTH)
-          && ps2_cfg.pad[PS2_ACT_R2][0] == PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1)
+          && ps2_cfg.pad[PS2_ACT_R1][0] == PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1)
+          && ps2_cfg.pad[PS2_ACT_L1][0] == PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1)
+          && ps2_cfg.pad[PS2_ACT_R2][0] == PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
+          && ps2_cfg.pad[PS2_ACT_L2][0] == PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
           && ps2_cfg.pad[PS2_ACT_LS_LEFT][0] == PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFTX, 0),
           "default controller map");
     CHECK(ps2_cfg.deadzone == 0.0f && ps2_cfg.axis_scale == 1.33f && ps2_cfg.button_deadzone == 0.0f
@@ -131,20 +135,20 @@ int main(void) {
     {
         ps2_settings a;
         ps2_settings_defaults(&a);
-        a.scene_lighting = a.scene_effects = a.scene_aircraft = a.scene_flight = a.scene_clouds = 0;
+        a.scene_lighting = a.scene_effects = a.scene_aircraft = a.scene_flight = a.scene_clouds = a.modern_sound = 0;
         ps2_cfg = a;
         ps2_settings_save();
         ps2_settings_load();
         CHECK(!ps2_cfg.scene_lighting && !ps2_cfg.scene_effects && !ps2_cfg.scene_aircraft
-              && !ps2_cfg.scene_flight && !ps2_cfg.scene_clouds, "the original look was not kept");
+              && !ps2_cfg.scene_flight && !ps2_cfg.scene_clouds && !ps2_cfg.modern_sound, "the original look was not kept");
         ps2_settings_defaults(&a);
-        a.anisotropy = 8; a.fxaa = 1; a.scene_lighting = 1; a.scene_effects = 1; a.scene_aircraft = 1; a.scene_clouds = 2; a.scene_flight = 1; a.sharpen = 0.3f; a.scale_filter = PS2_SCALE_SHARP;
+        a.anisotropy = 8; a.fxaa = 1; a.scene_lighting = 1; a.scene_effects = 1; a.scene_aircraft = 1; a.scene_clouds = 2; a.scene_flight = 1; a.engine_volume = 1.4f; a.sharpen = 0.3f; a.scale_filter = PS2_SCALE_SHARP;
         a.brightness = -0.12f; a.gamma = 1.3f; a.window_mode = PS2_WIN_EXCLUSIVE;
         a.fullscreen_type = PS2_WIN_EXCLUSIVE; a.fs_w = 1920; a.fs_h = 1080; a.fs_hz = 143.98f;
         a.aspect = PS2_ASPECT_CUSTOM; a.aspect_custom = 2.1f; a.widescreen = 1; a.integer_scale = 1;
         a.present_mode = PS2_PRESENT_IMMEDIATE; a.fps_limit = 90; a.show_fps = 1; a.ui_scale = 1.25f;
         a.key[PS2_ACT_CROSS][1] = SDL_SCANCODE_SPACE;
-        a.pad[PS2_ACT_R2][1] = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        a.pad[PS2_ACT_R2][1] = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
         a.deadzone = 0.15f; a.axis_scale = 1.4f; a.button_deadzone = 0.2f;
         a.invert[0] = 2; a.invert[1] = 3;
         a.internal_res = 0;
@@ -154,7 +158,7 @@ int main(void) {
         memset(&ps2_cfg, 0, sizeof ps2_cfg);
         ps2_settings_load();
         ps2_settings *b = &ps2_cfg;
-        CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && b->scene_lighting == 1 && b->scene_effects == 1 && b->scene_aircraft == 1 && b->scene_clouds == 2 && b->scene_flight == 1 && feq(b->sharpen, 0.3f)
+        CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && b->scene_lighting == 1 && b->scene_effects == 1 && b->scene_aircraft == 1 && b->scene_clouds == 2 && b->scene_flight == 1 && feq(b->engine_volume, 1.4f) && feq(b->sharpen, 0.3f)
               && b->scale_filter == PS2_SCALE_SHARP && feq(b->brightness, -0.12f) && feq(b->gamma, 1.3f),
               "graphics fields did not round-trip");
         CHECK(b->window_mode == PS2_WIN_EXCLUSIVE && b->fullscreen_type == PS2_WIN_EXCLUSIVE && b->fs_w == 1920

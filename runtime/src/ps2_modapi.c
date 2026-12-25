@@ -373,6 +373,9 @@ void ps2_modapi_input(ps2_pad_state *host, int ports) {
     }
     current = save;
     for (int i = 0; i < ports; i++) {
+        u16 added = pads[i].buttons & (u16)~host[i].buttons;
+        if (added & AC4_BTN_L1) host[i].l1 = 255;       /* a mod can only press these fully */
+        if (added & AC4_BTN_R1) host[i].r1 = 255;
         host[i].connected = pads[i].connected;
         host[i].buttons = pads[i].buttons;
         host[i].lx = pads[i].lx; host[i].ly = pads[i].ly;

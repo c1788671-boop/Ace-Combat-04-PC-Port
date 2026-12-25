@@ -52,7 +52,9 @@ void main() {
     vec3 dir = cloud.ahead.xyz + cloud.right.xyz * (xy.x - cloud.lens.z) / cloud.lens.x
              + cloud.down.xyz * (xy.y - cloud.lens.w) / cloud.lens.y;
     float limit = ahead_of(textureLod(depth, v_uv, 0.0).r), stretch = length(dir);
-    float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    // where the steps begin differs from pixel to pixel; cloud_mix.frag blends the four that take turns
+    ivec2 one = ivec2(gl_FragCoord.xy) & 1;
+    float turn = 0.125 + 0.25 * float((one.x ^ one.y) * 2 + one.y);
     float toward = dot(dir, cloud.sun.xyz) / stretch;
     // light bounces forward through a cloud: bright rims in front of the sun
     float glow = 0.75 * phase(toward, 0.1) + 0.12 * phase(toward, 0.75);
@@ -71,12 +73,13 @@ void main() {
         float solid = cloud.size[i].z, whole = 2.0 * r.x;
         float thick = (3.0 + 22.0 * solid) / whole;    // light lost per metre
         float faint = smoothstep(0.0, 0.3, solid);                  // the game fades far clouds in
-        // the longer the way through, the more steps; closer ones near the camera
+        // the longer the way through, the more steps; closer ones near the camera.  The last is a part of one,
+        // or a faint edge would run where one more begins
         float way = t1 - t0;
-        int n = max(int(float(steps) * clamp(way * stretch / whole, 0.25, 1.0)), 4);
+        float n = max(float(steps) * clamp(way * stretch / whole, 0.25, 1.0), 4.0);
         float bend = t0 <= 0.0 ? 2.0 + cloud.lit.w : 1.0, last = 0.0;
-        for (int k = 0; k < n && through > 0.015; k++) {
-            float u = pow((float(k) + turn) / float(n), bend), next = pow((float(k) + 1.0) / float(n), bend);
+        for (int k = 0; float(k) < n && through > 0.015; k++) {
+            float u = pow(min((float(k) + turn) / n, 1.0), bend), next = pow(min((float(k) + 1.0) / n, 1.0), bend);
             float part = (next - last) * way * stretch;
             last = next;
             vec3 p = dir * (t0 + u * way) - middle;

@@ -10,6 +10,10 @@ real time, or a device that asks for big blocks, it read halves the player had
 not refilled yet.  The new path reads the ring once a field and queues it for
 the device, so the count never breaks: a game that falls behind gives silence
 instead.
+
+The second part runs the movie tick: 30 pictures a second whenever a movie is
+open, also in a briefing, whose voice does not come through AutoDMA; no wait
+without one, and a slow picture is made up.
 """
 from pathlib import Path
 import subprocess
@@ -140,4 +144,50 @@ with tempfile.TemporaryDirectory() as tmp:
     (tmp/'test.c').write_text(prelude + source[start:end] + test)
     subprocess.run([compiler, '-std=gnu2x', '-O2', str(tmp/'test.c'),
                     '-o', str(tmp/'test.exe'), '-lpthread'], check=True, env=env)
+    subprocess.run([str(tmp/'test.exe')], check=True, env=env)
+
+start = source.index('/* Entry hook on 002141E8')
+end = source.index('void ps2_ac4_report(void)')
+prelude = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+typedef uint32_t u32; typedef uint64_t u64;
+typedef struct { struct { u32 uw[4]; } r[32]; } ps2_ctx;
+static u64 field;
+static u32 movie;
+static int naps;
+static u64 ps2_kernel_vblank_count(void) { return field; }
+static u32 ps2_r32(u32 a) { assert(a == 0x410C60u); return movie; }
+static void ps2_kernel_poll_vblank(void) { field++; naps = 0; }
+#define nanosleep(a, b) ((void)(a), naps++, assert(naps < 200))
+'''
+test = r'''
+int main(void) {
+    static ps2_ctx ctx;
+    u64 from;
+    ctx.r[28].uw[0] = 0x4159F0u;
+    for (int i = 0; i < 50; i++) ps2_ac4_movie_tick(&ctx);
+    assert(field == 0);                         /* no movie, no wait */
+    movie = 0x1234560u;
+    ps2_ac4_movie_tick(&ctx);
+    for (from = field; movie_ticks < 1441; ) ps2_ac4_movie_tick(&ctx);
+    assert(field - from == 2 * 1440);           /* the first briefing: 48 seconds */
+    field += 3;                                 /* one picture took three fields more */
+    from = field;
+    for (int i = 0; i < 10; i++) ps2_ac4_movie_tick(&ctx);
+    assert(field - from == 17);
+    field += 600;                               /* a new movie does not hurry after the last */
+    from = field;
+    for (int i = 0; i < 11; i++) ps2_ac4_movie_tick(&ctx);
+    assert(field - from == 20);
+    puts("PASS: movies and briefings keep 30 pictures a second; a slow picture is made up, nothing waits without a movie");
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    (tmp/'test.c').write_text(prelude + source[start:end] + test)
+    subprocess.run([compiler, '-std=gnu2x', '-O2', str(tmp/'test.c'), '-o', str(tmp/'test.exe')], check=True, env=env)
     subprocess.run([str(tmp/'test.exe')], check=True, env=env)

@@ -1,6 +1,7 @@
 /* Checks the clouds with volume (ps2_cloud.c) on a made-up flight: the camera read from
    a matrix, clouds that stay put while the picture turns, a cloud the game fades out as
-   the player flies into it, a jump to another place, and the noise. */
+   the player flies into it, a jump to another place, the noise, and the sea as the game's
+   camera sees it. */
 #include "ps2_cloud.h"
 #include <math.h>
 #include <stdio.h>
@@ -138,6 +139,7 @@ int main(void) {
         ps2_cloud_flight fly = {0}, under = {0};
         ps2_glass_uniform g, look;
         double wettest = 0, before = -1, darkest = 1, p[3] = { 0, -4000, 3000 }, low[3] = { 0, 0, 500 };
+        double landed = 0, soaked = 0, dry = 0, bare = 0;
         float last;
         ps2_cloud_noise(noise);
         memset(&sky, 0, sizeof sky);
@@ -152,12 +154,30 @@ int main(void) {
             if (p[1] < -2000) CHECK(fly.wet == 0 && fly.inside == 0, "wet before the cloud, at %.0f m", p[1]);
             if (f) CHECK(fabs(fly.wet - was) < 0.03 && fabs(fly.light - lit) < 0.1, "water or light jumped at %.0f m", p[1]);
             if (fly.wet > wettest) wettest = fly.wet;
+            if (!landed && fly.rain > 0.5f) landed = p[1];
+            if (!soaked && fly.wet > 0.5f) soaked = p[1];
+            if (soaked && !bare && fly.rain < 0.1f) bare = p[1];
+            if (soaked && !dry && fly.wet < 0.1f) dry = p[1];
+            CHECK(fly.rain >= 0 && fly.rain <= 1, "rain out of range at %.0f m", p[1]);
             if (fly.light < darkest) darkest = fly.light;
             CHECK(fly.wet >= 0 && fly.wet <= 1 && fly.light >= 0 && fly.light <= 1.0001, "out of range at %.0f m", p[1]);
         }
         CHECK(wettest > 0.8 && darkest < 0.1, "the cloud hardly wets (%.2f) or darkens (%.2f)", wettest, darkest);
         CHECK(fly.wet == 0 && fly.light > 0.99, "still wet (%.2f) or dark (%.2f) far behind the cloud", fly.wet, fly.light);
         CHECK(fabs(fly.speed - 200) < 2 && fabs(fly.way[1] - 1) < 1e-6, "speed %.0f", fly.speed);
+        CHECK(landed && landed < soaked - 40, "drops land at %.0f m, the glass is wet at %.0f m", landed, soaked);
+        CHECK(bare && dry && bare < dry, "specks are gone at %.0f m, the glass is dry at %.0f m", bare, dry);
+        CHECK(fabs(fly.run - 40) < 0.5, "in 40 seconds the water ran for %.2f", fly.run);
+        for (int fast = 0; fast < 2; fast++) {      /* the same pace at three times the speed, a quarter of it when hardly moving */
+            double q[3] = { 0, 20000, 3000 };
+            for (int f = 0; f <= 60 * 10; f++) {
+                q[1] = 20000 + (fast ? 600.0 : 30.0) * f / 60;
+                if (f == 60 * 4) before = under.run;
+                ps2_cloud_fly(&under, &sky, noise, q, sun, 1000 * (fast + 1) + f / 60.0);
+            }
+            CHECK(fabs(under.run - before - (fast ? 6.0 : 1.5)) < 0.1, "at %d m/s the water ran %.2f in 6 seconds", fast ? 600 : 30, under.run - before);
+        }
+        memset(&under, 0, sizeof under);
         ps2_cloud_fly(&under, &sky, noise, low, sun, 0);
         CHECK(under.light < 0.2 && under.inside == 0, "no shadow under the cloud: %.2f", under.light);
         low[0] = 5000;
@@ -171,16 +191,66 @@ int main(void) {
         matrix(m, p, 0, 0, 0);
         ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
         ps2_cloud_glass(&fly, &cam, craft, sun, &g);
-        CHECK(fabs(g.side[0] - 1) < 1e-5 && g.wind[1] > 0.5f && g.wind[2] > 0.5f && g.over[2] > 0.5f && g.over[1] < -0.5f,
-              "the wind comes from the wrong side");
+        CHECK(fabs(g.side[0] - 1) < 1e-5 && fabs(g.wind[1] - 0.3802) < 0.0001 && fabs(g.wind[2] - 0.9249) < 0.0001
+              && fabs(g.over[2] - 0.3802) < 0.0001 && fabs(g.over[1] + 0.9249) < 0.0001, "the wind comes from the wrong side, or not from LOW in glass.glsl");
         matrix(m, p, 0.7, 0.2, 0);
         ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
         ps2_cloud_glass(&fly, &cam, craft, sun, &look);
         for (int k = 0; k < 3; k++) {
             double back = look.wind[0] * cam.right[k] + look.wind[1] * cam.down[k] + look.wind[2] * cam.ahead[k];
-            double want = cos(0.80) * craft[2][k] + sin(0.80) * craft[1][k];
+            double want = cos(0.39) * craft[2][k] + sin(0.39) * craft[1][k];
             CHECK(fabs(back - want) < 1e-5, "the water turns with the pilot's head");
         }
+    }
+    /* the sea by the game's camera, and by the one solved from the ground's corners */
+    {   static const double look[5][3] = { { 0.4, -0.15, 0.1 }, { -2.0, -0.5, 1.2 }, { 1.1, -1.3, -0.4 }, { 3.0, 0.02, 0 }, { 0, -1.57, 2 } };
+        static ps2_sea_point p[6561];
+        static ps2_sea_uniform ours, theirs;
+        const double none[2] = { 0, 0 }, moved[2] = { 70, -30 };
+        ps2_sea_camera solved, own;
+        for (int i = 0; i < 5; i++) {
+            double from[3] = { 1234, -5678, 300 + 700 * i };
+            u32 n = 0, on;
+            matrix(m, from, look[i][0], look[i][1], look[i][2]);
+            ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
+            for (int k = 0; k < 6561; k++) {
+                double v[3] = { (k % 81 - 40) * 250.0, (k / 81 - 40) * 250.0, -from[2] }, x = 0, y = 0, z = 0, q;
+                for (int c = 0; c < 3; c++) { x += v[c] * cam.right[c]; y += v[c] * cam.down[c]; z += v[c] * cam.ahead[c]; }
+                if (z < 20) continue;
+                x = 256 + 342.8 * x / z;
+                y = 224 + 533.2 * y / z;
+                if (x < -100 || x > 612 || y < -100 || y > 548) continue;
+                q = 1 / (4.92 * z);
+                p[n++] = (ps2_sea_point){ (float)(floor(x * 16 + 0.5) / 16), (float)(floor(y * 16 + 0.5) / 16),
+                                          (float)((from[0] + v[0]) * 4.92 / 131072 * q), (float)((from[1] + v[1]) * 4.92 / 131072 * q), (float)q };
+            }
+            CHECK(ps2_sea_solve(p, n, 512, 448, 533.2f / 342.8f * 512 / 448, &solved, &theirs), "look %d: no camera from %u points", i, n);
+            on = ps2_cloud_to_sea(&cam, 512, 448, none, p, n, &own, &ours);
+            CHECK(on == n, "look %d: %u of %u points on the sea", i, on, n);
+            CHECK(fabs(own.height - solved.height) < 2 && fabs(own.focal / solved.focal - 1) < 0.01
+                  && fabs(own.pixel_shape / solved.pixel_shape - 1) < 0.001, "look %d: %.1f m up, not %.1f", i, own.height, solved.height);
+            for (int c = 0; c < 3; c++)
+                CHECK(fabs(own.up[c] - solved.up[c]) + fabs(own.east[c] - solved.east[c]) + fabs(own.north[c] - solved.north[c]) < 0.01
+                      && fabs(ours.eye[c] - theirs.eye[c]) < 3, "look %d: another direction or place", i);
+            for (int y = 0; y < 448; y += 32) for (int x = 0; x < 512; x += 32) {
+                double a[3], b[3];
+                for (int c = 0; c < 3; c++) {
+                    const float *r = c == 0 ? ours.px : c == 1 ? ours.py : ours.pq, *s = c == 0 ? theirs.px : c == 1 ? theirs.py : theirs.pq;
+                    a[c] = r[0] * x + r[1] * y + r[2];
+                    b[c] = s[0] * x + s[1] * y + s[2];
+                }
+                if (b[2] < 1 / (4.92 * 20 * from[2])) continue;             /* sky, or too far off to compare */
+                CHECK(hypot(a[0] / a[2] - b[0] / b[2], a[1] / a[2] - b[1] / b[2]) < 0.05 * hypot(from[2], hypot(b[0] / b[2], b[1] / b[2])),
+                      "look %d: at %d, %d the sea is %.0f, %.0f m away and not %.0f, %.0f", i, x, y, a[0] / a[2], a[1] / a[2], b[0] / b[2], b[1] / b[2]);
+            }
+            ps2_cloud_to_sea(&cam, 512, 448, moved, p, n, &own, &ours);
+            CHECK(fabs(ours.eye[0] - 1304) < 1 && fabs(ours.eye[1] + 5708) < 1, "the waves' origin was not moved");
+            cam.at[2] *= 1.5;                                               /* hills: not where the sea would be */
+            on = ps2_cloud_to_sea(&cam, 512, 448, none, p, n, &own, &ours);
+            CHECK(on < n / 8, "look %d: %u of %u points of high ground taken for the sea", i, on, n);
+        }
+        cam.at[2] = -5;
+        CHECK(!ps2_cloud_to_sea(&cam, 512, 448, none, p, 100, &own, &ours) && !own.ok, "the sea seen from below");
     }
     if (wrong) { printf("%d things wrong\n", wrong); return 1; }
     printf("clouds: %d followed over 3600 frames, %d of them inside one; noise repeats without a seam\n", known, inside);

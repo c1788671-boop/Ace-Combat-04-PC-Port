@@ -617,6 +617,7 @@ const unsigned       ps2_symbol_count = 0u;
 
 volatile int ps2_capture_request;
 void ps2_modapi_field_tick(void) {}
+void ps2_hle_camera_cloud(float inside) { (void)inside; }
 void ps2_modapi_input(ps2_pad_state *pads, int ports) { (void)pads; (void)ports; }
 
 void ps2_capture_report(const char *why) { (void)why; }

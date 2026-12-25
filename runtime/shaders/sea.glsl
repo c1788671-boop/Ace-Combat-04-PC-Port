@@ -21,6 +21,7 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 wind, side, over;  // against the wind, and across it; w: how wet, how far the water has run, the wind's strength
     vec4 g_lens, g_sun;     // focal lengths and middle; direction to the sun, w: how much of it arrives
     vec4 g_area;            // the picture's size in the game's pixels; z: stored depth of the cockpit
+    vec4 g_up;              // upwards in the world
 } sea;
 
 #define SKY sea.depth.z             // stored depth of the sky and beyond
@@ -57,6 +58,31 @@ vec3 sea_sky(float up) {        // up: sine of the angle above the horizon
     return mix(sea.horizon.rgb, sea.high.rgb, smoothstep(0.0, 0.7071, up));
 }
 
+// How much of the water at `at` is foam: on the steeper crests, where the wind is stronger.
+// foot: metres one pixel covers; what is smaller than that fades instead of flashing.
+float sea_foam(vec2 at, float wind, float foot) {
+    vec2 dir = sea.wave[4].xy, side = vec2(-dir.y, dir.x);
+    vec2 p = vec2(dot(at, dir) - 9.3 * sea.drift[4].x, dot(at, side));      // carried along with the waves
+    float gust = sea_noise(vec2(p.x + 6.0 * sea.drift[4].x, 0.5 * p.y) / 12.0 + 11.0).x
+               * (0.55 + 0.5 * sea_noise(vec2(p.x, 0.5 * p.y) / 47.0 + 5.0).x) * (0.75 + 0.35 * wind);
+    if (gust < 0.50) return 0.0;
+    // the outlines are bent, and turned out of the noise's own grid
+    vec2 bend = vec2(sea_noise(p / 1.7 + 3.0).x, sea_noise(p / 2.3 + 19.0).x) - 0.5;
+    vec2 b = p + 1.9 * bend;
+    float crest = gust * sea_noise(vec2(0.94 * b.x + 0.34 * b.y, 0.45 * (0.94 * b.y - 0.34 * b.x)) / 3.1).x;
+    float soft = 0.08 + 0.08 * min(foot, 2.0), foam = smoothstep(0.68 - soft, 0.68 + soft, crest);
+    if (foam <= 0.0) return 0.0;
+    // threads and holes, as far as they can be seen
+    float fine = 1.0 - smoothstep(0.35, 1.1, foot);
+    if (fine > 0.0) {
+        vec2 c = vec2(0.8 * b.x - 0.6 * b.y, 0.8 * b.y + 0.6 * b.x);
+        float lace = 1.0 - abs(2.0 * sea_noise(c / 1.5).x - 1.0);
+        lace = 0.65 * lace + 0.35 * (1.0 - abs(2.0 * sea_noise(c.yx / 0.6 + 7.0).x - 1.0));
+        foam *= mix(0.6, smoothstep(0.40, 0.95, lace + 0.3 * foam - 0.1), fine);
+    }
+    return 0.7 * foam;
+}
+
 // xy: screen position in the game's pixels.  Returns the colour of the water, and in w how
 // much of it shows through the haze.
 vec4 sea_color(vec2 xy) {
@@ -82,6 +108,13 @@ vec4 sea_color(vec2 xy) {
         slope += (dir * n.y + side * n.z * 0.55) * steep * seen;
         height += (n.x - 0.5) * steep * seen;
     }
+    if (foot < 0.6) for (int i = 0; i < 2; i++) {       // ripples of 1 m and 0.5 m, from close by
+        float per = i == 0 ? 0.95 : 2.1, seen = 1.0 - smoothstep(0.15, 0.6, foot * per);
+        if (seen <= 0.0) break;
+        vec2 w = sea.wave[i + 3].xy, dir = vec2(0.8 * w.x - 0.6 * w.y, 0.8 * w.y + 0.6 * w.x), side = vec2(-dir.y, dir.x);
+        vec3 n = sea_noise(vec2(dot(at, dir) * per - sea.drift[7].x * (i == 0 ? 1.4 : 2.1), dot(at, side) * 0.6 * per));
+        slope += (dir * n.y + side * n.z * 0.6) * 0.065 * wind * seen;
+    }
     vec3 normal = normalize(vec3(-slope, 1.0));
     float facing = max(dot(normal, view), 0.0);
     // waves too small to see still tilt the water: it mirrors less at a flat angle, and higher parts of the sky
@@ -92,15 +125,8 @@ vec4 sea_color(vec2 xy) {
     vec3 body = (sea.deep.rgb * (0.9 + 0.5 * patches.x) + 0.05 * sea.horizon.rgb + vec3(0.0, 0.016, 0.022))
               * clamp(1.0 + 1.1 * dot(slope, sea.wave[0].xy), 0.6, 1.6);
     vec3 c = mix(body, sea_sky(sqrt(up * up + 0.35 * rough)), mirror);
-    // whitecaps on the steeper crests, where the wind is stronger; too small to see far away
-    float seen = 1.0 - smoothstep(1.0, 5.0, foot);
-    if (seen > 0.0) {
-        vec2 dir = sea.wave[4].xy, side = vec2(-dir.y, dir.x);
-        vec2 p = vec2(dot(at, dir), dot(at, side) * 0.5);
-        float crest = sea_noise(p / 3.1 - sea.drift[4].xy * 3.0).x * sea_noise(p / 12.0 - sea.drift[4].xy * 0.9 + 11.0).x
-                    * (0.55 + 0.5 * sea_noise(p / 47.0 + 5.0).x) * (0.75 + 0.35 * wind);
-        c += (sea.horizon.rgb - c) * 0.8 * seen * smoothstep(0.52, 0.70, crest);
-    }
+    float seen = 1.0 - smoothstep(1.0, 4.0, foot);
+    if (seen > 0.0) c += (sea.horizon.rgb - c) * seen * sea_foam(at, wind, foot);
     return vec4(c, exp(-pow(far / 18000.0, 1.4)));
 }
 

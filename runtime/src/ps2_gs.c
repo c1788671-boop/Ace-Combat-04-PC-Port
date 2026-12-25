@@ -5,6 +5,7 @@ extern int ps2_gif_path;
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
 #include "ps2_capture.h"
+#include "ps2_hud.h"
 #include "rn.h"
 #include <stdio.h>
 #include <time.h>
@@ -32,6 +33,7 @@ enum {
     GS_XYZF2 = 0x04, GS_XYZ2 = 0x05, GS_TEX0_1 = 0x06, GS_TEX0_2 = 0x07,
     GS_CLAMP_1 = 0x08, GS_CLAMP_2 = 0x09, GS_FOG = 0x0A,
     GS_XYZF3 = 0x0C, GS_XYZ3 = 0x0D,
+    GS_HUD = 0x0F,      /* does nothing on the console; here a note about the flight HUD, see ps2_hud.h */
     GS_TEX1_1 = 0x14, GS_TEX1_2 = 0x15, GS_TEX2_1 = 0x16, GS_TEX2_2 = 0x17,
     GS_XYOFFSET_1 = 0x18, GS_XYOFFSET_2 = 0x19,
     GS_PRMODECONT = 0x1A, GS_PRMODE = 0x1B, GS_TEXCLUT = 0x1C,
@@ -82,7 +84,7 @@ static u64 gs_stat_prims, gs_stat_pixels, gs_stat_regs;
 u64 ps2_gs_vtx_draw, ps2_gs_vtx_adc;
 static u64 gs_stat_trx, gs_stat_trxpix;
 static u64 gs_stat_deint;
-static u64 gs_stat_ws_hud, gs_stat_ws_cue;
+static u64 gs_stat_ws_hud, gs_stat_ws_cue, gs_stat_hud;
 static int no_deinterlace;
 static u64 gs_reg_hist[0x64];
 
@@ -1096,7 +1098,7 @@ static void vertex_push(gs_vtx v, int draw) {
 }
 
 static u64 gs_trxdir_hist[4];
-static u64 gs_stat_trxlocal;
+static u64 gs_stat_trxlocal, gs_stat_turned;
 
 #define TRXCENSUS_N 96
 static struct { u32 dbp, dbw, dpsm, w, h, x, y; u64 n; u32 first[4]; int got; }
@@ -1124,12 +1126,13 @@ static void trx_census(u32 dbp, u32 dbw, u32 dpsm, u32 w, u32 h, u32 x, u32 y) {
 void ps2_gs_trx_census_report(void) {
     unsigned i;
     ps2_log("GS TRXDIR: host->local %llu, local->host %llu, local->local %llu "
-            "(%llu executed), deactivated %llu",
+            "(%llu executed), deactivated %llu; %llu tiles mirrored in memory",
             (unsigned long long)gs_trxdir_hist[0],
             (unsigned long long)gs_trxdir_hist[1],
             (unsigned long long)gs_trxdir_hist[2],
             (unsigned long long)gs_stat_trxlocal,
-            (unsigned long long)gs_trxdir_hist[3]);
+            (unsigned long long)gs_trxdir_hist[3],
+            (unsigned long long)gs_stat_turned);
     ps2_log("GS host->local transfer census (%u distinct):", trxc_n);
     for (i = 0; i < trxc_n; i++)
         ps2_log("  dbp=%-7u dbw=%-4u psm=%-3u %4ux%-4u at (%u,%u)  x%llu  "
@@ -2498,6 +2501,11 @@ static u8  gs_rt_psm[GS_RT_SLOTS];      /* frame format of the last draw */
    it open): PSMT8H data packed into the alpha bytes survives draws that mask
    alpha, so only these make the render target the newer copy of it */
 static u32 gs_rt_aepoch[GS_RT_SLOTS];
+/* In which order the targets were drawn into.  The epoch only moves on when VRAM is written, so
+   two targets that share memory can have the same one: AC4 draws the haze of the horizon where
+   the palette of the sun's halo goes a moment later, and the older of the two was taken for it. */
+static u64 gs_rt_turn[GS_RT_SLOTS], gs_rt_turns;
+static u32 gs_rt_last;
 static u32 gs_rt_zbase[GS_RT_SLOTS];
 static u32 gs_rt_zepoch[GS_RT_SLOTS];
 static u8 gs_rt_zframe[GS_RT_SLOTS];
@@ -2535,6 +2543,7 @@ static u32 rt_slot(u32 base) {
     }
     gs_rt_base[victim] = base;
     gs_rt_epoch[victim] = 0;
+    gs_rt_turn[victim] = 0;
     gs_rt_pages[victim] = 0;
     gs_rt_zframe[victim] = 0;
     gs_rt_aepoch[victim] = 0;
@@ -2556,7 +2565,8 @@ static int rt_covering(u32 addr) {
         u32 span = (gs_rt_pages[i] ? gs_rt_pages[i] : 1u) * GS_PAGE_BYTES;
         if (!gs_rt_epoch[i] || addr < gs_rt_base[i] || addr >= gs_rt_base[i] + span)
             continue;
-        if (best < 0 || gs_rt_epoch[i] > gs_rt_epoch[best]) best = (int)i;
+        if (best < 0 || gs_rt_epoch[i] > gs_rt_epoch[best]
+            || (gs_rt_epoch[i] == gs_rt_epoch[best] && gs_rt_turn[i] > gs_rt_turn[best])) best = (int)i;
     }
     return best;
 }
@@ -2722,6 +2732,7 @@ void ps2_gs_cap_load(const ps2_gs_capstate *st) {
     memcpy(gs_rt_zepoch, st->rt_zepoch, sizeof gs_rt_zepoch);
     memset(gs_rt_zframe, 0, sizeof gs_rt_zframe);
     memset(gs_rt_aepoch, 0, sizeof gs_rt_aepoch);
+    memset(gs_rt_turn, 0, sizeof gs_rt_turn);
     gs_rt_n = st->rt_n < GS_RT_SLOTS ? st->rt_n : GS_RT_SLOTS;
     gs_disp_base = st->disp_base;
     gs_epoch_seq = st->epoch_seq;
@@ -2945,6 +2956,8 @@ void ps2_gs_rt_report(void) {
     if (gs_stat_ws_hud)
         ps2_log("GS widescreen: %llu 2D primitives kept 4:3, %llu lock cues left on their "
                 "target", (unsigned long long)gs_stat_ws_hud, (unsigned long long)gs_stat_ws_cue);
+    if (gs_stat_hud)
+        ps2_log("GS flight HUD: %llu primitives drawn by its notes", (unsigned long long)gs_stat_hud);
     ps2_log("GS DISPFB base %u -> slot %d,  PMODE %llX  DISPFB1 %llX DISPFB2 %llX",
             gs_disp_base, rt_find(gs_disp_base),
             (unsigned long long)ps2_gs_priv_read(0x12000000u),
@@ -2993,7 +3006,7 @@ static struct {
 
 static const u8 gs_reg_is_data[0x64] = {
     [0x01] = 1, [0x02] = 1, [0x03] = 1, [0x04] = 1, [0x05] = 1, [0x0A] = 1,
-    [0x0C] = 1, [0x0D] = 1, [0x50] = 1, [0x51] = 1, [0x52] = 1, [0x53] = 1,
+    [0x0C] = 1, [0x0D] = 1, [GS_HUD] = 1, [0x50] = 1, [0x51] = 1, [0x52] = 1, [0x53] = 1,
     [0x54] = 1, [0x60] = 1, [0x61] = 1, [0x62] = 1,
 };
 
@@ -3109,7 +3122,9 @@ static void fill_state_compute(ps2_vk_state *st) {
     st->tcc = (u32)((t0 >> 34) & 1ull) ? 1 : 0;
     st->tme = (gs_prim & PRIM_TME) ? 1 : 0;
     st->tex_index = 0xFFFFFFFFu;
+    gs_rt_turn[gs_rt_last] = ++gs_rt_turns;     /* the draw before this one */
     st->rt = rt_slot(fb_base());
+    gs_rt_last = st->rt;
     {   static int in_disp;
         int now_disp = gs_disp_base && fb_base() == gs_disp_base;
         if (now_disp && !in_disp) gs_guest_frames++;
@@ -3841,9 +3856,44 @@ static int ws_backdrop_triangle(const ps2_vk_state *st, const ps2_vk_vertex *v, 
     return 0;
 }
 
+/* What ps2_hle_hud.c has left a note about: the flight HUD.  Nothing about it has to be guessed
+   from where it is drawn, as ws_hud() does with everything else. */
+static int hud_part(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
+    ps2_hud_note note;
+    float aspect = ps2_vk_game_aspect(), scale[2], move[2];
+    u64 off = xyoff_reg();
+    if (ps2_gif_path == 1 || !ps2_hud_read(gs_reg[GS_HUD], &note)) return 0;
+    ws_flight_frame = ps2_gs_frame_count;
+    ps2_hud_fit(&note, (float)(off & 0xFFFFull) / 16.0f, (float)((off >> 32) & 0xFFFFull) / 16.0f,
+                ps2_cfg.widescreen && ps2_cfg.hud_layout != PS2_HUD_STRETCHED && aspect > 1.34f ? (4.0f / 3.0f) / aspect : 1.0f,
+                scale, move);
+    if (n == 6 && !note.placed) {
+        /* Its columns lie on the game's pixels by now, its rows are put there when it is drawn
+           (snap_sprite_rows): that has to happen before it shrinks. */
+        float y0 = v[0].y, y1 = v[2].y, t0 = v[0].t, t1 = v[2].t, p0 = ceilf(y0 - 0.5f), p1 = ceilf(y1 - 0.5f);
+        if (y1 > y0 && p1 > p0) {
+            float dt = (t1 - t0) / (y1 - y0);
+            for (int k = 0; k < n; k++) {
+                int low = v[k].y == y1;
+                v[k].y = low ? p1 : p0;
+                v[k].t = low ? t1 + (p1 - y1) * dt : t0 + (p0 - y0) * dt;
+            }
+        }
+        for (int k = 0; k < n; k++) v[k].round_uv &= PS2_VK_RUV_CLAMP;
+        st->tex_point = 0;          /* its texels no longer fall on whole pixels */
+    }
+    for (int k = 0; k < n; k++) {
+        v[k].x = v[k].x * scale[0] + move[0];
+        v[k].y = v[k].y * scale[1] + move[1];
+    }
+    gs_stat_hud++;
+    return 1;
+}
+
 static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, s, cx, gx, l, r, aspect;
     int k, edge;
+    if (hud_part(st, v, n)) return;
     if (!ps2_cfg.widescreen || ps2_cfg.hud_layout == PS2_HUD_STRETCHED) return;
     if (ps2_gif_path == 1 || st->tex_rt || st->fb_w < 480u || st->fb_h < 400u) return;
     /* High-plane indexed formats reinterpret framebuffer alpha, including
@@ -4199,7 +4249,21 @@ static void vk_line(const gs_vtx *a, const gs_vtx *b) {
     vk_vertex(&v[1], b, (gs_prim & PRIM_IIP) ? 1 : 0, b, st.fst, st.tex_lod);
     draw_census(&st, v, 2);
     ws_hud(&st, v, 2);
-    ps2_vk_draw(PS2_VK_LINES, &st, v, 2);
+    if (ps2_gif_path != 1 && ps2_hud_read(gs_reg[GS_HUD], &(ps2_hud_note){ 0 })) {
+        /* as thick as a row of the picture whichever way it runs: a line of the video card is as many pixels
+           wide as it would be high, which makes the upright ones thicker in a wide picture */
+        float from[2] = { v[0].x, v[0].y }, to[2] = { v[1].x, v[1].y }, corner[4][2];
+        static const u8 round[6] = { 0, 1, 2, 0, 2, 3 };
+        ps2_vk_vertex q[6];
+        ps2_hud_line(from, to, ps2_vk_game_aspect() * (float)st.fb_h / (float)st.fb_w, corner);
+        for (int i = 0; i < 6; i++) {
+            q[i] = v[round[i] >= 2];
+            q[i].x = corner[round[i]][0];
+            q[i].y = corner[round[i]][1];
+        }
+        ps2_vk_draw(PS2_VK_TRIANGLES, &st, q, 3);
+        ps2_vk_draw(PS2_VK_TRIANGLES, &st, q + 3, 3);
+    } else ps2_vk_draw(PS2_VK_LINES, &st, v, 2);
     gs_stat_prims++;
 }
 
@@ -4214,6 +4278,44 @@ static void vk_point(const gs_vtx *a) {
     ws_hud(&st, v, 1);
     ps2_vk_draw(PS2_VK_POINTS, &st, v, 1);
     gs_stat_prims++;
+}
+
+/* A sprite that moves the upper bytes of one small CT32 buffer into another.  AC4 turns a
+   ground tile round this way that the map has mirrored, once the aircraft is close to it
+   (sub_0013B2F8): the tile goes to 0x3E00 as PSMT8H, the sprite draws it mirrored at 0x3D00 with
+   only alpha written, and TRXDIR 2 copies it from there into the terrain's texture.  That copy
+   reads this memory and not what the video card has drawn, so the sprite is drawn here as well;
+   nothing else looks at it.  Returns 0 for any other sprite. */
+static int turn_sprite(const gs_vtx *a, const gs_vtx *b) {
+    u64 tex = tex0_reg(), clip = scissor_reg();
+    s32 left = (s32)(clip & 0x7FFull), right = (s32)((clip >> 16) & 0x7FFull);
+    s32 top = (s32)((clip >> 32) & 0x7FFull), bottom = (s32)((clip >> 48) & 0x7FFull);
+    s32 x0, x1, y0, y1, x, y;
+    u32 from = (u32)(tex & 0x3FFFull) * 256u;
+    if ((gs_prim & 0x1F8u) != (PRIM_TME | PRIM_FST) || fb_mask() != 0x00FFFFFFu || fb_width() != 64u
+        || fb_psm() != PSM_CT32 || ((tex >> 14) & 0x3Full) != 1ull || ((tex >> 20) & 0x3Full) != PSM_CT32
+        || ((tex >> 34) & 7ull) != 3ull                             /* TCC, DECAL: alpha as it is */
+        || (test_reg() & 0x4001ull) || !gs_vram) return 0;
+    if (a->x > b->x || a->y > b->y) return 0;
+    x0 = (a->x + 15) >> 4; x1 = (b->x + 15) >> 4;
+    y0 = (a->y + 15) >> 4; y1 = (b->y + 15) >> 4;
+    if (x0 < left) x0 = left;
+    if (x1 > right + 1) x1 = right + 1;
+    if (y0 < top) y0 = top;
+    if (y1 > bottom + 1) y1 = bottom + 1;
+    if (x1 > 64 || y1 > 64 || x0 >= x1 || y0 >= y1) return 0;
+    for (y = y0; y < y1; y++) {
+        s32 v = (a->v * (b->y - a->y) + (y * 16 - a->y) * ((s32)b->v - a->v)) / (b->y - a->y);
+        for (x = x0; x < x1; x++) {
+            s32 u = (a->u * (b->x - a->x) + (x * 16 - a->x) * ((s32)b->u - a->u)) / (b->x - a->x);
+            vram_put(fb_base(), 64u, (u32)x, (u32)y, PSM_T8H,
+                     vram_get(from, 64u, (u32)(u >> 4) & 63u, (u32)(v >> 4) & 63u, PSM_T8H));
+        }
+    }
+    gs_vram_epoch++;
+    gs_dirty_rect(fb_base(), 64u, PSM_CT32, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
+    gs_stat_turned++;
+    return 1;
 }
 
 static void vk_assemble(const gs_vtx *v) {
@@ -4257,8 +4359,11 @@ static void vk_assemble(const gs_vtx *v) {
         }
         break;
     case PRIM_SPRITE:
-        if (gs_qn == 2) { vk_sprite(&gs_queue[0], &gs_queue[1]); gs_qn = 0; }
-        else if (gs_qn == 3) { vk_sprite(&gs_queue[1], &gs_queue[2]); gs_qn = 0; }
+        if (gs_qn >= 2) {
+            const gs_vtx *a = &gs_queue[gs_qn - 2];
+            if (!turn_sprite(a, a + 1)) vk_sprite(a, a + 1);
+            gs_qn = 0;
+        }
         break;
     default:
         gs_qn = 0;
@@ -4667,6 +4772,41 @@ int ps2_gs_selftest(void) {
         gs_expect("partial mip T scale",(u32)h,128);
         memset(texcache,0,sizeof(texcache));
         memset(texmembers,0,sizeof(texmembers));
+    }
+    {   /* a tile turned round in memory: upwards down, and left to right */
+        u64 reg[4] = { gs_reg[GS_TEX0_2], gs_reg[GS_FRAME_2], gs_reg[GS_SCISSOR_2], gs_reg[GS_TEST_2] };
+        u32 prim = gs_prim, bad = 0, way;
+        for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) {
+            vram_put(0x3E00u * 256u, 64, x, y, PSM_CT32, 0x00ABCDEFu);
+            vram_put(0x3D00u * 256u, 64, x, y, PSM_CT32, 0x77123456u);
+            vram_put(0x3E00u * 256u, 64, x, y, PSM_T8H, (x * 7u + y * 13u) & 0xFFu);
+        }
+        gs_prim = 0x316u;
+        gs_reg[GS_TEX0_2] = 0x0000000D98007E00ull;
+        gs_reg[GS_FRAME_2] = 0x00FFFFFF000101E8ull;
+        gs_reg[GS_SCISSOR_2] = 0x0040000000400000ull;
+        gs_reg[GS_TEST_2] = 0x30000ull;
+        for (way = 1; way < 4; way++) {
+            gs_vtx a, b;
+            memset(&a, 0, sizeof a);
+            memset(&b, 0, sizeof b);
+            b.x = b.y = 64 * 16;
+            if (way & 1u) a.v = 63 * 16; else b.v = 64 * 16;
+            if (way & 2u) a.u = 63 * 16; else b.u = 64 * 16;
+            gs_expect("a mirroring sprite is drawn in memory", (u32)turn_sprite(&a, &b), 1);
+            for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) {
+                u32 fx = way & 2u ? 63u - x : x, fy = way & 1u ? 63u - y : y;
+                bad += vram_get(0x3D00u * 256u, 64, x, y, PSM_CT32)
+                       != (0x00123456u | ((fx * 7u + fy * 13u) & 0xFFu) << 24);
+            }
+        }
+        gs_expect("mirrored tiles", bad, 0);
+        gs_reg[GS_FRAME_2] &= 0xFFFFFFFFull;
+        gs_expect("a sprite with colours is left to the video card", (u32)turn_sprite(&gs_queue[0], &gs_queue[1]), 0);
+        gs_reg[GS_TEX0_2] = reg[0]; gs_reg[GS_FRAME_2] = reg[1];
+        gs_reg[GS_SCISSOR_2] = reg[2]; gs_reg[GS_TEST_2] = reg[3];
+        gs_prim = prim;
+        memset(gs_vram, 0, GS_VRAM_SIZE);
     }
     ps2_log("gs selftest: %s", gs_test_fail ? "FAILED" : "all checks passed");
     return gs_test_fail ? 1 : 0;

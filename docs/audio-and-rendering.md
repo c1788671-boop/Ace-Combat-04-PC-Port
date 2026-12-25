@@ -53,8 +53,10 @@ cause with `PS2_TRACE_MPEG=1`: in 30 s the movie player loaded 27 blocks holding
 game sets no limit of its own, so on a PC the video ran about 1.8 times too fast,
 and the player reloaded a block buffer while its sound was still playing. The
 entry hook `ps2_ac4_movie_tick` (in `config/ac4/hooks.json`) now holds that tick
-to one picture every two fields, the 30 fps in the movie headers, while AutoDMA
-sound is streaming. Its deadline advances from the last one, so a slow picture is
+to one picture every two fields, the 30 fps in the movie headers, for as long as
+a movie is open. (At first only while AutoDMA sound was streaming, but the films of
+a briefing have none: the voice is a VAG stream, and they ran ahead of it.) Its
+deadline advances from the last one, so a slow picture is
 made up, and the wait is bounded so a missing field can't hang the game. Their
 test showed 5976 pictures over 199.4 s (29.97 fps), no dropped fields and no
 queue gaps, and the skipping was gone. The shutdown report logs how many pictures

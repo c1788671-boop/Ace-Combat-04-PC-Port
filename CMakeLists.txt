@@ -50,6 +50,8 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_ipu.c
     runtime/src/ps2_kernel.c
     runtime/src/ps2_spu2.c
+    runtime/src/ps2_sfx.c
+    runtime/src/ps2_sfx_load.c
     runtime/src/ps2_memcard.c
     runtime/src/ps2_audio.c
     runtime/src/ps2_sif.c
@@ -65,6 +67,10 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_sea.c
     runtime/src/ps2_cloud.c
     runtime/src/ps2_craft.c
+    runtime/src/ps2_camera.c
+    runtime/src/ps2_hle_camera.c
+    runtime/src/ps2_hud.c
+    runtime/src/ps2_hle_hud.c
     runtime/src/ps2_state.c
     runtime/src/ps2_capture.c
     runtime/src/ps2_statecap.c
@@ -198,6 +204,8 @@ list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
                                 runtime/src/ps2_modapi.c
                                 runtime/src/ps2_mod.c
                                 runtime/src/ps2_hook.c
+                                runtime/src/ps2_hle_camera.c
+                                runtime/src/ps2_hle_hud.c
                                 runtime/src/ps2_patch.c)
 list(APPEND REPLAY_SOURCES runtime/src/ps2_replay.c)
 
@@ -245,7 +253,9 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag light.frag sea.frag cloud.
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")
 endforeach()
 add_custom_target(shaders ALL DEPENDS ${SPV_FILES})
-add_dependencies(${PS2_EXE} shaders)
+add_custom_target(sounds ALL
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_SOURCE_DIR}/runtime/sounds" "${CMAKE_BINARY_DIR}/sounds")
+add_dependencies(${PS2_EXE} shaders sounds)
 add_dependencies(gsreplay shaders)
 if(PS2_VU1_RECOMP)
   add_dependencies(${PS2_EXE} vu1_progs)

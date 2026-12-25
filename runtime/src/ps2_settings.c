@@ -108,14 +108,16 @@ void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad) {
         s->pad[PS2_ACT_START][0]    = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_START);
         s->pad[PS2_ACT_L3][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_LEFT_STICK);
         s->pad[PS2_ACT_R3][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
-        s->pad[PS2_ACT_L1][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-        s->pad[PS2_ACT_R1][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        /* AC4 brakes with L1 and accelerates with R1, by how far they are pressed, and steers
+           with L2 and R2: the triggers get the thrust, the bumpers the rudder. */
+        s->pad[PS2_ACT_L1][0] = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1);
+        s->pad[PS2_ACT_R1][0] = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1);
+        s->pad[PS2_ACT_L2][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        s->pad[PS2_ACT_R2][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
         s->pad[PS2_ACT_UP][0]       = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_DPAD_UP);
         s->pad[PS2_ACT_DOWN][0]     = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
         s->pad[PS2_ACT_LEFT][0]     = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
         s->pad[PS2_ACT_RIGHT][0]    = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
-        s->pad[PS2_ACT_L2][0] = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1);
-        s->pad[PS2_ACT_R2][0] = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1);
         s->pad[PS2_ACT_LS_UP][0]    = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFTY, 0);
         s->pad[PS2_ACT_LS_DOWN][0]  = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFTY, 1);
         s->pad[PS2_ACT_LS_LEFT][0]  = PS2_PADBIND_AXISDIR(SDL_GAMEPAD_AXIS_LEFTX, 0);
@@ -191,6 +193,8 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->scene_lighting = s->scene_effects = s->scene_aircraft = s->scene_flight = 1;
     s->scene_clouds = 3;
     s->volume = 1.0f;
+    s->modern_sound = 1;
+    s->engine_volume = 1.0f;
     s->mute_unfocused = 0;
     ps2_settings_default_bindings(s, 1, 1);
     s->deadzone = 0.0f;
@@ -246,6 +250,8 @@ static void sanitize(ps2_settings *s) {
     s->vibration = s->vibration != 0;
     s->vibration_strength = clampf(s->vibration_strength, 0.0f, 1.0f);
     s->volume = clampf(s->volume, 0.0f, 1.0f);
+    s->modern_sound = s->modern_sound != 0;
+    s->engine_volume = clampf(s->engine_volume, 0.0f, 2.0f);
     s->mute_unfocused = s->mute_unfocused != 0;
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
@@ -309,6 +315,8 @@ static const cfg_field fields[] = {
     FI("input", "vibration", vibration, "1 rumble the controller when the game asks"),
     FF("input", "vibration_strength", vibration_strength, "rumble strength, 0..1 (default 0.65)"),
     FF("audio", "volume", volume, "master volume, 0..1"),
+    FI("audio", "modern_sound", modern_sound, "1 real recordings of engines, guns, missiles and explosions, wind, clouds and rain on the canopy; 0 the game's own effects"),
+    FF("audio", "engine_volume", engine_volume, "with modern_sound: how loud your own engine is, 0..2"),
     FI("audio", "mute_in_background", mute_unfocused, "1 silent while the window is not focused"),
     FF("analog", "deadzone", deadzone, "PCSX2 Analog Deadzone, both sticks, 0..1"),
     FF("analog", "axis_scale", axis_scale, "PCSX2 Analog Sensitivity, 0.01..2 (default 1.33)"),

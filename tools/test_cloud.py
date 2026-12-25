@@ -11,5 +11,5 @@ compiler, env = compiler_environment()
 exe = out / 'cloud_test.exe'
 subprocess.run([compiler, '-std=gnu2x', '-O2', '-Wall', '-Wextra', '-I' + str(root / 'runtime/include'),
                 str(root / 'tools/cloud_test.c'), str(root / 'runtime/src/ps2_cloud.c'),
-                '-lm', '-o', str(exe)], check=True, env=env)
+                str(root / 'runtime/src/ps2_sea.c'), '-lm', '-o', str(exe)], check=True, env=env)
 subprocess.run([str(exe)], check=True, env=env)

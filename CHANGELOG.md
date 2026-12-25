@@ -17,10 +17,65 @@
 - With modern lighting, **Modern aircraft lighting** (`[postfx] scene_aircraft`)
   lights every pixel of an aircraft instead of its corners: smooth curves, reflections of the sky and
   the sun that follow panel lines and rivets, and shadows of its own wings and tail.
-- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`):
-  inside a cloud the view whites out and wisps rush past; in the cockpit view drops of water gather
-  on the canopy, bend what is behind them, stream back with the wind and dry one by one outside;
-  and a cloud before the sun darkens the aircraft and its cockpit.
+- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud
+  the view whites out and wisps rush past; seen from the pilot's seat, with or without the cockpit, rain
+  comes in gusts and water gathers on the canopy: it patters, the many small drops sit trembling, the
+  larger ones creep away from a point below the nose, faster the farther out they are, soak away or gather
+  water until they let go, a few shoot across with a thin line behind them, and at the sides the wind
+  tears them off as threads. Towards the sun they glow as soft discs; the glass clears soon after the
+  cloud; and a cloud before the sun darkens the aircraft and its cockpit.
+- New option **F4 > Quick > Modern sound effects** (`[audio] modern_sound`, on by default). The game's own
+  effects are recorded at 8 to 22 kHz, and its engines are loops of one or two seconds. Recordings of real
+  jets, propeller aircraft, explosions, rockets and guns now take their place one for one; the game still
+  decides what sounds when, how loud and from which side. Explosions, launches and passing aircraft vary,
+  far explosions differ from near ones, heavy missiles are heard twice, when they are let go and when their
+  motor lights, bombs have a release of their own and go off differently on land (a crack, a push, falling
+  earth; far away only a dull thump, quieter with the distance) and in the water (a column of water that
+  takes three seconds to fall back), the turbine follows the throttle, the afterburner lights with a thump,
+  the cannon starts a little differently each time, fires 27
+  sharp rounds a second for as long as the trigger is held, and fades out within a quarter of a second, and
+  bullets that hit a target tear into its metal, ring and now and then whine off, and are heard through the
+  cannon as far as it reaches, for as long as they strike. All views and all 21 aircraft have them, and
+  **Engine loudness** (`engine_volume`, 0 to 200 %) sets the own engine against the rest. New are wind that
+  grows with speed and shakes in hard turns, a bang at the speed of sound, and inside a cloud spray rattling
+  along the canopy. The mix follows modern flight games: a dark, even engine that gets quieter as the
+  throttle closes, the rest of the formation in the background, and sharp weapons and explosions with deep
+  bass on top. Several explosions at once no longer clip. The recordings are public domain
+  (`runtime/sounds/README.md`). Off, the original mix is used unchanged. Checked in the first mission only;
+  an effect of a later mission that is not known yet keeps the game's sound.
+- The flight display is as small as that of a modern flight game, about three quarters of its former size, and
+  leaves more of the picture free: speed, altitude, course and pitch ladder, points, time, weapons, warnings,
+  the marks beside targets, the sights and the radio's captions. Each part keeps its place at the edge, in
+  the middle or at its target. The radar, the map, the picture of the aircraft and all menus are as large as
+  before. Its lines are equally thick in all directions and at all internal resolutions.
+- The cameras move like those of a modern flight game. Outside, the aircraft sinks and shows its back in a
+  hard turn, so that there is more to see of where it goes, runs ahead of the camera at full power until the
+  afterburner burns and the camera closes up, and comes closer when it brakes; a look around or at the
+  target swings instead of jumping. In the cockpit the head gives way at the start and the end of a turn,
+  and the cockpit leans in a roll while the HUD stays upright; full power presses the pilot back, the air
+  brake throws the pilot forward, and while the afterburner burns the pilot sits a little further forward.
+  The magnifier of the view without cockpit opens and closes smoothly. The picture no longer jumps about at
+  random whenever the controller rumbles: clouds, explosions nearby (when their wave arrives), the speed of
+  sound, a stall, hits and the ground shake it, each in its own way; the cannon, missile launches, the
+  afterburner, the air brake and hard turns leave it alone. Tested in the first mission with all 21
+  aircraft, in the tutorial and in split screen.
+- The modern sea stays in the picture. Close to the water, or with the nose well down, the old sea
+  came back for a moment, the tiles nearest to the aircraft lay on it as a dark patch, and all of the
+  water grew darker or lighter as the nose moved. Near tiles are now recognised as well, a picture that
+  shows too little ground to work out the camera from uses the game's own, and the water has the
+  colour that the mission's artists gave it. Foam is made of threads and holes instead of square
+  spots, and what is smaller than a pixel fades instead of flashing.
+- Land close to the aircraft is no longer black where the map uses a tile mirrored, as on the hill of
+  the island in the first mission. This was so in all versions, with and without the modern look.
+- The sun's halo is smooth from outside and without the cockpit too. It took its colours from the picture's
+  haze there, which left hard rings and blots around the sun. This was so in all versions, with and
+  without the modern look. With modern lighting its last fine rings are gone as well.
+- Modern lighting in split screen: the left picture no longer has a bright strip at its right edge, and the
+  right one is lit as well.
+- Controllers: thrust and brakes (R1, L1) are on the triggers by default and follow how far they are
+  pressed, as with the console's pressure-sensitive buttons; the rudder (L2, R2) is on the shoulder
+  buttons. A settings file from an earlier version keeps its bindings.
+- Release packages include all shaders again, not only those of the first release.
 - The sea and islands behind a cloud no longer show through it as an outline and a line across the
   picture, and that line is gone from high cockpit views too: the clearing of the haze now leaves
   clouds and canopy glass alone.
@@ -34,11 +89,12 @@
   asked for a large block at once, playback ran into the part the game had not refilled yet. It
   is now read once a field on the game's clock and queued for the device, as on the console.
   A game that falls behind gives a short silence instead, and the log counts these waits.
-- Movies play at their own 30 frames a second while their sound is streaming (#5). The game's
+- Movies play at their own 30 frames a second (#5). The game's
   movie tick decodes one picture per call with no limit of its own, and on a PC that often fit
   in one field, so the video ran about 1.8 times too fast and loaded new movie blocks over sound
   that had not played yet. An entry hook now holds it to one picture every two fields. Found and
-  tested on Windows with a Radeon RX 9070 XT by ryriboltti.
+  tested on Windows with a Radeon RX 9070 XT by ryriboltti. The films of a briefing, whose sound
+  comes another way, are held to it too: they ran ahead of the voice.
 - Widescreen: the cloud layers in the opening cover the whole picture. They were pulled to 4:3 like
   menu artwork, which left a lighter box in the middle of the screen, and their two halves could be
   treated differently, which left long pale wedges along the seam.
