@@ -62,6 +62,10 @@ Missions 8, 11, 3 and 17: the same moment with **Modern lighting** off and on.
 
 Shot down over the sea. The camera stays close when the aircraft is your own.
 
+![A turn in the rain, seen from the cockpit: drops on the canopy, threads of water in the air, and grey clouds over the sea](docs/images/rain-on-the-canopy.jpg)
+
+Rain in mission 1, seen from the cockpit.
+
 <table>
   <tr>
     <td width="50%"><img src="docs/images/missile-launch.jpg" alt="The flight display, with a missile that leaves the aircraft and another one close to its target"><br>A missile on its way.</td>
