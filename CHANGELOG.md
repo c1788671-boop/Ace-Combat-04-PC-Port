@@ -32,22 +32,24 @@
   lights every pixel of an aircraft instead of its corners: smooth curves, reflections of the sky and
   the sun that follow panel lines and rivets, and shadows of its own wings and tail.
 - With modern lighting, **Aircraft break apart** (`[postfx] scene_wrecks`): an aircraft that is shot down no longer
-  vanishes in its explosion or falls in one piece. Its own model tears along ragged lines. A wing comes off at
-  once, others, fins, the tail or the nose within seconds; they tumble away, burn at the tears, show ribs, spars
-  and pipes there, and trail smoke. The wreck itself draws a wide black trail that can be seen from miles away,
-  goes on until it is down and is lost in clouds. Sheets of skin fly around, and oil streams from the tears and off the
-  rear edges of wings and tail in long threads that break up into drops. In place of the original's ball of fire
-  and column of smoke, which hid all that, flames shoot out on all sides and swell into white and orange billows that
-  turn red and black, with burning fragments that trail smoke. Whoever flies through it gets oil on the lens, which the wind
-  blows off in streaks after some seconds. This holds for all aircraft, the own one too; a pause holds it still,
-  and the replay shows the same wreck again. All other explosions, and all points, are those of the game. In split
-  screen aircraft fall as before.
-- Where such an aircraft comes down, it explodes once more. In the sea it throws up a column of water, spikes and
-  sheets that burst into drops, and spray that hangs in the air; then the water closes over it, and a ring of torn
-  foam and threads of bubbles spreads and dissolves. On land earth and dust fly up in the colour of the ground, and the wreck burns on below a
-  column of smoke. A wing or a tail that comes down makes a small one of these. Each has a sound, which arrives later the
-  farther away it is. The original's flat white disc and its ring of dust are left out there; weapons keep them. It is
-  the same for an aircraft that flies into the ground without having been hit.
+  vanishes in its explosion or falls in one piece. Its own model tears along ragged lines. A wing comes off at once,
+  others, fins, the tail or the nose within seconds; they tumble away, burn at the tears, show ribs, spars and pipes
+  there, and trail smoke. The wreck itself draws a wide black trail that can be seen from miles away, goes on until it
+  is down and is lost in clouds. Sheets of skin fly around, and oil streams from the tears and off the rear edges of
+  wings and tail in long threads that break up into drops. In place of the original's ball of fire and column of smoke,
+  which hid all that, flames shoot out on all sides and swell into white and orange billows that turn red and black,
+  with burning fragments that trail smoke. Sparks fly out too, yellow in the middle and red at the edge; right in
+  front of the camera they are out of focus, as on film. Whoever flies through it gets oil on the lens, which the wind
+  blows off in streaks after some seconds. This holds for all aircraft, the own one too; a pause holds it still, and
+  the replay shows the same wreck again. All other explosions, and all points, are those of the game. In split screen
+  aircraft fall as before.
+- Where such an aircraft comes down, it explodes once more, and sparks fly ahead of its fire on all sides. In the sea
+  it throws up a column of water, spikes and sheets that burst into drops, and spray that hangs in the air; then the
+  water closes over it, and a ring of torn foam and threads of bubbles spreads and dissolves. On land earth and dust
+  fly up in the colour of the ground, and the wreck burns on below a column of smoke. A wing or a tail that comes down
+  makes a small one of these. Each has a sound, which arrives later the farther away it is. The original's flat white
+  disc and its ring of dust are left out there; weapons keep them. It is the same for an aircraft that flies into the
+  ground without having been hit.
 - When your own aircraft is lost, the camera stays near it, 40 to 115 m away, and goes around it. The original's begins
   590 m away and leaves it behind; the replay looked down from 640 m, and now does as the flight.
 - With modern lighting, sea, land, clouds and light no longer fall back to the original's picture in the last half
@@ -55,7 +57,9 @@
 - With clouds drawn as volumes, they no longer get lighter or darker all at once when you turn towards the sun or away from it.
 - The modern look is there in every mission. In missions 5, 6, 9, 10, 12 and 15 to 18 the map, and the sky with
   it, ends nearer than in the others, and there the picture stayed that of the original game. The sea and the land
-  beyond the edge of the map were missing in missions 9, 10 and 11 even then.
+  beyond the edge of the map were missing in missions 9, 10 and 11 even then. In missions 14 and 18, where something
+  shines in the sky, contact shadows were missing, and sea, land and aircraft hid the fire and smoke of wrecks.
+  In replays the lines at the bottom were too bright, and smoke, clouds and oil on the lens covered them.
 - Aircraft are lit pixel by pixel in every mission. In missions 2, 8, 12 and 16 none were, and in some others only
   a part of them.
 - The sun's path on the sea goes on to the horizon. It ended in a hard edge where the original's map ends. Dark

@@ -2241,8 +2241,10 @@ static int vk_init(void) {
                 st[0].module = puff_vs;
                 st[1].module = puff_fs;
                 cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;     /* the light of sparks is added to what is behind them */
                 gp.layout = puff_layout;
                 if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL, &puff_pipe) != VK_SUCCESS) puff_pipe = VK_NULL_HANDLE;
+                cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
                 gp.layout = gs_layout;
                 cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
                 memset(&vin, 0, sizeof vin);
@@ -3116,7 +3118,7 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
 
 /* What a draw is to the lighting pass: LIGHT_NEW starts a scene (a clear
    or sky at the farthest depth, over everything), LIGHT_SOLID is part of it, LIGHT_HUD lies on top
-   of it at the nearest depth. */
+   of it: a flight's display at the nearest depth, the lines of a replay at depth 0. */
 enum { LIGHT_OTHER, LIGHT_NEW, LIGHT_SOLID, LIGHT_HUD };
 /* The game stores depth as z = A / distance - B, distance in its units.  A and B change with
    the lens and from mission to mission, but the vertices of solid things have 1 / distance
@@ -3149,8 +3151,8 @@ static int light_kind(const vk_draw *d) {
     if (test == 1u) {
         if (write && nearness(z1) < sky_near && x1 - x0 >= (float)d->fb_w - 1.0f && y1 - y0 >= 400.0f)
             return LIGHT_NEW;
-        /* the sun's glint on the sea (blend 158) is as near, and part of the scene */
-        return !write && z0 >= 0.99999f && d->blend != 0x158u ? LIGHT_HUD : LIGHT_OTHER;
+        /* the sun's glint on the sea (blend 158) is as near, and part of the scene; the lines of a replay lie at depth 0 */
+        return !write && (z0 >= 0.99999f ? d->blend != 0x158u : z1 <= 0.0f && d->blend == 0x148u) ? LIGHT_HUD : LIGHT_OTHER;
     }
     return write && z0 > 0.0f && z1 < 0.99999f ? LIGHT_SOLID : LIGHT_OTHER;
 }
@@ -5360,7 +5362,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 scene_shaded = 0;
             }
             else if (kind == LIGHT_SOLID && d->rt == light_rt) {
-                light_solid++;
+                if (!light_solid++ && effects_step == 2) effects_step = 1;      /* what came before it is in the sky, like meteors */
                 light_last = i;
             }
             if (cloud_step == 1 && d->rt == light_rt && !clip_open && (kind == LIGHT_HUD || cloud_card(d))) {
@@ -5379,7 +5381,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             }
             effect = effects_step && d->rt == light_rt && !clip_open ? effect_kind(d) : EFFECT_NONE;
             if (effect && effects_step == 1 && rts[zrt].created) {
-                if (!scene_shaded && rts[d->rt].created) {
+                if (!scene_shaded && light_solid && rts[d->rt].created) {
                     contact_scene(cmd, &rts[d->rt], &rts[zrt], d->fb_w, (u32)(d->scissor[3] + 1), light_from, fr->sea_set);
                     FORGET_STATE();
                 }
@@ -5389,7 +5391,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                 } else effects_step = 0;
             }
             if (effects_step != 2) effect = EFFECT_NONE;
-            if (smoke_step && d->rt == light_rt && !clip_open && (effect || kind == LIGHT_HUD) && rts[d->rt].created && rts[zrt].created) {
+            if (smoke_step && d->rt == light_rt && !clip_open && ((effect && light_solid) || kind == LIGHT_HUD) && rts[d->rt].created && rts[zrt].created) {
                 smoke_step = 0;
                 wreck_smoke(cmd, fr, d, &rts[d->rt], &rts[zrt], effects_step == 2);
                 FORGET_STATE();

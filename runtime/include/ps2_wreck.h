@@ -82,7 +82,7 @@ typedef struct {
     float ra, rb;               /* radius at a and at b */
     float heat, solid;          /* 0..1; heat of a spike: how far it has fallen apart; of a flame: 2 for one that an explosion shoots out;
                                    of smoke that is earth: its colour, red + 256 * green + 65536 * blue, each 0..255 */
-    float age;                  /* seconds; of a spike of earth: its colour */
+    float age;                  /* seconds; of a spike of earth: its colour; of a spark: how far out of focus it is, 0..1 */
     u32 seed, kind;
 } ps2_wreck_puff;               /* a link: heat and solid, age and the bits of seed are the line across the picture on which it ends
                                    at a and at b, for a radius of 1, where the next one begins; 0, 0: it has a round end */

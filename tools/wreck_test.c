@@ -3,7 +3,8 @@
    that a wreck begins and ends when it should, hides the game's own model, stands still in a pause and
    repeats itself; that nothing overflows when many fall at once; how large its fireball gets and that it burns
    out; when oil gets onto the lens; what flies up where a wreck comes down, in the sea and on land, and when that is
-   heard; and which of the game's own explosions and columns of smoke are left out (ps2_hle_wreck.c). */
+   heard; that sparks fly ahead of the fire there, and what they are right before the camera; and which of the game's
+   own explosions and columns of smoke are left out (ps2_hle_wreck.c). */
 #include "../runtime/src/ps2_hle_wreck.c"
 #include <math.h>
 #include <stdio.h>
@@ -1015,6 +1016,29 @@ static void flight(void) {
         }
     }
 
+    {   u32 right_before = 0, sharp = 0;        /* sparks right before the camera are out of focus: wide and faint, and never a beam across the picture */
+        for (int run = 0; run < 6; run++) {
+            begin(2);
+            for (i = 0; i < 30; i++) { picture(1); follow(); }
+            world.object[1].hp = 0;
+            for (i = 0; i < 40; i++) {
+                cam.at[0] = world.object[1].at[0] + (run % 3 - 1) * 6, cam.at[1] = world.object[1].at[1] - (run < 3 ? 14 : 30), cam.at[2] = world.object[1].at[2];
+                picture(1);
+                look();
+                for (u32 j = 0; j < puffs; j++) {
+                    const ps2_wreck_puff *p = &puff[j];
+                    const double z = p->a[2], len = sqrt(pow(p->b[0] - p->a[0], 2) + pow(p->b[1] - p->a[1], 2) + pow(p->b[2] - p->a[2], 2));
+                    if (p->kind != PS2_WRECK_SPARK || len < 1e-6 || p->ra > 0.0061 * z + 0.0201 || z < 0.8) continue;      /* or it is a burning fragment */
+                    CHECK(len < 0.063 * z, "a spark %.1f m ahead is %.2f m long", z, len);
+                    CHECK(p->age >= 0 && p->age < 1 && p->ra > 0 && p->solid >= 0 && p->solid <= 1, "a spark %.1f m ahead: %f out of focus, %f wide, %f strong", z, p->age, p->ra, p->solid);
+                    if (z > 21) { CHECK(p->age == 0, "a spark %.1f m ahead is out of focus", z); sharp++; }
+                    if (z < 2.5) { CHECK(p->age > 0.6 && p->solid < 0.25 && p->ra > 0.02, "a spark %.1f m ahead: %f out of focus, %f wide, %f strong", z, p->age, p->ra, p->solid); right_before++; }
+                }
+            }
+        }
+        CHECK(right_before > 20 && sharp > 200, "%u sparks right before the camera, %u far from it", right_before, sharp);
+    }
+
     begin(2);                                   /* a new try in the middle of it: gone at once */
     for (i = 0; i < 30; i++) { picture(1); follow(); }
     world.object[1].hp = 0;
@@ -1098,7 +1122,7 @@ static int ground_at(double east, double north, ps2_land_spot *s) {
     s->water = ground.water;
     return 1;
 }
-typedef struct { u32 spray, dust, spikes, drops, lit, fire, smoke; double low, wide, high, north; float hot; } heap;   /* what is within 90 m of a place; north: how far that way its water or dust is */
+typedef struct { u32 spray, dust, spikes, drops, lit, fire, smoke, ahead; double low, wide, high, north; float hot; } heap;    /* what is within 90 m of a place; north: how far that way its water or dust is; ahead: sparks farther out than the fire at first */
 static heap heap_at(const double at[3]) {
     heap h = { .low = 1e9 };
     look();
@@ -1122,6 +1146,7 @@ static heap heap_at(const double at[3]) {
             if (made == 2) CHECK((u32)p->heat % 256 > 100 && (u32)p->heat % 256 < 150 && (u32)p->heat / 65536 < (u32)p->heat % 256, "the dust has the colour %06X", (u32)p->heat);
         } else if (p->kind == PS2_WRECK_SPIKE && made) h.spikes++;
         else if (p->kind == PS2_WRECK_OIL && made) h.drops++;
+        else if (p->kind == PS2_WRECK_SPARK) h.ahead += hypot(off, w[2] - at[2]) > 22;
         else if (p->kind == PS2_WRECK_SMOKE && !(p->seed >> 24 & 1)) {
             h.smoke++;
             if (p->heat > 0.2f) h.fire++;
@@ -1201,6 +1226,7 @@ static void impacts(void) {
                 CHECK(i <= 150 ? left > 0.9f : i < 400 || left < 0.35f, "after %.1f s %.2f of the foam is left", i / 60.0, left);
                 CHECK(m[0] > -60 && m[1] > 200 && m[1] < 320, "foam at %.0f %.0f", m[0], m[1]);
             }
+            if (i == 8) CHECK(h.ahead >= 60, "run %d: %u sparks fly ahead of its fire", run, h.ahead);
             if (i == 30) CHECK(h.fire >= 20 && h.hot > 0.8f && (run == 1 ? h.high > 10 : h.high > 34) && h.high < 75, "run %d: after half a second %u lumps burn %.2f, it is thrown %.0f m high", run, h.fire, h.hot, h.high);
             if (i == 150) CHECK(run == 1 ? h.dust > 10 : h.spray > 25, "run %d: after 2.5 s %u of water and %u of earth are there", run, h.spray, h.dust);
             if (i == 900) CHECK(run == 1 ? h.fire >= 5 && h.smoke > 60 : !h.smoke && !h.spray, "run %d: after 15 s %u burn, %u of smoke, %u of water", run, h.fire, h.smoke, h.spray);

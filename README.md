@@ -69,7 +69,7 @@ Shot down over the sea. The camera stays close when the aircraft is your own.
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from the front, with two flat pink flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
-    <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire and smoke over a cloud of dust in a forest"><br>A crash on land.</td>
+    <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire over a cloud of dust in a forest, with sparks flying off on all sides"><br>A crash on land.</td>
   </tr>
 </table>
 
@@ -83,7 +83,7 @@ flight display is hidden in them.
 | **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the outside view. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
 | **Aircraft** | Smooth light, reflections of the sky and the sun that follow the panel lines, and shadows of its own wings and tail. | Post-processing > Modern aircraft lighting |
-| **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. In the sea it ends in a burst of fire, a column of water and a ring of foam; on land in an explosion and a cloud of dust, and burns on there. If it is your own, the camera stays close, in the replay too. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
+| **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. In the sea it ends in a burst of fire and sparks, a column of water and a ring of foam; on land in an explosion and a cloud of dust, and burns on there. If it is your own, the camera stays close, in the replay too. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
 | **Sound effects** | Recordings of real jets, guns, rockets and explosions, wind that grows with speed, and rain on the canopy. Music and radio are unchanged. | Quick > Modern sound effects, and Engine loudness for your own engine |
 | **Cameras** | The outside camera swings behind the aircraft, the pilot's head gives way in turns and under thrust, and the picture shakes only when something shakes the aircraft. | None |
 | **Flight display** | About three quarters of its former size, which leaves more of the picture free. | None |

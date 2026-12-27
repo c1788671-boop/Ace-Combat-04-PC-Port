@@ -4,10 +4,11 @@
 layout(location = 0) flat in vec3 v_a;          // smoke: the middle of a round body, and in b half of its length
 layout(location = 1) flat in vec3 v_b;          // others: both ends
 layout(location = 2) flat in vec2 v_round;
-layout(location = 3) flat in vec3 v_state;      // heat, how solid, seconds
+layout(location = 3) flat in vec3 v_state;      // heat, how solid, seconds; of a spark: how far out of focus
 layout(location = 4) flat in uvec2 v_what;      // a number of its own; 0 smoke, 1 oil, 2 a spark, 3 a spike, 4 a flame, 5 a strand of oil, 6 light
 layout(location = 5) flat in float v_left;      // how much of it the clouds let through
 layout(location = 0) out vec4 out_color;
+layout(location = 0, index = 1) out vec4 out_hides;     // how much of what is behind it this takes away
 layout(set = 0, binding = 0) uniform sampler2D solid;   // the scene's depth
 layout(set = 1, binding = 0) uniform sampler3D noise;   // r: billows, gba: finer and finer cells
 layout(set = 3, binding = 0) uniform sampler2D clouds;  // their light, and how much of the scene still shows through
@@ -194,6 +195,22 @@ vec4 flame(vec3 v, float behind) {
     return vec4(col * a, a * 0.95);
 }
 
+// A spark, drawn out by how fast it flies, as film sees it: its light is added to what is behind it, and where there is a
+// lot of it even green and blue are at their limit: yellow or white in the middle, then orange, and red at the edge.
+vec3 spark(vec3 v, float behind) {
+    float s, t, all = pass(v, s, t), hot = v_state.x, blur = v_state.z, own = fract(float(v_what.x) * 0.618);
+    if (t > behind) discard;
+    vec3 u = v_b - v_a, o = v * t - v_a - u * s;
+    float r = mix(v_round.x, v_round.y, s), wide = max(r, 1.1 * t / (pc.lens.y * pc.target.z)), d = dot(o, o) / (wide * wide);
+    float most = 0.5 * length(cross(u, v)) / (length(v) * wide), along = 2.0 * abs(all - 0.5) * most;       // half of its length, in widths
+    float end = max(along - most, 0.0), y = along / (most + 1.0);
+    float q = 1.0 - mix(max(d - end * end, 0.0) + y * y * y, d, blur);      // its ends are thinner and fainter; out of focus it is a disc
+    if (q <= 0.0) discard;
+    float light = 0.75 * exp(2.0 * hot + mix(-0.5, 0.7, own)) * v_state.y * r / wide * pow(q, mix(3.0, 0.35, blur))
+                * mix(1.0, (0.8 + 0.4 * d) * inversesqrt(1.0 + most), blur);
+    return 1.0 - exp(-light * v_left * clear_after(t * length(v)) * vec3(1.0, mix(0.18, mix(0.24, 0.32, blur), hot), mix(0.018, 0.035, hot)));
+}
+
 vec4 line(vec3 v, float behind) {
     float s, t, vv = dot(v, v);
     pass(v, s, t);
@@ -212,15 +229,11 @@ vec4 line(vec3 v, float behind) {
         r *= 0.70 + 0.30 * sea_noise(o.xy / max(length(o), 1e-5) * 0.7 + float(v_what.x & 1023u) * 1.7).x;
     }
     float pixel = t / (pc.lens.y * pc.target.z), wide = max(r, 0.62 * pixel);
-    float soft = pixel + (spray ? 1.6 * r : v_what.y != 2u ? 0.9 * r * (1.0 - smoothstep(3.0, 16.0, t)) : 0.0);  // out of focus close by
+    float soft = pixel + (spray ? 1.6 * r : 0.9 * r * (1.0 - smoothstep(3.0, 16.0, t)));    // out of focus close by
     float cover = clamp((wide - d) / soft + 0.5, 0.0, 1.0) * min(r / wide, 1.0);
     if (cover <= 0.003) discard;
     vec3 eye = -v / sqrt(vv);
     float far = t * sqrt(vv);
-    if (v_what.y == 2u) {
-        vec3 col = mix(vec3(1.0, 0.30, 0.05), vec3(1.0, 0.86, 0.58), smoothstep(0.35, 0.95, v_state.x)) * 1.5 * v_state.y * clear_after(far);
-        return vec4(col * cover * (1.0 - 0.5 * s), 0.0);
-    }
     if (spray) {                                    // a shred of water, torn into drops
         vec3 u = v_b - v_a;
         float len = length(u), own = float(v_what.x & 1023u), light = 0.7, across = dot(o, normalize(cross(u, v) + 1e-6)) / r, near = smoothstep(1.5, 3.5, r / pixel);
@@ -262,6 +275,11 @@ void main() {
     vec3 v = vec3((gl_FragCoord.xy / pc.target.z - pc.lens.zw) / pc.lens.xy, 1.0);      // t * v is a place t ahead
     float behind = 1.0 / (4.92 * nearness(max(texelFetch(solid, ivec2(gl_FragCoord.xy), 0).r, 0.0))), falls = -dot(v, sea.rise.xyz);
     if (sea.eye.w > 0.0 && falls > 0.0) behind = min(behind, max(sea.eye.z, 0.0) / falls);     // far away the sea has no depth of its own
+    if (v_what.y == 2u) {
+        out_color = vec4(spark(v, behind), 0.0);
+        out_hides = out_color;
+        return;
+    }
     out_color = v_what.y == 0u ? smoke(v, behind) : v_what.y == 3u ? spike(v, behind) : v_what.y == 4u ? flame(v, behind)
               : v_what.y == 6u ? shine(v, behind) : line(v, behind);
     if (v_left < 0.995) {                           // the clouds are in the picture already: what is in one or behind it takes on its colour
@@ -269,4 +287,5 @@ void main() {
         vec4 all = textureLod(clouds, (floor(at - 0.5) + 1.0) / size, 0.0);     // of four pixels, whose steps begin at different places
         out_color.rgb = mix(out_color.rgb, all.rgb / max(1.0 - all.a, 1e-3) * out_color.a, min(1.0 - v_left, 1.0 - all.a));
     }
+    out_hides = out_color.aaaa;
 }

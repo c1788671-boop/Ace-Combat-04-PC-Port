@@ -287,7 +287,10 @@ General fixes that AC4 exposed:
   gain and the narrow strips AC4 decodes past their picture (64x1024). `MAKE_HD_TEXTURES.bat`
   wraps it. With no pack and dumping off, every capture replays pixel-identical.
 - **Modern lighting** (F4, `[postfx] scene_lighting`, `gsreplay --lighting`): `light.frag` runs once
-  a frame before the first HUD draw, or at the end of the list if there is no HUD. AC4 stores depth
+  a frame before the first HUD draw, or at the end of the list if there is no HUD. A flight's HUD lies at the
+  nearest depth, the lines of a replay (blend 0x48, additive) at depth 0; nothing in a flight lies there but the
+  sun's glint on the sea (0x58) and two passes of the cockpit (0x4a, 0x56), and nothing solid follows such lines in
+  a menu or a hangar. AC4 stores depth
   as `z = A / distance - B` and its fog is linear in distance, so the haze can be thinned. A and B
   change with the lens and from mission to mission (5.71 and 8.65e-5 in mission 1, 1.0 and 1.4e-5 in
   the opening); `scene_depth_find` fits them to each picture's vertices, whose q is 1 / distance. The
@@ -606,9 +609,11 @@ General fixes that AC4 exposed:
   the memory is read, that clock may be a step ahead of the aircraft or behind them, so `ps2_wreck_read` counts how far
   they have come. In a replay the hit points are those of the end; there the bits for falling and in use tell.
   The pieces are drawn after the last solid thing of the scene, and what the game still draws of the aircraft is left
-  out. Fire, smoke, oil and sparks come just before the game's own sprites of smoke and fire. A ball of fire or smoke is a
-  body whose folds, from 3D noise, are fixed to it; `puff.frag` finds where the line of sight goes in and out. What
-  trails behind a piece cools from outside, and its lumps before the cracks between them.
+  out. Fire, smoke, oil and sparks come just before the game's own sprites of smoke and fire. Two missions draw something
+  in the sky just like those sprites, before sea, land and aircraft: 18 its meteors, 14 a glow. So a sprite counts only
+  once something solid has been drawn (`light_solid`), or fire and smoke lie beneath the whole scene. A ball of fire or
+  smoke is a body whose folds, from 3D noise, are fixed to it; `puff.frag` finds where the line of sight goes in and
+  out. What trails behind a piece cools from outside, and its lumps before the cracks between them.
   The explosion itself (`fireball`) is made of 33 such balls in five rings: a few large ones in the middle, ever more
   and smaller ones further out, which cool sooner. They are thrown out, all but there after 0.2 s, and reach some three
   lengths of a fighter across. Their lumps are white where they are thick, orange and red towards the dark gaps between
@@ -649,9 +654,14 @@ General fixes that AC4 exposed:
   piece its place belongs to by now (`root_of`): one that is still part of another has no place of its own yet. Whoever
   flies through oil, or past an aircraft that breaks apart at up to 55 m, has it on the lens: it holds on for a second
   or two, then the wind blows it off as streaks, ever faster. Sparks and drops are drawn out by how fast they pass the
-  camera (`watch`). The clock may be a step ahead of the camera, so its speed is smoothed. Where the camera jumps, it is
-  taken to go with the nearest wreck until two pictures in a row say the same: else all streaks point one way, as long
-  as the jump.
+  camera (`watch`), sparks by no more than a sixteenth of how far away they are, or one right before the eye is a beam.
+  A spark is light (`spark`): as on film, `1 - exp(-light)` of each colour is added to what is behind it, so it is yellow
+  or white in the middle and red at its edge, orange before a dark sea and pale before a bright cloud. That takes a factor
+  for each colour, which the shader hands over as a second output; with a single one a yellow spark darkened a white
+  fire. Within 20 m it goes out of focus (`put_spark`): the same light is spread over more, until it is a faint disc.
+  Where an aircraft comes down, 150 more of them fly out ahead of its fire. The clock may be a step ahead of the camera,
+  so its speed is smoothed. Where the camera jumps, it is taken to go with the nearest wreck until two pictures in a
+  row say the same: else all streaks point one way, as long as the jump.
   The game's own explosion of such an aircraft is left out (`ps2_hle_wreck.c`): its ball of fire hid the wreck in the
   moment it broke apart. Explosions lie in a pool of 64, 0x40 bytes each (pointer at `0x4106B4`, 0x30700 bytes on;
   0x1000 after the first of them a bit for each in use): place, age in steps (+0x20), kind (+0x28) and a random number
@@ -691,7 +701,7 @@ General fixes that AC4 exposed:
   puffs, and a new one takes a free place; eight wrecks at one time need 5600. With six bombers shot down at once, or with
   the camera in the middle of the fire, a fast graphics card of 2020 needs up to 3 ms more for a picture at 4x.
   `tools/test_wreck.py` checks reading the game's objects and explosions, the clock, the cuts, the fireball, the trails, the
-  replay, and what is left out of the game's own, on made-up aircraft.
+  sparks, the replay, and what is left out of the game's own, on made-up aircraft.
 
 Debug switches added: `PS2_SNAP_AT=<field>` (state snapshot at a field), `PS2_TRACE_DMA4`,
 `PS2_TRACE_MC`, `PS2_IPU_STATS`, `PS2_TRACE_AT_FIELD=<field,...>` (draw trace of the frame

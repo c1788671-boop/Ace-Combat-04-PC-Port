@@ -1517,6 +1517,8 @@ static void comes_down(wreck *w, piece *p, int body, const double was[3]) {
         const float left = w->crash || w->age - w->fire > 1.0f ? 1.0f : 0.75f;
         const double from[3] = { at[0] - w->home[0], at[1] - w->home[1], at[2] - w->home[2] };
         fireball(w, from, v3(0, 0, 0), left * (on.water ? 1.05f : 1.15f) * size / w->grown, &q.up);
+        for (i = 0; i < 150u; i++)      /* sparks that fly out before its fire */
+            new_spark(w, from, mul(way_out(&q.up, s), from_to(s, 170.0f, 420.0f) * sqrtf(size)), from_to(s, 0.3f, 1.1f), from_to(s, 0.06f, 0.18f) * sqrtf(size), from_to(s, 5.0f, 7.0f));
         w->fire = w->age;
     }
     if (body && w->nbits) {             /* and sheets of its skin */
@@ -2680,6 +2682,13 @@ static void cord(const vec *p, u32 many, float across[][2]) {
     }
 }
 
+/* Something that glows, from a to b, as the lens sees it: right before it everything is out of focus, so it gets wider, and its light is
+   spread over that. */
+static u32 put_spark(ps2_wreck_puff *out, u32 n, u32 most, vec a, vec b, float ra, float rb, float heat, float solid, u32 seed) {
+    const float lens = 0.02f * held(1.0f - 0.025f * (a.z + b.z), 0.0f, 1.0f), blur = lens / (0.5f * (ra + rb) + lens);
+    return put_puff(out, n, most, a, b, 2.0f * ra + lens, 2.0f * rb + lens, heat, solid * powf(1.0f - blur, 1.5f), blur, seed, PS2_WRECK_SPARK);
+}
+
 /* What is left of a flame from a to b close to the eye: from inside it would be a flat colour with hard edges. */
 static float clear_of_eye(vec a, vec b, float r) {
     const vec along = sub(b, a);
@@ -2780,16 +2789,16 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         if (!IN_VIEW(at, 3.0f)) continue;
         left = 1.0f - p->age / p->life;
         v = seen(cam, v3(p->speed.x - 0.75f * (float)eye_speed[0], p->speed.y - 0.75f * (float)eye_speed[1], p->speed.z - 0.75f * (float)eye_speed[2]));
-        tip = more(at, v, -1.0f / 75.0f);           /* right before the eye it stays a spark, or it would be a glowing beam */
-        n = put_puff(list, n, most, at, tip, fminf(p->r, 0.003f * fmaxf(at.z, 0.3f)), fminf(p->r * 0.5f, 0.003f * fmaxf(tip.z, 0.3f)),
-                     0.25f + 0.75f * left, fminf(4.0f * left, 1.0f) * ease(1.0f, 5.0f, fminf(at.z, tip.z)), p->age, i, PS2_WRECK_SPARK);
+        tip = more(at, v, -1.0f / (55.0f + 16.0f * size_of(v) / fmaxf(at.z, 0.3f)));       /* right before the eye it stays a spark, or it would be a glowing beam */
+        n = put_spark(list, n, most, at, tip, fminf(p->r, 0.003f * fmaxf(at.z, 0.3f)), fminf(p->r, 0.003f * fmaxf(tip.z, 0.3f)),
+                      0.25f + 0.75f * left, fminf(4.0f * left, 1.0f) * ease(0.7f, 1.6f, fminf(at.z, tip.z)), i);
     }
     for (i = 0; i < BRANDS; i++) if (brands[i].used) {      /* it glows, and a flame streams back along its trail */
         const brand *p = &brands[i];
         const vec at = seen_at(cam, p->at), v = seen(cam, p->speed), root = more(at, unit(v), 1.5f * p->r), tip = more(at, v, -(12.0f * p->r + 0.6f) / fmaxf(size_of(v), 1.0f));
         const float left = ease(0.0f, 0.35f, 1.0f - p->age / p->life);
         if (!IN_VIEW(at, 5.0f)) continue;
-        n = put_puff(list, n, most, at, more(at, v, -0.01f), p->r * 0.6f, p->r * 0.3f, 0.55f, left * ease(1.0f, 6.0f, at.z), p->age, i, PS2_WRECK_SPARK);
+        n = put_spark(list, n, most, at, more(at, v, -0.01f), 0.45f * p->r, 0.45f * p->r, 0.85f, left * ease(1.0f, 6.0f, at.z), i);
         n = put_puff(list, n, most, root, tip, 2.6f * p->r, 2.6f * p->r, 1.0f, left * clear_of_eye(root, tip, p->r), p->age, 37u * i + 5u, PS2_WRECK_FLAME);
     }
     for (i = 0; i < FLASHES; i++) if (flashes[i].used) {
