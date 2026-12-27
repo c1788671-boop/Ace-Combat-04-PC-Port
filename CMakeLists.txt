@@ -14,6 +14,9 @@ set(GEN_OPT "-O1")
 set(CMAKE_C_FLAGS_RELEASE "-O2")
 set(CMAKE_CXX_FLAGS_RELEASE "-O2")
 
+# Messages name a source file as the checkout does, not by the folder it lies in on the builder's computer.
+add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
+
 option(PS2_DIAG "compile the entry histogram and the guest-store watch in" OFF)
 
 set(PS2_EXE ac4)
