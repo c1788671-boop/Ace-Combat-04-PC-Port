@@ -1357,7 +1357,9 @@
   "0x002705C0": "hle_sceCdStatus",
   "0x00270678": "hle_sceCdBreak"
  },
- "applied_hooks": {},
+ "applied_hooks": {
+  "0x002141E8": "ps2_ac4_movie_tick"
+ },
  "missing_targets": [],
  "delay_slot_entries": [
   [
