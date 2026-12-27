@@ -43,8 +43,8 @@
   and the replay shows the same wreck again. All other explosions, and all points, are those of the game. In split
   screen aircraft fall as before.
 - Where such an aircraft comes down, it explodes once more. In the sea it throws up a column of water, spikes and
-  sheets that burst into drops, and spray that hangs in the air; then the water closes over it, and a ring of foam
-  spreads and dissolves. On land earth and dust fly up in the colour of the ground, and the wreck burns on below a
+  sheets that burst into drops, and spray that hangs in the air; then the water closes over it, and a ring of torn
+  foam and threads of bubbles spreads and dissolves. On land earth and dust fly up in the colour of the ground, and the wreck burns on below a
   column of smoke. A wing or a tail that comes down makes a small one of these. Each has a sound, which arrives later the
   farther away it is. The original's flat white disc and its ring of dust are left out there; weapons keep them. It is
   the same for an aircraft that flies into the ground without having been hit.
@@ -119,8 +119,10 @@
   came back for a moment, the tiles nearest to the aircraft lay on it as a dark patch, and all of the
   water grew darker or lighter as the nose moved. Near tiles are now recognised as well, a picture that
   shows too little ground to work out the camera from uses the game's own, and the water has the
-  colour that the mission's artists gave it. Foam is made of threads and holes instead of square
-  spots, and what is smaller than a pixel fades instead of flashing.
+  colour that the mission's artists gave it.
+- Whitecaps are small torn flecks and threads of foam, in loose groups where waves meet in a gust. They change
+  all the time, break apart and are gone after a few seconds, white in the sun and grey under a dull sky. Before,
+  they were flat, even patches that slid along with the waves. Far away they fade instead of flashing.
 - Land close to the aircraft is no longer black where the map uses a tile mirrored, as on the hill of
   the island in the first mission. This was so in all versions, with and without the modern look.
 - The sun's halo is smooth from outside and without the cockpit too. It took its colours from the picture's

@@ -91,33 +91,48 @@ vec3 haze_along(vec3 v) {
     return mix(mix(sea.haze[i].rgb, sea.haze[i + 1].rgb, at - float(i)), sea.fog.rgb, smoothstep(0.09, 0.16, -up));
 }
 
-// How much of the water at `at` is foam: on the steeper crests, where the wind is stronger.
-// foot: metres one pixel covers; what is smaller than that fades instead of flashing.
-float sea_foam(vec2 at, float wind, float foot) {
-    vec2 dir = sea.wave[4].xy, side = vec2(-dir.y, dir.x);
-    vec2 p = vec2(dot(at, dir) - 9.3 * sea.drift[4].x, dot(at, side));      // carried along with the waves
-    float gust = sea_noise(vec2(p.x + 6.0 * sea.drift[4].x, 0.5 * p.y) / 12.0 + 11.0).x
-               * (0.55 + 0.5 * sea_noise(vec2(p.x, 0.5 * p.y) / 47.0 + 5.0).x) * (0.75 + 0.35 * wind);
-    if (gust < 0.50) return 0.0;
-    // the outlines are bent, and turned out of the noise's own grid
-    vec2 bend = vec2(sea_noise(p / 1.7 + 3.0).x, sea_noise(p / 2.3 + 19.0).x) - 0.5;
-    vec2 b = p + 1.9 * bend;
-    float crest = gust * sea_noise(vec2(0.94 * b.x + 0.34 * b.y, 0.45 * (0.94 * b.y - 0.34 * b.x)) / 3.1).x;
-    float soft = 0.08 + 0.08 * min(foot, 2.0), foam = smoothstep(0.68 - soft, 0.68 + soft, crest);
-    if (foam <= 0.0) return 0.0;
-    // threads and holes, as far as they can be seen
-    float fine = 1.0 - smoothstep(0.35, 1.1, foot);
-    if (fine > 0.0) {
-        vec2 c = vec2(0.8 * b.x - 0.6 * b.y, 0.8 * b.y + 0.6 * b.x);
-        float lace = 1.0 - abs(2.0 * sea_noise(c / 1.5).x - 1.0);
-        lace = 0.65 * lace + 0.35 * (1.0 - abs(2.0 * sea_noise(c.yx / 0.6 + 7.0).x - 1.0));
-        foam *= mix(0.6, smoothstep(0.40, 0.95, lace + 0.3 * foam - 0.1), fine);
+// Foam lies on the water in a pattern that stays where it is, torn on every scale from 1.4 m down.
+// p: where, in metres.  much: how much of it comes through there.  foot: metres one pixel covers; what is smaller than that no
+// longer tears the foam but thins it.  x: much, torn: foam above 0.  y: how soft its edge has to be.  z: how much light falls on it.
+vec3 sea_torn(vec2 p, float much, float foot) {
+    const vec3 none = vec3(-1.0, 0.0, 1.0);
+    float part = 0.306, wide = 1.4, lost = 0.0;
+    vec2 tilt = vec2(0.0);
+    for (int k = 0; k < 6; k++) {
+        if (much + 1.1 * part + 0.35 * sqrt(lost) < 0.0) return none;       // finer tears will not bring it through
+        float fine = 1.0 - smoothstep(0.8, 2.0, foot / wide);
+        if (fine > 0.0) {
+            vec3 n = part * fine * sea_noise(p / wide + 7.3 * float(k));
+            much += n.x - 0.5 * part * fine;
+            tilt += n.yz / wide;
+        }
+        lost += part * part * (1.0 - fine * fine);
+        // the next one is turned, so that no grid shows
+        p = vec2(0.8 * p.x - 0.6 * p.y, 0.8 * p.y + 0.6 * p.x);
+        tilt = vec2(0.8 * tilt.x - 0.6 * tilt.y, 0.8 * tilt.y + 0.6 * tilt.x);
+        part *= 0.8;
+        wide *= 0.52;
     }
-    return 0.7 * foam;
+    float lee = 0.3 * (tilt.x + tilt.y);            // turned away from the light
+    return vec3(much, 0.35 * sqrt(lost), 1.0 - 0.28 * lee / sqrt(1.0 + lee * lee));
+}
+
+// Whitecaps: foam comes through where the crests of several waves meet in a gust, breaks up into flecks and threads as they
+// move on, and is gone seconds later.  crest: how high these waves stand here together, 0..1.
+// x: how much foam, y: how much air is in the water around it, z: how much light falls on it.
+const float BREAKS[WAVES] = float[](0.0, 0.0, 0.0, 0.08, 0.24, 0.40, 0.28, 0.0);    // each wave's share in the crests
+vec3 sea_caps(vec2 at, float crest, float wind, float foot) {
+    float gust = 0.6 * sea_noise(at / 31.0 + 5.0).x + 0.4 * sea_noise(at / 97.0 + 41.0).x;
+    float much = crest + 0.35 * gust + 0.10 * wind - 1.145;
+    if (much < -0.36) return vec3(0.0, 0.0, 1.0);
+    vec2 dir = sea.wave[4].xy, p = vec2(dot(at, dir), 0.72 * dot(at, vec2(-dir.y, dir.x)));
+    vec3 bend = sea_noise(p / 2.6 + 3.0), torn = sea_torn(p + vec2(0.9 * (bend.x - 0.5), 0.3 * bend.y), much, foot);
+    float thin = smoothstep(-torn.y, 0.15 + torn.y, torn.x), thick = smoothstep(0.06 - torn.y, 0.34 + torn.y, torn.x);
+    return vec3(0.4 * thin + 0.6 * thick, smoothstep(-0.10, 0.10, torn.x), torn.z);
 }
 
 // Foam where something has fallen in: a web of threads that are drawn outwards.  It spreads, tears and dissolves.
-// from: metres from the camera; x: how much foam, y: how much air is in the water below it.
+// from: metres from the camera; x: how much foam before it is torn, y: how much air is in the water below it.
 vec2 sea_wound(vec2 from, float foot) {
     vec2 all = vec2(0.0);
     for (int i = 0; i < 16 && sea.w_mark[i].z > 0.0; i++) {
@@ -136,13 +151,13 @@ vec2 sea_wound(vec2 from, float foot) {
         for (int k = 0; k < 7; k++) {
             float ring = 1.6 * exp2(float(k)), near = 1.0 - min(abs(log2(max(r, 1.6) / ring)), 1.0);
             if (near <= 0.0) continue;
-            vec2 q = way * (ring / 2.3) + way * (r - ring) / 4.6 + own * 1.7 + 17.0 * float(k);
+            vec2 q = way * (ring / 1.7) + way * (r - ring) / 3.8 + own * 1.7 + 17.0 * float(k);
             float cell = 1.0 - abs(2.0 * sea_noise(q).x - 1.0), fine = 1.0 - abs(2.0 * sea_noise(q * 2.3 + 9.0).x - 1.0);
             web += near * (0.55 * cell + 0.30 * fine + 0.15 * sea_noise(q * 5.1 + 3.0).x);
             sum += near;
         }
         web /= max(sum, 1e-3);
-        float least = mix(0.74, 0.36, left) + 0.14 * d * d, foam = smoothstep(least, least + 0.46, web);
+        float least = mix(0.58, 0.28, left) + 0.14 * d * d, foam = smoothstep(least, least + 0.46, web);
         foam *= 0.55 + 0.45 * smoothstep(0.35, 0.85, sea_noise(p / 5.5 + own * 2.3).x + 0.35 * (1.0 - d));     // here thick, there thin
         foam = mix(0.42 * (1.0 - d) + 0.12, foam, 1.0 - smoothstep(0.9, 3.5, foot));                // too far away to see the threads
         foam += (1.0 - foam) * smoothstep(0.55, 0.0, d) * smoothstep(0.35, 0.90, left) * (0.45 + 0.5 * web);     // and bubbles in the middle
@@ -164,7 +179,7 @@ vec4 sea_color(vec2 xy) {
     vec2 ex = (sea.px.xy - from.x * sea.pq.xy) / q, ey = (sea.py.xy - from.y * sea.pq.xy) / q;
     float foot = length(vec2(length(ex), length(ey))) / sea.view.z;
     vec2 slope = vec2(0.0);
-    float rough = 0.0, height = 0.0;
+    float rough = 0.0, crest = 0.5;
     vec3 patches = sea_noise(at / 1700.0) * 0.6 + sea_noise(at / 610.0 + 37.0) * 0.4;   // stronger and weaker wind
     float wind = 0.55 + 0.9 * patches.x;
     for (int i = 0; i < WAVES; i++) {
@@ -175,7 +190,7 @@ vec4 sea_color(vec2 xy) {
         if (seen <= 0.0) continue;
         vec3 n = sea_noise(p);
         slope += (dir * n.y + side * n.z * 0.55) * steep * seen;
-        height += (n.x - 0.5) * steep * seen;
+        crest += BREAKS[i] * (n.x - 0.5) * min(4.0 * seen, 1.0);
     }
     if (foot < 0.6) for (int i = 0; i < 2; i++) {       // ripples of 1 m and 0.5 m, from close by
         float per = i == 0 ? 0.95 : 2.1, seen = 1.0 - smoothstep(0.15, 0.6, foot * per);
@@ -206,11 +221,24 @@ vec4 sea_color(vec2 xy) {
         c = 1.0 - (1.0 - min(c, 1.0)) * exp(-sea.glow.w * much * sea.glow.rgb * (0.8 * exp(-0.5 * dot(off, off) / some) + 0.25 * round));
     }
     float seen = 1.0 - smoothstep(1.0, 4.0, foot);
-    if (seen > 0.0) c += (sea.horizon.rgb - c) * seen * sea_foam(at, wind, foot);
-    if (sea.w_mark[0].z > 0.0) {
-        vec2 wound = sea_wound(from, foot);
-        c = mix(c, 0.55 * c + 0.40 * sea.horizon.rgb * vec3(0.55, 0.95, 0.90), 0.55 * wound.y);
-        c = mix(c, min(1.06 * sea.horizon.rgb + 0.04, 1.0), 0.92 * wound.x);
+    vec3 cap = seen > 0.0 ? sea_caps(at, crest, wind, foot) : vec3(0.0);
+    vec2 wound = sea.w_mark[0].z > 0.0 ? sea_wound(from, foot) : vec2(0.0);
+    if (cap.x + cap.y + wound.x + wound.y > 0.0) {
+        // foam is as white as the light on it: that of the sky and, where this is darker above than at the horizon, the sun's
+        const vec3 grey = vec3(0.3, 0.6, 0.1);
+        float day = dot(sea.horizon.rgb, grey), clear = clamp(1.6 - 1.6 * dot(sea.high.rgb, grey) / max(day, 0.01), 0.0, 1.0);
+        vec3 white = 0.95 * sea.horizon.rgb + 0.8 * day * clear * sqrt(max(sea.shine.z, 0.0)) * vec3(1.0, 0.95, 0.85);
+        // and bubbles in the water have some of its colour, unless it is nearly black
+        float most = max(max(sea.deep.r, sea.deep.g), max(sea.deep.b, 1e-4));
+        vec3 bubbles = white * mix(vec3(1.0), max(sea.deep.rgb / most, 0.6), 0.75 * min(most / 0.06, 1.0));
+        c = mix(c, 0.6 * c + 0.3 * bubbles, 0.30 * seen * cap.y);
+        c = mix(c, min(white * cap.z, 1.0), 0.92 * seen * cap.x);
+        if (wound.x + wound.y > 0.0) {       // threads of bubbles in the water, and foam on the thickest of them
+            vec3 torn = sea_torn(at, 0.95 * wound.x - 0.55 + 0.25 * smoothstep(0.0, 0.3, wound.y), foot);
+            c = mix(c, 0.55 * c + 0.32 * bubbles, 0.55 * wound.y);
+            c = mix(c, 0.60 * bubbles, 0.80 * smoothstep(-0.15 - torn.y, 0.20 + torn.y, torn.x));
+            c = mix(c, min(0.92 * white * torn.z, 1.0), 0.90 * smoothstep(0.34 - torn.y, 0.76 + torn.y, torn.x));
+        }
     }
     return vec4(c, clear_after(far));
 }

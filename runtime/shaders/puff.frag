@@ -221,10 +221,25 @@ vec4 line(vec3 v, float behind) {
         vec3 col = mix(vec3(1.0, 0.30, 0.05), vec3(1.0, 0.86, 0.58), smoothstep(0.35, 0.95, v_state.x)) * 1.5 * v_state.y * clear_after(far);
         return vec4(col * cover * (1.0 - 0.5 * s), 0.0);
     }
-    if (spray) {                                    // torn into finer and finer drops
-        float torn = sea_noise(vec2(length(v_b - v_a) * s / r * 1.3, dot(o, normalize(cross(v_b - v_a, v) + 1e-6)) / r * 1.7) + float(v_what.x & 1023u)).x;
-        float a = cover * smoothstep(0.25, 0.75, torn) * 0.8 * smoothstep(2.0, 14.0, t);
-        return vec4(through_haze(thrown_up(0.7, 0.0, 9.0), -eye, far, t) * a, a);
+    if (spray) {                                    // a shred of water, torn into drops
+        vec3 u = v_b - v_a;
+        float len = length(u), own = float(v_what.x & 1023u), light = 0.7, across = dot(o, normalize(cross(u, v) + 1e-6)) / r, near = smoothstep(1.5, 3.5, r / pixel);
+        float a = cover * smoothstep(0.25, 0.75, sea_noise(vec2(len * s / r * 1.3, across * 1.7) + own).x) * 0.8;
+        if (near > 0.0) {                           // close by it is seen how: finer and finer, and drawn out along its way
+            vec2 p = vec2(0.5 * dot(v * t - v_a, u) / (max(len, 1e-4) * r), across) + own * vec2(1.7, 2.3);
+            float much = 1.25 * (1.0 - d / r) - 0.75, part = 1.25, cell = 0.7;
+            for (int k = 0; k < 5; k++) {
+                much += part * smoothstep(1.0, 3.0, r * cell / pixel) * (sea_noise(p / cell + 5.1 * float(k)).x - 0.5);
+                p = vec2(0.96 * p.x - 0.28 * p.y, 0.96 * p.y + 0.28 * p.x);
+                part *= 0.84;
+                cell *= 0.5;
+            }
+            a = mix(a, 0.9 * smoothstep(0.0, 1.1, much) + 0.12 * smoothstep(-0.7, 0.5, much), near);
+            light = mix(light, 0.35 + 0.55 * smoothstep(0.1, 1.3, much), near);
+        }
+        a *= smoothstep(2.0, 14.0, t);
+        if (a < 0.004) discard;
+        return vec4(through_haze(thrown_up(light, 0.0, 9.0), -eye, far, t) * a, a);
     }
     float x = clamp(d / wide, 0.0, 1.0);
     vec3 normal = normalize(o / max(wide, 1e-4) + eye * sqrt(max(1.0 - x * x, 0.0)));

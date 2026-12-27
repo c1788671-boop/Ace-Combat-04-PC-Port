@@ -334,9 +334,16 @@ General fixes that AC4 exposed:
   taken from it (`ps2_sea_glow`), and `sea.glsl` mirrors the sun itself, as much of it as there are waves that throw
   it to the eye, up to the horizon. The colour of deep water is that of the game's tiles, texture
   times vertex colour, which is the same in every view; the sky below the horizon, used at first, is black at
-  its lowest. The end of the log counts lit scenes, those with the whole map (next point), those whose camera was
-  solved, and those without any. `tools/test_sea.py` checks the solver. The water's constants were measured in
-  mission 1; the opening keeps the game's sea.
+  its lowest. Whitecaps (`sea_caps`): the pattern of the foam (`sea_torn`) lies still on the water, six layers of
+  noise from 1.4 m down to 5 cm, each turned against the one before, as their grid would show otherwise. What moves is how
+  much of it comes through: the height of four of the waves together (`BREAKS`) and two layers of gusts. So a
+  whitecap goes with the crests that made it, its outline changes all the time, and at the end only the thickest
+  flecks are left. A layer that is finer than the pixels is left out, and the edge gets as much softer as it would
+  have torn it: the mean stays the same, and nothing flashes. About 1.5 % of the sea has some foam on it, and
+  0.6 % is clearly white.
+  The end of the log counts lit scenes, those with the whole map (next point), those whose camera was solved, and
+  those without any. `tools/test_sea.py` checks the solver. The water's constants were measured in mission 1; the
+  opening keeps the game's sea.
 - **Land to the horizon** (`ps2_land.c`, `land.vert`, `land.frag`; with modern lighting): AC4 draws its map only
   up to a certain distance, 60000 units (12.2 km) in half of the missions and as little as 35000 in the others (at
   +0xA4 of the map, whose address is at `0x410694`), and its fog hides the
@@ -663,10 +670,13 @@ General fixes that AC4 exposed:
   Where a piece comes down (`comes_down`), `ps2_land_at` tells what is there. The body explodes once more (`fireball`,
   all of it upwards), and what is thrown up hangs on its size: on water one tall spire, a crown of spikes, sheets that burst
   into drops, and spray (`water_up`), and after 1.7 s, when the water closes over it, a last heap (`water_back`); on land
-  columns, spikes and a skirt of dust that rolls on the way the aircraft came (`earth_up`). They are the puffs, flames and
+  columns, spikes and a skirt of dust that rolls on the way the aircraft came (`earth_up`). Close to the camera `puff.frag`
+  tears each drop of water with five layers of noise, or it would be a chequered square. They are the puffs, flames and
   drops of the fire, with what they are made of in bits 25 and 26 of their number; dust has the ground's colour, a little
   greyer. Foam is drawn by the sea (`sea_wound`), from up to 16 places at the end of its uniform block: a web of threads
-  that is drawn outwards, for 8.5 s, and 6.5 s for what is torn off. On land it burns under a column of smoke, 30 s with the
+  that is drawn outwards, for 8.5 s, and 6.5 s for what is torn off. The web only says how much foam there is: `sea_torn`
+  tears it like a whitecap, the thickest of it is as white as those, and the rest is bubbles in the water, which have some
+  of its colour. On land it burns under a column of smoke, 30 s with the
   last of that. The game's own explosion there (kinds 0xB5 and 0xB6), its splash (`func_00196760`) and its ring of dust
   (`func_001FC6C0`) are left out where such an aircraft comes down, and only there.
   The game tests the tip of the nose: what has flown into the ground stops with its middle 1.7 to 14.7 m above it, the

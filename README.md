@@ -102,7 +102,6 @@ Known limits:
 - Only the first mission has been played with all of this. All 18 were looked at in short flights.
 - Split screen keeps the original's sea, clouds, distant land, light on aircraft and falling aircraft.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
-- Seen from close above, the white crests on the sea look like flat patches.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 - The game's own smoke, missile trails and explosions still shine through clouds.
 - Aircraft have a pale rim in replays.
