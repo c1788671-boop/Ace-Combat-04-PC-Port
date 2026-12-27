@@ -60,6 +60,9 @@ void ps2_sfx_fly(const double at[3], double seconds);
 /* From the picture: how dense the cloud around the aircraft is, 0..1, whether it holds snow instead
    of rain, and whether it is seen from the pilot's seat, with or without the cockpit. */
 void ps2_sfx_cloud(float inside, int snow, int pilot);
+/* From the picture: a wreck of that size, 1 a fighter's, has hit the ground or the water so many metres away, on that side,
+   -1 left to 1 right.  The game has no sound for that.  Heard at once. */
+void ps2_sfx_crash(int water, float size, float metres, float side);
 void ps2_sfx_reset(void);
 
 #endif

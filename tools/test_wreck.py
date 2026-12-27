@@ -25,8 +25,8 @@ def numbers(text, begin, end):
 assert numbers(source, 'static float steps(', '#define TEAR') == numbers(shader, 'float wreck_steps(', '// Smooth noise'), \
     'ps2_wreck.c and wreck.glsl tear in different ways'
 assert '1597334673u' in source and '3812015801u' in source and '1597334673u' in shader and '3812015801u' in shader
-most, pieces, cuts, holes = (int(re.search(r'#define PS2_WRECK_%s (\d+)' % n, header).group(1)) for n in ('MOST', 'PIECES', 'CUTS', 'HOLES'))
-for name, size in (('w_piece', 3 * most * pieces), ('w_state', most * pieces), ('w_cut', 3 * most * cuts), ('w_hole', most * holes)):
+most, pieces, cuts, holes, marks = (int(re.search(r'#define PS2_WRECK_%s (\d+)' % n, header).group(1)) for n in ('MOST', 'PIECES', 'CUTS', 'HOLES', 'MARKS'))
+for name, size in (('w_piece', 3 * most * pieces), ('w_state', most * pieces), ('w_cut', 3 * most * cuts), ('w_hole', most * holes), ('w_mark', marks)):
     assert int(re.search(r'\b%s\[(\d+)\]' % name, block).group(1)) == size, name + ' has another size in sea.glsl'
 
 compiler, env = compiler_environment()

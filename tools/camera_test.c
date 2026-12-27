@@ -1,6 +1,6 @@
 /* Checks the cameras (ps2_camera.c) on made-up flights: turns there and back, a hard turn, a
-   roll, more thrust, a look to the side, a pause, a new flight, and everything that shakes
-   the picture, with what must not. */
+   roll, more thrust, a look to the side, a pause, a new flight, everything that shakes
+   the picture, with what must not, and the view of an own aircraft that is lost. */
 #include "ps2_camera.h"
 #include <math.h>
 #include <stdio.h>
@@ -334,7 +334,30 @@ int main(void) {
     ps2_camera_look_at(&c, PS2_CAMERA_COCKPIT, &q);
     CHECK(q.head == 0 && q.lean == 0 && q.body[0] == 0 && q.body[1] == 0, "a new flight begins with what was left of the old one");
 
+    /* lost: close by at first, further away soon, then slowly around and up; no jump; it shakes at once, and not for long */
+    for (int dives = 0; dives < 2; dives++) {
+        const float down = dives ? 1.0f : 0.6f, near = dives ? 65 : 40;
+        ps2_camera_orbit o, was;
+        double most = 0;
+        ps2_camera_lost(0, down, &was);
+        CHECK(fabsf(was.far - near) < 5 && was.around == 0 && was.shake[0] == 0, "it begins %.0f m away, %.0f degrees around", was.far, was.around);
+        for (n = 1; n < 60 * 60; n++) {
+            ps2_camera_lost((float)n / 60, down, &o);
+            CHECK(o.far >= was.far && o.far - was.far < 5 && o.far < 130, "%.2f s: from %.0f to %.0f m away", n / 60.0, was.far, o.far);
+            CHECK(fabsf(o.high - was.high) < 0.4f && o.high > 15 && o.high < 60, "%.2f s: from %.1f to %.1f degrees above", n / 60.0, was.high, o.high);
+            CHECK(o.around >= was.around && o.around - was.around < 0.2f, "%.2f s: around from %.1f to %.1f", n / 60.0, was.around, o.around);
+            if (n < 20) most = fmax(most, fabs(o.shake[0]));
+            if (n > 70) CHECK(fabsf(o.shake[0]) + fabsf(o.shake[1]) < 1e-4f, "%.2f s: it still shakes", n / 60.0);
+            if (n == 60) CHECK(o.far < near + 5, "after a second it is %.0f m away", o.far);
+            if (n == 120) CHECK(o.far > 105 && o.high < 30, "after two seconds it is %.0f m away, %.0f degrees above", o.far, o.high);
+            was = o;
+        }
+        CHECK(most > 0.6 && most < 1.5, "the blast shakes it by %.2f degrees", most);
+        ps2_camera_lost(-1, down, &o);
+        CHECK(o.far > 30 && o.shake[0] == 0, "before it is lost");
+    }
+
     if (wrong) { printf("camera: %d checks failed\n", wrong); return 1; }
-    puts("camera: turns, hard turn, roll, thrust, pilot, look, shaking and pause as they should be");
+    puts("camera: turns, hard turn, roll, thrust, pilot, look, shaking, pause and loss as they should be");
     return 0;
 }

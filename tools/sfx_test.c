@@ -56,6 +56,12 @@ static int peak(u32 from, u32 n) {
     for (k = 2 * from; k < 2 * (from + n); k++) if (abs(sound[k]) > most) most = abs(sound[k]);
     return most;
 }
+static double channel(u32 from, u32 n, int c) {         /* how loud one side is */
+    double sum = 0.0;
+    u32 k;
+    for (k = from; k < from + n; k++) sum += (double)sound[2 * k + (u32)c] * sound[2 * k + (u32)c];
+    return sqrt(sum / n) / 32768.0;
+}
 static u32 now;
 static struct { ps2_sfx_voice v; u32 pitch; float l, r; int on; } voice[48];
 static void key(u32 i, u32 wave, u32 pitch, float l, float r) {
@@ -106,6 +112,7 @@ int main(int argc, char **argv) {
         int loops = !strncmp(give[i].name, "loop", 4), wide = !loops || !strcmp(give[i].name, "loop-gun");
         CHECK(ps2_sfx_give(give[i].name, !strcmp(give[i].name, "special-1") ? heavy(2 * RATE) : made(2 * RATE, give[i].hz, wide ? 2 : 1, !loops), 2 * RATE, wide ? 2 : 1), "%s", give[i].name);
     }
+    ps2_sfx_crash(0, 1.0f, 100.0f, 0.0f);
     CHECK(!ps2_sfx_give("loop-idle", s, RATE, 1) && !ps2_sfx_give("loop-nothing", s, RATE, 1), "unknown and double names are refused");
     ps2_sfx_ready();
     ps2_sfx_key_on(&v, 0, IDLE, 1);
@@ -355,6 +362,49 @@ int main(int argc, char **argv) {
     for (i = 0; i < 4; i++) off(i);
     play(6 * RATE);
     CHECK(peak(now - RATE, RATE) < 4, "silent again after the flight");
+
+    /* a wreck comes down: a deep explosion and what a bomb throws up there, on its side, quieter from far away */
+    fresh();
+    ps2_sfx_crash(1, 1.0f, 500.0f, 0.0f);
+    play(RATE);
+    clear = channel(0, RATE, 0);
+    CHECK(about(2400, 9600, 200 * 0.68) > 0.01 && about(2400, 9600, 4700 * 0.72) > 0.01 && about(2400, 9600, 400 * 0.85) < 0.003, "into the sea");
+    CHECK(fabs(channel(0, RATE, 1) / clear - 1.0) < 0.02, "one straight ahead is on both sides");
+    fresh();
+    ps2_sfx_crash(0, 1.0f, 500.0f, 0.0f);
+    play(RATE);
+    CHECK(about(2400, 9600, 200 * 0.68) > 0.01 && about(2400, 9600, 400 * 0.85) > 0.01 && about(2400, 9600, 4700 * 0.72) < 0.002, "to the ground");
+    fresh();
+    ps2_sfx_crash(0, 1.0f, 2400.0f, 0.0f);
+    play(RATE);
+    CHECK(about(2400, 9600, 800 * 0.85) > 0.005 && about(2400, 9600, 200 * 0.68) > 0.005 && about(2400, 9600, 400 * 0.85) < 0.003, "to the ground far away");
+    fresh();
+    ps2_sfx_crash(1, 1.0f, 2400.0f, 0.0f);
+    play(RATE);
+    quiet = channel(0, RATE, 0);
+    CHECK(quiet / clear > 0.42 && quiet / clear < 0.58, "at twice the way half as loud: %.2f", quiet / clear);
+    fresh();
+    ps2_sfx_crash(1, 1.0f, 60000.0f, 0.0f);
+    play(RATE);
+    CHECK(peak(0, RATE) == 0, "one 60 km away is not heard");
+    fresh();
+    ps2_sfx_crash(1, 1.0f, 500.0f, -1.0f);
+    play(RATE);
+    CHECK(channel(0, RATE, 0) > 4.0 * channel(0, RATE, 1) && channel(0, RATE, 1) > 0.0, "one on the left is on the left");
+    fresh();
+    ps2_sfx_crash(1, 2.6f, 500.0f, 0.0f);
+    play(RATE);
+    CHECK(channel(0, RATE, 0) > 1.15 * clear && about(2400, 9600, 4700 * 0.72 * 0.89) > 0.01, "a bomber is louder and lower");
+    fresh();
+    for (i = 0; i < 40; i++) ps2_sfx_crash((int)(i & 1u), 1.0f, 900.0f, 0.5f);
+    play(3 * RATE);
+    CHECK(peak(0, 4800) > 3000, "many at once");
+    play(RATE);
+    CHECK(peak(now - 4800, 4800) < 60, "and they end");
+    ps2_sfx_crash(1, 1.0f, 500.0f, 0.0f);
+    fresh();
+    play(RATE);
+    CHECK(peak(0, RATE) == 0, "none that is left from the last flight");
 
     fresh();
     ps2_sfx_cloud(1.0f, 0, 1);

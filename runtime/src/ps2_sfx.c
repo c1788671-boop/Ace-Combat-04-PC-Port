@@ -180,6 +180,21 @@ void ps2_sfx_cloud(float inside, int snow, int pilot) {
     cloud_age = 0;
 }
 
+/* Wrecks that have come down, from the thread that draws to the one that mixes. */
+#define CRASHES 8u
+static struct { float size, metres, side; int water; } crashes[CRASHES];
+static u32 crashes_in, crashes_out;
+
+void ps2_sfx_crash(int water, float size, float metres, float side) {
+    const u32 in = __atomic_load_n(&crashes_in, __ATOMIC_RELAXED);
+    if (!ready || in - __atomic_load_n(&crashes_out, __ATOMIC_ACQUIRE) >= CRASHES) return;
+    crashes[in % CRASHES].water = water;
+    crashes[in % CRASHES].size = size;
+    crashes[in % CRASHES].metres = metres;
+    crashes[in % CRASHES].side = side;
+    __atomic_store_n(&crashes_in, in + 1u, __ATOMIC_RELEASE);
+}
+
 /* ---- what plays once ------------------------------------------------------------------- */
 
 #define SHOTS 24
@@ -212,6 +227,26 @@ static shot *fire(int role, u32 voice, float rate, float weight, double first, f
     shots[pick] = (shot){ any_take(role), first, first, 0, rate, weight, l, r, l, r, role, (int)voice };
     shots[pick].end = (long)shots[pick].from->frames;
     return &shots[pick];
+}
+
+/* A wreck comes down: an explosion, deeper and longer than one in the air, and over it what a bomb throws up there, on land near
+   and far as above.  From CRACKS metres on it grows quieter, by half at twice the way. */
+#define CRASH 0.95f
+static void crash(void) {
+    u32 out = crashes_out;
+    for (; out != __atomic_load_n(&crashes_in, __ATOMIC_ACQUIRE); out++) {
+        const float metres = crashes[out % CRASHES].metres, size = clamp(crashes[out % CRASHES].size, 0.5f, 3.0f), turn = 0.25f * TAU * 0.5f * (1.0f + 0.9f * clamp(crashes[out % CRASHES].side, -1.0f, 1.0f));
+        const float loud = CRASH * powf(size, 0.3f) * fminf(CRACKS / fmaxf(metres, 1.0f), 1.0f), rate = powf(size, -0.12f) * (0.95f + 0.10f * unit());
+        const float near = clamp((THUMPS - metres) / (THUMPS - CRACKS), 0.0f, 1.0f), far = sqrtf(1.0f - near * near), l = loud * cosf(turn), r = loud * sinf(turn);
+        if (loud < 0.02f) continue;
+        fire(SFX_BLAST_FAR, 99u, 0.68f * rate, 1.0f, 0.0, l, r);
+        if (crashes[out % CRASHES].water) fire(SFX_BOMB_SEA, 99u, 0.72f * rate, 0.8f, 0.0, l, r);
+        else {
+            fire(SFX_BOMB_FAR, 99u, 0.85f * rate, 0.8f * far, 0.0, l, r);
+            fire(SFX_BOMB, 99u, 0.85f * rate, 0.8f * near, 0.0, l, r);
+        }
+    }
+    __atomic_store_n(&crashes_out, out, __ATOMIC_RELEASE);
 }
 
 /* ---- the mix ------------------------------------------------------------------------------ */
@@ -389,6 +424,7 @@ void ps2_sfx_reset(void) {
     memset(&fly, 0, sizeof fly);
     scene_speed = scene_load = scene_inside = 0.0f;
     scene_bangs = 0;
+    __atomic_store_n(&crashes_out, __atomic_load_n(&crashes_in, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
 }
 
 void ps2_sfx_about(u32 bank, u32 tone, u32 usual, int water, float metres) {
@@ -597,6 +633,7 @@ void ps2_sfx_end(const float *rest, s16 *out) {
             m.bangs = scene_bangs;
             if (m.on > 0.5f) fire(SFX_BOOM, 99u, 0.85f, 1.0f, 0.0, 0.8f, 0.8f);
         }
+        crash();
         /* the air, louder with speed and shaking when the aircraft turns hard */
         wind = m.on * clamp(m.speed / 300.0f, 0.0f, 1.6f);
         wind *= wind;

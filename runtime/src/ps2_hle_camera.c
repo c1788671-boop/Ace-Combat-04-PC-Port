@@ -4,11 +4,15 @@
    is and how it is turned, what the view adds to that, and the lens.  func_0010D760 works out two
    cameras from it: one for the world and the HUD, one, at +0x270, for the cockpit or the own aircraft.
    func_001029E0 then makes their matrices.  Everything is written anew in every frame, so
-   what is changed here never adds up.  Take-off, landing, the end of a mission and the
-   crash have views of their own, which stay as they are. */
+   what is changed here never adds up.  Take-off, landing and the end of a mission have views
+   of their own, which stay as they are.  The one of an aircraft that is lost begins 590 m away and
+   leaves at 230 m/s, and that of the replay looks down from 640 m: where ps2_wreck.c shows how it
+   breaks apart and comes down, both stay near that. */
 #include "ps2_runtime.h"
 #include "ps2_hook.h"
 #include "ps2_camera.h"
+#include "ps2_land.h"
+#include "ps2_settings.h"
 #include <math.h>
 #include <string.h>
 
@@ -17,6 +21,8 @@
 #define GAME_PHASE (GAME_POINTERS - 0x5548u)
 #define GAME_MODELS (GAME_POINTERS - 0x53A0u)   /* one for each player: how this type of aircraft flies */
 #define GAME_CRAFT 0x2A1F70u                    /* pointers to every aircraft, the players' first */
+#define GAME_CLOCK 0x4D15E0u                    /* steps of the scene */
+#define FLIES 0x1000000u                        /* in an aircraft's +0x4C */
 #define VIEW_BYTES 0x440u
 #define PLAYERS 2u
 #define METRE 4.92f
@@ -29,6 +35,7 @@ static struct {
     int posed;                      /* the pose belongs to the view that is being worked out */
     float zoom, lens;               /* how far it is zoomed, 0..1, and what the lens is at 1 */
     float size;                     /* how much smaller movements must be in this lens to look the same */
+    float falls;                    /* 0..1: while an own aircraft falls the camera is nearer, and aside, out of its smoke */
     float stall, ground, far_blast;
     int stall_age, ground_age, blast_age, burner_age;
 } players[PLAYERS];
@@ -84,12 +91,64 @@ static void zoom(u32 n, u32 view, u32 pilot) {
     players[n].size = usual / lens;
 }
 
+/* The own aircraft is shot down or has flown into something.  The game has found a direction from which the land does not hide it. */
+static void lost(u32 n, u32 view, float seconds, const float *craft, float pitch, float metres_per_second) {
+    ps2_camera_orbit o;
+    float way, up, back, at[3], to[3];
+    int i;
+    ps2_camera_lost(seconds, -sinf(pitch), &o);
+    players[n].falls = seconds < 0.9f ? 0.0f : ps2_camera_ease(players[n].falls, metres_per_second > 50.0f ? 1.0f : 0.0f, 0.8f);
+    o.far = fminf(o.far, 115.0f - 40.0f * players[n].falls);
+    way = rf(view + 0x434u) + (o.around + 50.0f * players[n].falls) / DEG;
+    up = tanf(o.high / DEG);
+    back = o.far * cosf(o.high / DEG);
+    for (i = 1; i <= 6; i++) {                      /* over what the land has in between */
+        const float far = back * (float)i / 6.0f;
+        ps2_land_spot on;
+        if (ps2_land_at(ps2_ram, (craft[0] / METRE - sinf(way) * far), (craft[2] / METRE - cosf(way) * far), &on))
+            up = fmaxf(up, (on.high + 5.0f + craft[1] / METRE) / far);
+    }
+    at[0] = craft[0] - sinf(way) * back * METRE;
+    at[1] = craft[1] - up * back * METRE;
+    at[2] = craft[2] - cosf(way) * back * METRE;
+    to[0] = craft[0];
+    to[1] = craft[1] - 0.11f * o.far * METRE;
+    to[2] = craft[2];
+    wv(view + 0x10u, at);
+    wv(view + 0x70u, to);
+    memset(&players[n].pose, 0, sizeof players[n].pose);
+    memcpy(players[n].pose.world, o.shake, sizeof o.shake);
+    players[n].size = 1.0f;
+    players[n].posed = 1;
+}
+
+static float speed_of(u32 own) {
+    float v[3];
+    rv(own + 0x20u, v);
+    return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * 59.94f / METRE;
+}
+
+/* The replay works its views out elsewhere; 0x1A is the one for this, with 0x80 in its first step.  The direction is still there from the flight. */
+static void lost_again(u32 view) {
+    static u32 first, last;
+    const u32 clock = ps2_r32(GAME_CLOCK), own = ps2_r32(GAME_CRAFT), kind = ps2_r8(view + 9u);
+    float at[3], turn[3];
+    if ((kind & 0x7Fu) != 0x1Au || view != ps2_r32(GAME_VIEWS) || !there(own) || ps2_r32(own + 0x4Cu) & FLIES || !ps2_cfg.scene_wrecks) return;
+    if (kind & 0x80u || clock < last || clock > last + 10u) first = clock;
+    last = clock;
+    rv(own, at);
+    rv(own + 0x10u, turn);
+    lost(0, view, (float)(clock - first) / 60.0f, at, turn[0], ps2_r32(own + 0x4Cu) ? speed_of(own) : 0.0f);      /* what has hit the ground keeps its speed here */
+    players[0].posed = 0;
+}
+
 /* Before func_0010D760(view). */
 static int place(ps2_ctx *ctx, void *user) {
     u32 view = ctx->r[4].uw[0], ra = ctx->r[31].uw[0], n, own, pilot, kind, phase;
-    float at[3], turn[3], v[3], lens;
+    float at[3], turn[3], lens, fast;
     ps2_camera *cam;
     (void)user;
+    if (ra == 0x00176400u && there(view)) lost_again(view);
     if (ra < 0x0010CB80u || ra >= 0x0010D480u || !there(view)) return 0;
     n = (view - ps2_r32(GAME_VIEWS)) / VIEW_BYTES;
     if (n >= PLAYERS) return 0;
@@ -106,13 +165,17 @@ static int place(ps2_ctx *ctx, void *user) {
     ps2_camera_engine(cam, rf(pilot + 0x240u), players[n].burner_age++ < 3);
     rv(own, at);
     rv(own + 0x10u, turn);
-    rv(own + 0x20u, v);
-    ps2_camera_step(cam, at, turn, sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * 59.94f / METRE);
+    fast = speed_of(own);
+    ps2_camera_step(cam, at, turn, fast);
 
     kind = ps2_r8(view + 9u);
     phase = ps2_r32(GAME_PHASE);
     phase = there(phase) ? ps2_r16(phase + 0xEu) : 0u;
     if (kind != PS2_CAMERA_NOSE) players[n].zoom = 0.0f;
+    if (kind == 4u && !(ps2_r32(own + 0x4Cu) & FLIES) && ps2_cfg.scene_wrecks && ps2_r8(ps2_r32(GAME_VIEWS) + 0x1650u) < 2u) {
+        lost(n, view, (float)(s32)ps2_r32(view + 0x430u) / 60.0f, at, turn[0], fast);
+        return 0;
+    }
     if (kind > PS2_CAMERA_BEHIND || phase == 0x14u || phase == 0x19u || phase == 0x1Bu) return 0;
     ps2_camera_look_at(cam, (int)kind, &players[n].pose);
     lens = rf(view + 0xB0u + 0x168u);

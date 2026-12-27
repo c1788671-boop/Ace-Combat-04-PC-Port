@@ -60,6 +60,7 @@ u32 ps2_flame_find(const ps2_flame_sprite *disc, u32 discs, const ps2_flame_spri
         f->lip = (float)(1.29 * size);
         f->strength = (float)fmin(middle(strong, found), 1.0);
         f->glow = disc[i].alpha;
+        f->high = f->tip = f->side[0] = f->side[1] = f->side[2] = 0.0f;
         from[n++] = i;
     }
     return n;
@@ -119,7 +120,128 @@ int ps2_flame_nozzle(ps2_flame *f, const float (*at)[3], u32 n, double slack) {
     return 0;
 }
 
+/* Where a plane cuts the triangles.  q: their corners, across, up and backwards from the disc; c: which of these is `at` in
+   that plane; from, to: the other two of the two ends. */
+static int cut(const double q[3][3], int c, double at, double from[2], double to[2]) {
+    const int a = c == 0 ? 1 : 0, b = c == 2 ? 1 : 2;
+    int i, n = 0;
+    for (i = 0; i < 3; i++) {
+        const double *p = q[i], *r = q[(i + 1) % 3];
+        double k;
+        if ((p[c] >= at) == (r[c] >= at)) continue;
+        k = (at - p[c]) / (r[c] - p[c]);
+        (n ? to : from)[0] = p[a] + k * (r[a] - p[a]);
+        (n ? to : from)[1] = p[b] + k * (r[b] - p[b]);
+        n++;
+    }
+    return n == 2;
+}
+
+enum { PLACES = 160 };          /* so many places behind the disc, that far apart */
+static const double PLACE = 0.1;
+
+/* How far the skin is from the axis there, on both sides, in a plane beside the axis. */
+static void walls(const double (*q)[3][3], u32 n, int c, double at, float out[2][PLACES]) {
+    double a[2], b[2];
+    u32 i;
+    int k;
+    for (k = 0; k < PLACES; k++) out[0][k] = out[1][k] = 1e9f;
+    for (i = 0; i < n; i++) {
+        if (!cut(q[i], c, at, a, b) || fabs(b[1] - a[1]) < 1e-6) continue;
+        for (k = (int)fmax(ceil(fmin(a[1], b[1]) / PLACE), 0.0); k < PLACES && k * PLACE <= fmax(a[1], b[1]); k++) {
+            const double v = a[0] + (k * PLACE - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            float *it = &out[v < 0.0][k];
+            if (fabs(v) < *it) *it = (float)fabs(v);
+        }
+    }
+}
+
+/* From this place on backwards: the last one where there is a wall on both sides that is about that far from the axis. */
+static int ends(float side[2][PLACES], int k, double far) {
+    int last = -1, gap = 0;
+    for (; k < PLACES && gap < 3; k++) {
+        if (fabs(side[0][k] - far) < 0.25 * far && fabs(side[1][k] - far) < 0.25 * far) last = k, gap = 0;
+        else gap++;
+    }
+    return last;
+}
+
+int ps2_flame_flat(ps2_flame *f, const float (*at)[3], u32 n) {
+    enum { MOST = 2048 };
+    static double q[MOST][3][3];
+    static float up[2][PLACES], across[2][PLACES], edge[2][PLACES];
+    double u[3], w[3], side[3], len, near = 1e30, turned = 0.0, wide, high, sides = 0.0;
+    u32 i, m = 0;
+    int c, k, l, end, way;
+    c = fabs(f->along[0]) < 0.6 ? 0 : 1;        /* two directions across, any for now */
+    u[c] = 0.0;
+    u[1 - c] = f->along[2];
+    u[2] = -f->along[1 - c];
+    len = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    for (k = 0; k < 3; k++) u[k] /= fmax(len, 1e-9);
+    w[0] = f->along[1] * u[2] - f->along[2] * u[1];
+    w[1] = f->along[2] * u[0] - f->along[0] * u[2];
+    w[2] = f->along[0] * u[1] - f->along[1] * u[0];
+    for (i = 0; i + 2 < n && m < MOST; i += 3) {
+        double back = -1e9, ahead = 1e9;
+        for (l = 0; l < 3; l++) {
+            q[m][l][0] = q[m][l][1] = q[m][l][2] = 0.0;
+            for (k = 0; k < 3; k++) {
+                const double d = at[i + (u32)l][k] - f->at[k];
+                q[m][l][0] += d * u[k];
+                q[m][l][1] += d * w[k];
+                q[m][l][2] += d * f->along[k];
+            }
+            back = fmax(back, q[m][l][2]);
+            ahead = fmin(ahead, q[m][l][2]);
+        }
+        m += back > 0.0 && ahead < PLACES * PLACE;
+    }
+    /* up is where the nearest wall is, as far behind the disc as that is wide */
+    for (i = 0; i < m; i++) {
+        double a[2], b[2], d[2], t, x, y;
+        if (!cut(q[i], 2, f->radius, a, b)) continue;
+        d[0] = b[0] - a[0];
+        d[1] = b[1] - a[1];
+        t = d[0] * d[0] + d[1] * d[1];
+        if (t < 1e-9) continue;
+        t = fmin(fmax(-(a[0] * d[0] + a[1] * d[1]) / t, 0.0), 1.0);
+        x = a[0] + t * d[0];
+        y = a[1] + t * d[1];
+        if (hypot(x, y) < near) near = hypot(x, y), turned = atan2(x, y);
+    }
+    if (near > 1.2 * f->radius || near < 0.1 * f->radius) return 0;     /* the game's disc is a third smaller from the side */
+    {   const double s = sin(turned), o = cos(turned);
+        for (i = 0; i < m; i++) for (l = 0; l < 3; l++) {
+            const double x = q[i][l][0], y = q[i][l][1];
+            q[i][l][0] = x * o - y * s;
+            q[i][l][1] = x * s + y * o;
+        }
+        for (k = 0; k < 3; k++) side[k] = u[k] * o - w[k] * s;
+    }
+    k = (int)(f->radius / PLACE);
+    walls((const double (*)[3][3])q, m, 0, 0.02 * f->radius, up);
+    walls((const double (*)[3][3])q, m, 1, 0.02 * f->radius, across);
+    if (!(fabs(up[0][k] - up[1][k]) < 0.25 * near) || !(across[0][k] < 1e6f && across[1][k] < 1e6f)) return 0;
+    high = 0.5 * (up[0][k] + up[1][k]);
+    wide = 0.5 * (across[0][k] + across[1][k]);
+    if (high > 0.7 * wide || wide > 2.4 * f->radius || fabs(across[0][k] - across[1][k]) > 0.25 * wide) return 0;
+    if ((end = ends(up, k, high)) < 0) return 0;
+    for (way = -1; way < 2; way += 2) {         /* its flaps are flat, and may be pointed */
+        walls((const double (*)[3][3])q, m, 0, way * 0.85 * wide, edge);
+        if ((l = ends(edge, k, high)) < 0) return 0;
+        sides += 0.5 * l * PLACE;
+    }
+    f->radius = (float)wide;
+    f->high = (float)(0.5 * (up[0][end] + up[1][end]));
+    f->lip = (float)(end * PLACE);
+    f->tip = (float)fmax((f->lip - sides) / 0.85, 0.0);
+    for (k = 0; k < 3; k++) f->side[k] = (float)side[k];
+    return 1;
+}
+
 int ps2_flame_box(const ps2_flame *f, double fx, double fy, double cx, double cy, float w, float h, float box[4]) {
+    const double reach = f->high > 0.0f ? 10.4 : 8.0;
     double side[2][3], len;
     int end, k, c;
     /* two directions across */
@@ -135,7 +257,7 @@ int ps2_flame_box(const ps2_flame *f, double fx, double fy, double cx, double cy
     box[0] = box[1] = 1e9f;
     box[2] = box[3] = -1e9f;
     for (end = 0; end < 2; end++) {
-        double to = end ? f->lip + 8.0 * f->radius : f->lip - 0.3 * f->radius, wide = 1.3 * f->radius;
+        double to = end ? f->lip + reach * f->radius : f->lip - 0.3 * f->radius - f->tip, wide = 1.3 * f->radius;
         for (k = 0; k < 8; k++) {
             double a = k * 0.78539816, p[3], x, y;
             for (c = 0; c < 3; c++)
@@ -144,7 +266,7 @@ int ps2_flame_box(const ps2_flame *f, double fx, double fy, double cx, double cy
                 box[0] = box[1] = 0.0f;
                 box[2] = w;
                 box[3] = h;
-                return f->at[2] + (f->lip + 8.0 * f->radius) * f->along[2] > 0.5 || f->at[2] > 0.5;
+                return f->at[2] + (f->lip + reach * f->radius) * f->along[2] > 0.5 || f->at[2] > 0.5;
             }
             x = cx + fx * p[0] / p[2];
             y = cy + fy * p[1] / p[2];

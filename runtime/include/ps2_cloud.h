@@ -54,6 +54,11 @@ typedef struct {
    two focal lengths.  Returns 0 if that is not a camera. */
 int ps2_cloud_game_camera(const float *m, float fx, float fy, float w, float h,
                           ps2_cloud_camera *cam);
+/* The colours that the mission's clouds have in the sun and in shadow, 0..1, from the game's memory.  It fills each cloud's
+   picture with a mixture, lighter the more the sun is behind you, and paints light and shadow over it, each as strongly as
+   the way you look asks for.  What would not be seen it leaves out: the picture does not tell which of the two it is.
+   Returns 0, and leaves them alone, if there are none. */
+int ps2_cloud_game_light(const u8 *ram, float lit[3], float dark[3]);
 /* The same from the camera solved over the sea. */
 void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam);
 /* The other way round: what is needed to draw the sea, from the game's own camera. */

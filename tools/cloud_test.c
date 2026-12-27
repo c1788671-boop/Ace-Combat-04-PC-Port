@@ -312,6 +312,21 @@ int main(void) {
         ps2_cloud_to_sea(&cam, &own, &ours);
         CHECK(!own.ok && ours.eye[3] == 0.0f, "a sea without a camera");
     }
+    {   u8 *ram = calloc(1, 32u << 20);         /* where the game keeps the colours of its clouds */
+        const u8 of[12] = { 156, 158, 207, 0, 1, 16, 62, 0, 208, 209, 225, 0 };
+        const u32 at = 0x20F33100u, bad = 0x01FFFF00u;
+        float lit[3] = { 0.5f, 0.6f, 0.7f }, dark[3] = { 0.1f, 0.2f, 0.3f };
+        if (!ram) return 1;
+        CHECK(!ps2_cloud_game_light(NULL, lit, dark) && !ps2_cloud_game_light(ram, lit, dark), "light without a mission");
+        memcpy(ram + 0x4104D4, &bad, 4);
+        CHECK(!ps2_cloud_game_light(ram, lit, dark) && lit[0] == 0.5f && lit[2] == 0.7f && dark[1] == 0.2f, "light from beyond the memory");
+        memcpy(ram + 0x4104D4, &at, 4);
+        memcpy(ram + 0xF33100 + 0x120, of, sizeof of);
+        CHECK(ps2_cloud_game_light(ram, lit, dark) && fabsf(lit[0] * 255 - 208) < 0.01f && fabsf(lit[1] * 255 - 209) < 0.01f && fabsf(lit[2] * 255 - 225) < 0.01f,
+              "sunlit clouds are %.0f %.0f %.0f", lit[0] * 255, lit[1] * 255, lit[2] * 255);
+        CHECK(fabsf(dark[0] * 255 - 1) < 0.01f && fabsf(dark[1] * 255 - 16) < 0.01f && fabsf(dark[2] * 255 - 62) < 0.01f, "their shadow is %.0f %.0f %.0f", dark[0] * 255, dark[1] * 255, dark[2] * 255);
+        free(ram);
+    }
     if (wrong) { printf("%d things wrong\n", wrong); return 1; }
     printf("clouds: %d followed over 3600 frames, %d of them inside one; noise repeats without a seam\n", known, inside);
     return 0;

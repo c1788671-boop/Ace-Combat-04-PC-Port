@@ -126,6 +126,7 @@ typedef struct {
     vec middle, flat;           /* in the aircraft's axes; flat: across its largest side */
     float round, slow, fall;    /* how large it is; how fast the air slows it, 1 / seconds; share of gravity */
     float soot, born;
+    float down;                 /* for so many seconds it has been under the surface */
     u8 used, free, gone, from;
 } piece;
 
@@ -138,7 +139,7 @@ typedef struct {
     vec speed, axis, c[6];      /* corners around its middle, in the aircraft's axes */
     vec n;
     frame turn;
-    float st[6][2], spin, slow, round, burn, drip;
+    float st[6][2], spin, slow, round, age;
     u8 corners, paint, kind, used, seed;
 } shard;
 #define SHARDS 96
@@ -146,7 +147,7 @@ typedef struct {
 typedef struct {
     int used, follow, still, waiting;
     u32 slot, seed, order, number;      /* number: its own, the same in a replay */
-    u8 type, mine;              /* mine: a player's own */
+    u8 type, mine, crash;       /* mine: a player's own; crash: it was not shot down but has flown into the ground */
     float age, half, length, body, grown, glow;     /* body: half the width of the fuselage; grown: size against a fighter's */
     double home[3], was[3];
     double burst[3];            /* where it broke apart: there the air is full of oil */
@@ -173,6 +174,8 @@ typedef struct {
 static wreck wrecks[PS2_WRECK_MOST];
 static ps2_wreck_world last;
 static u8 torn[PS2_WRECK_OBJECTS];  /* for the game's thread: 1 it would break apart, 2 it has, 3 it had and its wreck is over */
+static vec flew[PS2_WRECK_OBJECTS]; /* how fast each flies, metres a second; for a second after a sudden stop, how fast it did: the last step
+                                       of a replay is as short as what was left of the way, and only some steps later the aircraft is gone */
 static int started;
 static u32 begun;
 
@@ -180,9 +183,11 @@ static u32 begun;
 
 /* It reaches from where it left the piece to where the next one does: aside, by which that place moves on without it, and along,
    which is added as the air stops it.  whose: the wreck it comes from.  tongue: how far a flame is drawn out.  out: how far an explosion throws it; quick: in how
-   many seconds it is there, and has its size.  next: seconds until the next one.  brief: it goes early, and those before and
-   behind it in the trail stand in for it. */
-typedef struct { double at[3]; vec speed, along, aside, out; float age, life, r0, grow, cool, solid, slow, lift, tongue, quick, next; u32 seed, whose; u8 used, trail, burst, brief; } puff;
+   many seconds it is there, and has its size; widen: how much of that it grows by with each second after.  next: seconds until the next one.  brief: it goes early, and those before and
+   behind it in the trail stand in for it.  late: it burns longer, then goes out quickly, and its smoke stays.  made: of what; lit: a fire is beside it; earth: its colour. */
+enum { SOOT, WATER, EARTH, LIT = 4 };         /* LIT goes with one of the others */
+#define MADE(m) ((u32)(m) << 25)
+typedef struct { double at[3]; vec speed, along, aside, out; float age, life, r0, grow, widen, cool, solid, slow, lift, tongue, quick, next, earth; u32 seed, whose; u8 used, trail, burst, brief, late, made, lit; } puff;
 typedef struct { double at[3]; vec speed; float age, life, r, slow; u32 seed; u8 used; } drop;
 typedef struct { double at[3]; vec speed; float age, life, r, slow; u8 used; } spark;
 typedef struct { double at[3]; vec speed; float r; } bead;
@@ -195,18 +200,24 @@ typedef struct {
     u8 used, piece;
     u16 wreck;
 } strand;
-typedef struct { double at[3]; vec speed, way; float age, life, far, r; u32 seed; u8 used; } jet;
+typedef struct { double at[3]; vec speed, way; float age, life, far, r, earth; u32 seed; u8 used, made, lit; } jet;
 typedef struct { double at[3]; vec speed; float age, life, r, slow; u32 seed; u8 used; } brand;    /* a burning fragment that leaves smoke behind */
-typedef struct { double at[3]; vec speed; float age, size, slow; u32 seed; u8 used; } flash;       /* the first moment of an explosion */
+typedef struct { double at[3]; vec speed, up; float age, size, slow; u32 seed; u8 used, lies; } flash;     /* the first moment of an explosion; lies: on a surface that faces up */
+/* Where something has come down: foam on the water, a fire on land.  way, ahead: where the surface faces, and along it how that flew. */
+typedef struct { double at[3]; vec way, ahead; float age, life, size; u32 seed, steps; u8 used, water, body; } site;
+typedef struct { double at[3]; float age, size; u8 used, water; } thud;     /* its sound, on the way to the camera */
 
 #define PUFFS 8192
 #define BRIEF 1.1f      /* seconds; by then a trail is so wide that half of its puffs are enough */
 #define DROPS 3072
 #define SPARKS 1024
 #define STRANDS 288
-#define JETS 96
+#define JETS 192
 #define BRANDS 48
 #define FLASHES 8
+#define SITES 24
+#define THUDS 16
+#define SOUND 1050.0    /* metres a second: the game lets its explosions be heard three times as soon as they would be */
 static puff puffs[PUFFS];
 static drop drops[DROPS];
 static spark sparks[SPARKS];
@@ -214,7 +225,10 @@ static strand strands[STRANDS];
 static jet jets[JETS];
 static brand brands[BRANDS];
 static flash flashes[FLASHES];
-static u32 next_puff, next_drop, next_spark, next_strand, next_jet, next_brand, next_flash;
+static site sites[SITES];
+static thud thuds[THUDS];
+static u32 next_puff, next_drop, next_spark, next_strand, next_jet, next_brand, next_flash, next_thud;
+static int (*surface)(double east, double north, ps2_land_spot *s);
 static double eye[3], eye_speed[3], eye_now[3];     /* now: what the last two pictures say */
 static int eye_known;           /* 1: where it is, 2: a first speed, 3: another one like that */
 static struct { float much, age; u32 number; } splash;      /* oil on the lens */
@@ -231,10 +245,22 @@ void ps2_wreck_reset(void) {
     for (i = 0; i < JETS; i++) jets[i].used = 0;
     for (i = 0; i < BRANDS; i++) brands[i].used = 0;
     for (i = 0; i < FLASHES; i++) flashes[i].used = 0;
+    for (i = 0; i < SITES; i++) sites[i].used = 0;
+    memset(flew, 0, sizeof flew);
+    for (i = 0; i < THUDS; i++) thuds[i].used = 0;
     for (i = 0; i < PS2_WRECK_OBJECTS; i++) __atomic_store_n(&torn[i], 0, __ATOMIC_RELAXED);
     started = eye_known = 0;
-    next_puff = next_drop = next_spark = next_strand = next_jet = next_brand = next_flash = 0;
+    next_puff = next_drop = next_spark = next_strand = next_jet = next_brand = next_flash = next_thud = 0;
     memset(&splash, 0, sizeof splash);
+}
+
+void ps2_wreck_ground(int (*at)(double, double, ps2_land_spot *)) { surface = at; }
+
+static void below(double east, double north, ps2_land_spot *s) {
+    if (surface && surface(east, north, s)) return;
+    memset(s, 0, sizeof *s);
+    s->way[2] = 1.0f;
+    s->water = 1;
 }
 
 /* ---- the game's memory ---- */
@@ -256,6 +282,7 @@ static float float_at(const u8 *p) { float v; memcpy(&v, p, 4); return v; }
 #define NO_STEPS 99
 #define STILL 5                 /* what stays in one place for so many readings is not on its way */
 #define BESIDE 40.0             /* metres: an explosion that near to an aircraft is its own */
+#define AT_IT 20.0              /* and one on the ground that near: when its nose touches that, its middle is still up to 15 above */
 
 /* How many steps apart two places of something are that moves with that speed; NO_STEPS if it did not. */
 static int steps_apart(const double from[3], const double to[3], const double speed[3]) {
@@ -316,7 +343,8 @@ static int is_down(const u8 *r, int replay) {
     return replay ? word_at(r + 0x54) & 0x20000u || !(word_at(r + 0x4C) & 0x1000000u) : hp <= 0;
 }
 
-int ps2_wreck_takes(const u8 *ram, const float at[3]) {
+int ps2_wreck_takes(const u8 *ram, const float at[3], int down) {
+    const float near = (float)((down ? AT_IT : BESIDE) * UNITS);
     int replay, may = 0;
     u32 i, k, table;
     if (!ram || !(table = objects_of(ram, &replay))) return 0;
@@ -325,8 +353,8 @@ int ps2_wreck_takes(const u8 *ram, const float at[3]) {
         float gap = 0.0f;
         if (!is || is == 3u || r[0x6A] > 1u) continue;
         for (k = 0; k < 3u; k++) gap += (float_at(r + 4u * k) - at[k]) * (float_at(r + 4u * k) - at[k]);
-        if (!(gap < (float)(BESIDE * BESIDE * UNITS * UNITS))) continue;
-        if (is == 2u || is_down(r, replay)) return 1;
+        if (!(gap < near * near)) continue;
+        if (is == 2u || down || is_down(r, replay)) return 1;       /* a replay takes it away only some steps after it has hit the ground */
         may = -1;
     }
     return may;
@@ -1041,6 +1069,7 @@ static puff *puff_at(const double at[3], vec speed, float r, float life, float c
     p->life = life;
     p->r0 = r;
     p->grow = 1.0f;
+    p->widen = 0.85f;
     p->cool = cool;
     p->tongue = 0.0f;
     p->out = v3(0, 0, 0);
@@ -1051,7 +1080,10 @@ static puff *puff_at(const double at[3], vec speed, float r, float life, float c
     p->seed = (u32)(rnd(s) * 16777215.0f);
     p->used = 1;
     p->whose = 0;
-    p->trail = p->burst = p->brief = 0;
+    p->earth = 0.0f;
+    p->trail = p->burst = p->brief = p->late = 0;
+    p->made = SOOT;
+    p->lit = 0;
     return p;
 }
 
@@ -1170,9 +1202,16 @@ static int rear_of(const wreck *w, float x, vec *at, u8 *piece_) {
     return rear < 1e9f;
 }
 
+/* Any direction; up: only such as lead away from a surface that faces there. */
+static vec way_out(const vec *up, u32 *s) {
+    const vec way = any_way(s);
+    return up ? unit(more(way, *up, fmaxf(-2.0f * dot(way, *up), 0.0f) + 0.15f)) : way;
+}
+
 /* Its fuel burns: a few great lumps that are white in their middle, soot between them, smaller ones around that cool
-   sooner, with tongues at first, and some that fly on with the wreck.  Burning fragments fly out of it, and embers. */
-static void fireball(wreck *w, const double at[3], vec v, float much) {
+   sooner, with tongues at first, and some that fly on with the wreck.  Burning fragments fly out of it, and embers.
+   up: it lies on a surface that faces there, and rises from it. */
+static void fireball(wreck *w, const double at[3], vec v, float much, const vec *up) {
     static const struct { u32 many; float out[2], r[2], cool[2], life[2], slow[2], tongue; } ring[5] = {
         { 4, { 5.0f, 9.0f }, { 7.5f, 9.5f }, { 1.05f, 1.30f }, { 2.6f, 3.4f }, { 2.2f, 2.6f }, 0.0f },
         { 5, { 7.0f, 12.0f }, { 5.0f, 7.5f }, { 0.35f, 0.50f }, { 2.2f, 3.0f }, { 2.2f, 2.8f }, 0.0f },
@@ -1184,15 +1223,17 @@ static void fireball(wreck *w, const double at[3], vec v, float much) {
     const float size = w->grown * much;
     int j;
     {   flash *f = &flashes[next_flash++ % FLASHES];
-        for (j = 0; j < 3; j++) f->at[j] = w->home[j] + at[j];
+        for (j = 0; j < 3; j++) f->at[j] = w->home[j] + at[j] + (up ? ((const float *)up)[j] * 7.0f * size : 0.0f);
         f->speed = v;
+        f->up = up ? *up : v3(0, 0, 0);
+        f->lies = up != NULL;
         f->slow = 2.4f;
         f->age = 0.0f;
         f->size = size;
         f->seed = w->seed;
         f->used = 1;
     }
-    for (i = 0; i < (u32)(5.0f * much + 1.5f); i++) {
+    for (i = 0; i < (u32)(5.0f * much + 1.5f) && !up; i++) {
         brand *b = &brands[next_brand++ % BRANDS];
         for (j = 0; j < 3; j++) b->at[j] = w->home[j] + at[j];
         b->speed = more(mul(v, 0.7f), any_way(s), from_to(s, 36.0f, 70.0f) * sqrtf(size));
@@ -1204,9 +1245,9 @@ static void fireball(wreck *w, const double at[3], vec v, float much) {
         b->used = 1;
     }
     for (i = 0; i < (u32)(70.0f * much); i++)
-        new_spark(w, at, more(v, any_way(s), from_to(s, 26.0f, 88.0f) * sqrtf(size)), from_to(s, 0.5f, 1.7f), from_to(s, 0.05f, 0.13f) * sqrtf(size), from_to(s, 1.2f, 2.6f));
+        new_spark(w, at, more(v, way_out(up, s), from_to(s, 26.0f, 88.0f) * sqrtf(size)), from_to(s, 0.5f, 1.7f), from_to(s, 0.05f, 0.13f) * sqrtf(size), from_to(s, 1.2f, 2.6f));
     for (k = 0; k < 5u; k++) for (i = 0; i < ring[k].many; i++) {
-        const vec way = any_way(s);
+        const vec way = way_out(up, s);
         const float r = from_to(s, ring[k].r[0], ring[k].r[1]) * size;
         puff *q = new_puff(w, at, v, 0.25f * r, from_to(s, ring[k].life[0], ring[k].life[1]), from_to(s, ring[k].cool[0], ring[k].cool[1]), s);
         q->burst = 1;
@@ -1218,6 +1259,16 @@ static void fireball(wreck *w, const double at[3], vec v, float much) {
         if (ring[k].tongue > 0.0f) {
             q->aside = mul(way, 0.01f);
             q->tongue = r * ring[k].tongue * from_to(s, 0.5f, 1.0f);
+        }
+        if (up) {
+            q->out = more(q->out, *up, 0.8f * r);
+            q->speed = mul(*up, from_to(s, 8.0f, 14.0f));
+            q->slow = 0.5f;
+            q->lift = from_to(s, 2.0f, 4.0f);
+            q->widen = 0.42f;
+            q->life *= 2.3f;
+            q->cool = fmaxf(1.65f * q->cool, from_to(s, 0.85f, 1.25f));
+            q->late = 1;
         }
     }
 }
@@ -1254,6 +1305,8 @@ static void blast(wreck *w, const piece *p, vec m, float much, int fuel) {
         j->far = (long_ ? from_to(s, 9.0f, 15.0f) : from_to(s, 4.5f, 9.0f)) * large * (0.6f + 0.4f * much);
         j->r = (long_ ? from_to(s, 0.6f, 1.1f) : from_to(s, 0.8f, 1.5f)) * powf(g, 0.8f) * (fuel ? 3.2f : 1.0f) * (0.6f + 0.4f * much);
         j->seed = (u32)(rnd(s) * 1023.0f);
+        j->made = SOOT;
+        j->lit = 0;
         j->used = 1;
     }
     n = (u32)(130.0f * much);
@@ -1265,7 +1318,7 @@ static void blast(wreck *w, const piece *p, vec m, float much, int fuel) {
                  from_to(s, 0.9f, 2.2f), (u32)(rnd(s) * 65535.0f));
     }
     if (fuel) {
-        fireball(w, at, mul(v, 0.93f), much);
+        fireball(w, at, mul(v, 0.93f), much, NULL);
         w->fire = w->age;
         return;
     }
@@ -1283,6 +1336,272 @@ static void blast(wreck *w, const piece *p, vec m, float much, int fuel) {
         if (!core) {                                /* tongues that lick outwards */
             q->aside = mul(way, 0.01f);
             q->tongue = q->r0 * from_to(s, 0.6f, 2.0f);
+        }
+    }
+}
+
+/* ---- where it comes down ---- */
+
+/* A column of water or earth that shoots that far out of the surface: a row of lumps, the last ones small, that keep together
+   while it rises.  Then it sinks back. */
+static void column(const double at[3], vec way, float far, float thick, float soon, float life, int made, float earth, u32 *s) {
+    const int many = (int)held(far / (1.5f * thick) + 2.5f, 3.0f, 10.0f);
+    int i;
+    way = unit(way);
+    for (i = 0; i < many; i++) {
+        const float f = ((float)i + 0.7f) / (float)many, r = thick * (1.0f - 0.74f * powf(f, 1.5f)) * from_to(s, 0.85f, 1.15f);
+        puff *q = puff_at(at, v3(0, 0, 0), 0.30f * r, life * from_to(s, 0.9f, 1.1f), 0.0f, s);
+        q->made = (u8)(made & 3);
+        q->lit = (u8)(made >> 2);
+        q->earth = earth;
+        q->burst = 1;
+        q->out = add(mul(way, far * f), mul(any_way(s), 0.22f * r));
+        q->quick = soon;
+        q->grow = 0.47f * r;
+        q->widen = 0.45f;
+        q->aside = mul(way, 0.95f * far / (float)many);
+        q->solid = 1.0f - 0.35f * f;
+        q->slow = 0.55f;
+        q->lift = -8.5f;
+    }
+}
+
+/* A cloud of spray or dust that goes that way and hangs in the air for a while. */
+static void cloud(const double at[3], vec out, float r, float solid, float life, int made, float earth, u32 *s) {
+    puff *q = puff_at(at, mul(out, 0.05f), 0.35f * r, life, 0.0f, s);
+    q->made = (u8)(made & 3);
+    q->lit = (u8)(made >> 2);
+    q->earth = earth;
+    q->burst = 1;
+    q->out = out;
+    q->quick = from_to(s, 0.35f, 0.65f);
+    q->grow = 0.43f * r;
+    q->widen = q->made == WATER ? 0.45f : 0.85f;
+    q->solid = solid;
+    q->slow = 0.4f;
+    q->lift = from_to(s, 0.1f, 0.5f);
+}
+
+static void spike(const double at[3], vec way, float far, float r, float life, int made, float earth, u32 *s) {
+    jet *j = &jets[next_jet++ % JETS];
+    memcpy(j->at, at, sizeof j->at);
+    j->speed = v3(0, 0, 0);
+    j->way = unit(way);
+    j->age = 0.0f;
+    j->life = life;
+    j->far = far;
+    j->r = r;
+    j->earth = earth;
+    j->seed = (u32)(rnd(s) * 1023.0f);
+    j->made = (u8)(made & 3);
+    j->lit = (u8)(made >> 2);
+    j->used = 1;
+}
+
+/* The axes of a surface: how something flew over it, across that, and up. */
+typedef struct { vec ahead, side, up; float lean; } plane;      /* lean: 0 it came from above, 1 it came in flat and fast */
+static vec leads(const plane *p, float round, float rise) {     /* a direction: around it, and that much up for one outwards */
+    return unit(add(add(mul(p->ahead, cosf(round)), mul(p->side, sinf(round))), mul(p->up, rise)));
+}
+
+/* One tall spire a little further on, a crown of spikes, a broad foot, drops far to the sides, and spray that hangs in the air. */
+static void water_up(const double at[3], const plane *p, float size, int body, int lit, u32 *s) {
+    const float high = powf(size, 0.75f);
+    const int made = WATER | lit;
+    double on[3];
+    u32 i, n;
+    int k;
+    for (k = 0; k < 3; k++) on[k] = at[k] + ((const float *)&p->ahead)[k] * 7.0f * p->lean * size;
+    column(on, more(more(p->up, p->ahead, 0.10f * p->lean), any_way(s), 0.05f), high * (body ? from_to(s, 44.0f, 50.0f) : from_to(s, 26.0f, 32.0f)),
+           high * (body ? 9.0f : 5.4f), 0.17f, from_to(s, 1.9f, 2.2f), made, 0.0f, s);
+    for (i = 0; i < 3u; i++)
+        column(on, more(more(p->up, p->side, ((float)i - 1.0f) * from_to(s, 0.12f, 0.24f)), any_way(s), 0.06f), high * (body ? from_to(s, 26.0f, 42.0f) : from_to(s, 14.0f, 24.0f)),
+               high * (body ? 7.6f : 4.4f), 0.17f, from_to(s, 1.7f, 2.1f), made, 0.0f, s);
+    n = body ? 7u : 3u;
+    for (i = 0; i < n; i++)
+        column(at, more(leads(p, 2.0f * PI * ((float)i + rnd(s)) / (float)n, from_to(s, 1.6f, 3.2f)), p->ahead, 0.25f * p->lean), high * from_to(s, 13.0f, 23.0f),
+               high * from_to(s, 3.6f, 5.0f), 0.16f, from_to(s, 1.6f, 2.4f), made, 0.0f, s);
+    n = body ? 22u : 9u;
+    for (i = 0; i < n; i++)
+        spike(at, more(leads(p, 2.0f * PI * ((float)i + rnd(s)) / (float)n, from_to(s, 0.3f, 1.5f)), p->ahead, 0.3f * p->lean), high * from_to(s, 20.0f, 40.0f),
+              high * from_to(s, 1.5f, 2.8f), from_to(s, 0.9f, 1.5f), made, 0.0f, s);
+    n = body ? 12u : 5u;
+    for (i = 0; i < n; i++) {           /* sheets that burst into drops */
+        const float round = 2.0f * PI * ((float)i + rnd(s)) / (float)n, rise = from_to(s, 0.2f, 0.9f), fast = from_to(s, 26.0f, 52.0f) * sqrtf(high);
+        for (k = 0; k < 34; k++) {
+            const float large = rnd(s);
+            new_drop(at, mul(leads(p, round + from_to(s, -0.22f, 0.22f), rise * from_to(s, 0.6f, 1.4f)), fast * from_to(s, 0.6f, 1.15f)), from_to(s, 1.0f, 2.4f),
+                     (0.06f + 0.20f * large * large * large) * sqrtf(high), from_to(s, 0.35f, 0.8f), (u32)(rnd(s) * 65535.0f) | MADE(WATER));
+        }
+    }
+    n = body ? 13u : 5u;
+    for (i = 0; i < n; i++)
+        cloud(at, mul(leads(p, 2.0f * PI * ((float)i + rnd(s)) / (float)n, from_to(s, 0.15f, 0.7f)), high * from_to(s, 10.0f, 25.0f)), high * from_to(s, 7.0f, 13.0f),
+              from_to(s, 0.07f, 0.17f), from_to(s, 3.2f, 5.6f), made, 0.0f, s);
+}
+
+/* Then the water closes over it, and what rises in the middle is a last heap. */
+#define HEAP 1.7f               /* seconds after it has fallen in */
+static void water_back(const site *o) {
+    const plane p = { o->ahead, cross(o->way, o->ahead), o->way, 0.0f };
+    const float high = powf(o->size, 0.75f);
+    u32 seed = o->seed, *s = &seed, i;
+    column(o->at, more(o->way, any_way(s), 0.08f), high * from_to(s, 21.0f, 25.0f), high * 9.0f, 0.40f, 2.9f, WATER, 0.0f, s);
+    for (i = 0; i < 8u; i++)
+        column(o->at, leads(&p, 2.0f * PI * ((float)i + rnd(s)) / 8.0f, from_to(s, 1.2f, 3.4f)), high * from_to(s, 10.0f, 18.0f), high * from_to(s, 3.6f, 5.6f),
+               0.40f, from_to(s, 2.1f, 2.8f), WATER, 0.0f, s);
+    for (i = 0; i < 6u; i++)
+        cloud(o->at, mul(leads(&p, 2.0f * PI * ((float)i + rnd(s)) / 6.0f, 0.8f), high * from_to(s, 5.0f, 12.0f)), high * from_to(s, 6.0f, 10.0f),
+              from_to(s, 0.07f, 0.15f), from_to(s, 3.0f, 4.6f), WATER, 0.0f, s);
+}
+
+/* Columns and spikes of earth, and a low skirt of dust that rolls outwards, most of it onwards. */
+static void earth_up(const double at[3], const plane *p, float size, int body, int lit, float earth, u32 *s) {
+    const float high = powf(size, 0.75f);
+    const int made = EARTH | lit;
+    u32 i, n;
+    n = body ? 8u : 3u;
+    for (i = 0; i < n; i++)
+        column(at, more(leads(p, 2.0f * PI * ((float)i + rnd(s)) / (float)n, from_to(s, 0.7f, 3.0f)), p->ahead, 0.4f * p->lean), high * from_to(s, 13.0f, 27.0f),
+               high * from_to(s, 2.6f, 4.4f), 0.16f, from_to(s, 1.5f, 2.4f), made, earth, s);
+    n = body ? 16u : 7u;
+    for (i = 0; i < n; i++)
+        spike(at, more(leads(p, 2.0f * PI * ((float)i + rnd(s)) / (float)n, from_to(s, 0.3f, 2.2f)), p->ahead, 0.4f * p->lean), high * from_to(s, 17.0f, 32.0f),
+              high * from_to(s, 1.6f, 2.8f), from_to(s, 1.0f, 1.7f), made, earth, s);
+    n = body ? 26u : 6u;
+    for (i = 0; i < n; i++)
+        cloud(at, more(mul(leads(p, 2.0f * PI * ((float)i + rnd(s)) / (float)n, from_to(s, 0.05f, 0.35f)), high * from_to(s, 12.0f, 38.0f)), p->ahead, high * p->lean * from_to(s, 0.0f, 24.0f)),
+              high * from_to(s, 5.5f, 10.0f), from_to(s, 0.45f, 0.70f), from_to(s, 4.0f, 7.5f), made, earth, s);
+}
+
+/* A colour in one number that a float holds exactly. */
+static float packed(const float c[3]) {
+    const float grey = (c[0] + c[1] + c[2]) / 3.0f;
+    u32 n = 0;
+    int k;
+    for (k = 2; k >= 0; k--) n = n << 8 | (u32)(255.0f * held(mixf(c[k], grey, 0.12f), 0.0f, 1.0f));      /* dust is a little greyer than the ground */
+    return (float)n;
+}
+
+/* A piece reaches the surface.  was: where it was a step ago, from the wreck's home; NULL: the aircraft has flown into it. */
+static void comes_down(wreck *w, piece *p, int body, const double was[3]) {
+    u32 *s = &w->seed, i;
+    ps2_land_spot on;
+    plane q;
+    double at[3];
+    vec v = p->speed;
+    float fast = size_of(v), size, earth;
+    int k;
+    {   double part = was ? 1.0 : 0.0;
+        for (i = 0; i < 3u; i++) {      /* just there, also on a slope */
+            for (k = 0; k < 3; k++)
+                at[k] = w->home[k] + (was ? was[k] + (p->at[k] - was[k]) * part : p->at[k] + ((const float *)&v)[k] * part);
+            below(at[0], at[1], &on);
+            if (was) part = fmin(fmax(part + (at[2] - on.high) / fmax(was[2] - p->at[2], 1e-3), 0.0), 1.0);
+            else part = fmin(fmax(part + (at[2] - on.high) / fmaxf(-v.z, 20.0f), 0.0), 0.15);
+        }
+        at[2] = on.high;
+    }
+    if (fast > 400.0f) v = mul(v, 400.0f / fast), fast = 400.0f;
+    q.up = v3(on.way[0], on.way[1], on.way[2]);
+    q.ahead = more(v, q.up, -dot(v, q.up));
+    q.lean = held(size_of(q.ahead) / 250.0f, 0.0f, 1.0f);
+    q.ahead = size_of(q.ahead) > 1.0f ? unit(q.ahead) : unit(cross(q.up, v3(0.3f, 1.0f, 0.0f)));
+    q.side = cross(q.up, q.ahead);
+    size = held(w->grown * (body ? 1.0f : held(p->round / (0.42f * w->length), 0.2f, 0.65f)), 0.15f, 3.0f);
+    earth = packed(on.colour);
+
+    if (on.water) water_up(at, &q, size, body, body ? LIT : 0, s);
+    else earth_up(at, &q, size, body, body ? LIT : 0, earth, s);
+    if (body) {                         /* what is left of its fuel: less if it has only just exploded */
+        const float left = w->crash || w->age - w->fire > 1.0f ? 1.0f : 0.75f;
+        const double from[3] = { at[0] - w->home[0], at[1] - w->home[1], at[2] - w->home[2] };
+        fireball(w, from, v3(0, 0, 0), left * (on.water ? 1.05f : 1.15f) * size / w->grown, &q.up);
+        w->fire = w->age;
+    }
+    if (body && w->nbits) {             /* and sheets of its skin */
+        const vec kept = p->speed;
+        p->speed = more(mul(q.up, 34.0f), q.ahead, 60.0f * q.lean);
+        for (i = 0; i < 18u; i++) {
+            const bit *b = &w->bits[(u32)(rnd(s) * 0.9999f * (float)w->nbits)];
+            const float small = rnd(s);
+            new_shard(w, p, b->tri, middle_of(w->m.c[b->tri]), 26.0f, sqrtf(w->grown) * (0.35f + 1.1f * small * small));
+        }
+        p->speed = kept;
+    }
+    {   site *o = &sites[0];
+        for (i = 1; i < SITES; i++) if (!sites[i].used ? o->used : o->used && sites[i].age / sites[i].life > o->age / o->life) o = &sites[i];
+        memset(o, 0, sizeof *o);
+        memcpy(o->at, at, sizeof o->at);
+        o->way = q.up;
+        o->ahead = q.ahead;
+        o->size = size;
+        o->water = (u8)(on.water != 0);
+        o->body = (u8)body;
+        o->life = on.water ? (body ? 8.5f : 6.5f) : body ? 30.0f : 17.0f;
+        o->seed = (u32)(rnd(s) * 16777215.0f);
+        o->used = 1;
+    }
+    if (body && !(w->mine && (w->crash || !on.water))) {        /* the game has sounds for a player's own, but none if it falls into the sea */
+        thud *t = &thuds[next_thud++ % THUDS];
+        memcpy(t->at, at, sizeof t->at);
+        t->age = 0.0f;
+        t->size = size;
+        t->water = (u8)(on.water != 0);
+        t->used = 1;
+    }
+    if (body) w->follow = 0;
+    w->over = fmaxf(w->over, w->age + 6.0f);
+    p->down = TICK;
+    p->speed = mul(p->speed, 0.35f);    /* what is left of it goes on for a moment, out of sight */
+    p->spin = mul(p->spin, 0.4f);
+    if (!was) p->gone = 1;
+}
+
+/* How strongly it still burns there. */
+#define SMOKE_LEFT 10.0f        /* seconds: the last of its smoke needs so long to go */
+static float site_burns(const site *o) { return o->water ? 0.0f : held((o->life - SMOKE_LEFT - o->age) / 5.0f, 0.0f, 1.0f); }
+
+static void tick_sites(void) {
+    u32 i;
+    for (i = 0; i < THUDS; i++) thuds[i].age += TICK;
+    for (i = 0; i < SITES; i++) {
+        site *o = &sites[i];
+        const float left = site_burns(o), wide = powf(o->size, 0.7f);
+        u32 *s = &o->seed;
+        if (!o->used) continue;
+        o->age += TICK;
+        if (o->age >= o->life) { o->used = 0; continue; }
+        if (o->water && o->body && o->age >= HEAP && o->age - TICK < HEAP) water_back(o);
+        if (left <= 0.0f) continue;
+        if (o->steps % (o->body ? 2u : 4u) == 0u) {     /* the fire: lumps that boil up, go out and turn into its smoke */
+            const float round = 2.0f * PI * rnd(s), far = (o->body ? 5.0f : 1.6f) * wide * sqrtf(rnd(s)) * mixf(0.4f, 1.0f, left), r = (o->body ? from_to(s, 0.9f, 1.7f) : from_to(s, 0.6f, 1.0f)) * wide * mixf(0.5f, 1.0f, left);
+            const vec off = add(add(mul(o->ahead, far * cosf(round)), mul(cross(o->way, o->ahead), far * sinf(round))), mul(o->way, 0.7f * r));
+            double at[3];
+            puff *q;
+            int k;
+            for (k = 0; k < 3; k++) at[k] = o->at[k] + ((const float *)&off)[k];
+            q = puff_at(at, v3(from_to(s, 0.3f, 1.6f), from_to(s, -0.4f, 0.9f), from_to(s, 3.0f, 7.0f) * sqrtf(wide)), 0.45f * r, from_to(s, 1.0f, 1.6f), from_to(s, 0.40f, 0.70f), s);
+            q->burst = 1;
+            q->quick = 0.25f;
+            q->grow = 0.45f * r;
+            q->slow = 0.3f;
+            q->lift = 5.0f;
+            q->aside = v3(0.004f, 0.002f, 0.01f);
+            q->tongue = r * from_to(s, 0.5f, 1.8f);
+        }
+        if (o->steps++ % 4u) continue;
+        {   double at[3];
+            const vec off = mul(add(mul(o->ahead, from_to(s, -1.0f, 1.0f)), mul(cross(o->way, o->ahead), from_to(s, -1.0f, 1.0f))), 2.2f * wide);
+            puff *q;
+            int k;
+            for (k = 0; k < 3; k++) at[k] = o->at[k] + ((const float *)&off)[k] + ((const float *)&o->way)[k] * 1.5f * wide;
+            q = puff_at(at, v3(from_to(s, 1.6f, 3.2f), from_to(s, 0.4f, 1.6f), from_to(s, 7.0f, 10.0f) * sqrtf(wide)), from_to(s, 0.9f, 1.5f) * wide * mixf(0.5f, 1.0f, left),
+                        from_to(s, 6.0f, SMOKE_LEFT - 0.3f), from_to(s, 0.05f, 0.12f), s);
+            q->grow = from_to(s, 1.9f, 2.6f) * wide * mixf(0.5f, 1.0f, left);
+            q->solid = 0.55f * mixf(0.4f, 1.0f, left);
+            q->slow = 0.16f;
+            q->lift = 0.8f;
         }
     }
 }
@@ -1395,6 +1714,7 @@ static void build(wreck *w) {
             w->pieces[0].flat = mul(w->pieces[0].flat, 1.0f / powf(w->grown, 1.4f));        /* how fast it wants to turn, in its own axes */
         }
     }
+    if (w->crash) return;
     blast(w, &w->pieces[0], hit, 1.0f, 1);
     for (i = 0; i < w->nholes; i++)
         new_strand((u32)(w - wrecks), 0, w->holes[i].at, from_to(&w->seed, 3.0f, 9.0f), from_to(&w->seed, 0.08f, 0.20f) * sqrtf(w->grown),
@@ -1426,9 +1746,7 @@ static const known_craft *model_of(u32 slot, u8 type, int (*fresh)(int)) {
     return best;
 }
 
-static int flies(const ps2_wreck_object *o) {
-    return o->speed[0] * o->speed[0] + o->speed[1] * o->speed[1] + o->speed[2] * o->speed[2] >= 30.0 * 30.0;
-}
+static int flies(u32 slot) { return dot(flew[slot], flew[slot]) >= 30.0f * 30.0f; }
 
 /* Whether a makes room for another wreck rather than b: one that is down before one that still falls, and then the older. */
 static int makes_room(const wreck *a, const wreck *b) {
@@ -1436,12 +1754,21 @@ static int makes_room(const wreck *a, const wreck *b) {
     return one != two ? one > two : one < 2 && a->order < b->order;
 }
 
-static void begin(u32 slot, const ps2_wreck_object *o, int (*fresh)(int)) {
+/* The game holds one that has flown into the ground right there, with its nose on it: the steeper it came down the higher is
+   its middle.  A player's own keeps its speed in the replay all the same. */
+static int in_ground(const ps2_wreck_object *o) {
+    ps2_land_spot on;
+    below(o->at[0], o->at[1], &on);
+    return o->at[2] - on.high < 12.0 + 8.0 * fmax(-o->turn[2][2], 0.0) && (!o->kind || o->speed[0] * o->speed[0] + o->speed[1] * o->speed[1] + o->speed[2] * o->speed[2] < 5.0 * 5.0);
+}
+
+/* o: when it was last whole. */
+static void begin(u32 slot, const ps2_wreck_object *o, const ps2_wreck_object *now, int (*fresh)(int)) {
     const known_craft *k = known_of(slot, o->type), *best = model_of(slot, o->type, fresh);
     wreck *w = NULL;
     piece *b;
     u32 i;
-    if (!flies(o)) return;      /* parked */
+    if (!flies(slot)) return;   /* parked */
     for (i = 0; i < PS2_WRECK_MOST; i++) {
         if (wrecks[i].used && wrecks[i].slot == slot) wrecks[i].slot = 0xFFFFFFFFu;
         if (!w || makes_room(&wrecks[i], w)) w = &wrecks[i];
@@ -1457,6 +1784,7 @@ static void begin(u32 slot, const ps2_wreck_object *o, int (*fresh)(int)) {
     w->slot = slot;
     w->type = o->type;
     w->mine = !o->kind;
+    w->crash = (u8)in_ground(now);
     w->seed = slot * 7919u + (u32)(s32)floor(o->at[0] * 0.5) * 31u + (u32)(s32)floor(o->at[1] * 0.5) * 17u + 12345u;
     for (i = 0; i < 4u; i++) rnd(&w->seed);
     w->number = w->seed >> 20;
@@ -1469,13 +1797,13 @@ static void begin(u32 slot, const ps2_wreck_object *o, int (*fresh)(int)) {
     b = &w->pieces[0];
     w->npieces = 1;
     b->used = b->free = 1;
-    b->speed = v3((float)o->speed[0], (float)o->speed[1], (float)o->speed[2]);
+    b->speed = flew[slot];
     b->turn.x = v3(o->turn[0][0], o->turn[0][1], o->turn[0][2]);
     b->turn.y = v3(o->turn[1][0], o->turn[1][1], o->turn[1][2]);
     b->turn.z = v3(o->turn[2][0], o->turn[2][1], o->turn[2][2]);
     if (k && picture - k->seen < 4u) b->turn = k->turn;
     b->slow = 0.37f;            /* as the game slows what a missile has hit */
-    b->fall = 0.65f;
+    b->fall = 1.0f;
     b->soot = from_to(&w->seed, 0.62f, 0.9f);
     b->round = 5.0f;
     b->spin = mul(b->turn.x, from_to(&w->seed, -0.3f, 0.8f));
@@ -1483,6 +1811,10 @@ static void begin(u32 slot, const ps2_wreck_object *o, int (*fresh)(int)) {
     if (best) {
         choose_mesh(w, best);
         build(w);
+    }
+    if (w->crash) {
+        w->waiting = 0;
+        comes_down(w, b, 1, NULL);
     }
 }
 
@@ -1559,8 +1891,16 @@ static void burn_at(wreck *w, const cut *c, int stump, u32 turn) {
 }
 
 static void move_piece(wreck *w, piece *p, int body) {
+    const double was[3] = { p->at[0], p->at[1], p->at[2] };
     const float fast = size_of(p->speed);
+    ps2_land_spot on;
     int k;
+    if (p->down > 0.0f) {
+        for (k = 0; k < 3; k++) p->at[k] += ((float *)&p->speed)[k] * TICK;
+        turn_by(&p->turn, mul(p->spin, TICK));
+        p->gone = (p->down += TICK) > 0.5f;
+        return;
+    }
     if (body) {
         vec want = out_of(&p->turn, p->flat), lean = cross(p->turn.z, unit(p->speed));      /* its nose follows its way */
         float soon = 1.0f - expf(-TICK * 1.1f);
@@ -1572,15 +1912,24 @@ static void move_piece(wreck *w, piece *p, int body) {
         p->speed = more(p->speed, flat, -hold * fabsf(hold) * held(fast / 60.0f, 0.0f, 1.0f) * 26.0f * TICK);     /* the air pushes on its large side */
         p->spin = mul(p->spin, expf(-TICK * 0.10f));
     }
-    {   const float keep = expf(-p->slow * TICK);
+    {   const float keep = expf(-p->slow * TICK), most = body ? 210.0f : 75.0f;    /* what the game lets fall itself comes down that fast */
         p->speed.x *= keep;
         p->speed.y *= keep;
-        p->speed.z = p->speed.z * expf(-0.12f * TICK) - 9.81f * p->fall * TICK;
-        if (p->speed.z < -75.0f) p->speed.z += (-75.0f - p->speed.z) * 0.02f;
+        p->speed.z = p->speed.z * (body ? 1.0f : expf(-0.12f * TICK)) - 9.81f * p->fall * TICK;
+        if (p->speed.z < -most) p->speed.z += (-most - p->speed.z) * 0.02f;
     }
     turn_by(&p->turn, mul(p->spin, TICK));
     for (k = 0; k < 3; k++) p->at[k] += ((float *)&p->speed)[k] * TICK;
-    if (w->home[2] + p->at[2] < -40.0) p->gone = 1;
+    below(w->home[0] + p->at[0], w->home[1] + p->at[1], &on);
+    if (w->home[2] + p->at[2] < on.high) comes_down(w, p, body, was);
+}
+
+/* A sheet of skin comes down: a small spurt, where somebody may see it. */
+static void lands(const double at[3], const ps2_land_spot *on, float r, u32 *s) {
+    const double x = at[0] - eye[0], y = at[1] - eye[1], z = at[2] - eye[2], here[3] = { at[0], at[1], on->high };
+    if (!eye_known || x * x + y * y + z * z > 1500.0 * 1500.0) return;
+    if (on->water) spike(here, more(v3(0, 0, 1), any_way(s), 0.25f), from_to(s, 4.0f, 8.0f) * sqrtf(r), from_to(s, 0.6f, 1.0f) * sqrtf(r), from_to(s, 0.6f, 0.9f), WATER, 0.0f, s);
+    else cloud(here, mul(v3(on->way[0], on->way[1], on->way[2]), 1.2f), 1.8f * sqrtf(r), 0.4f, from_to(s, 1.0f, 1.8f), EARTH, packed(on->colour), s);
 }
 
 static void tick_wreck(wreck *w) {
@@ -1591,7 +1940,7 @@ static void tick_wreck(wreck *w) {
     turn = (u32)(w->age * 60.0f + 0.5f);
     for (i = 0; i < w->npieces; i++) if (w->pieces[i].free && !w->pieces[i].gone) {
         move_piece(w, &w->pieces[i], i == 0);
-        w->over = fmaxf(w->over, w->age + 4.0f);                /* it lasts until all of it is down, and may explode at last */
+        w->over = fmaxf(w->over, w->age + TICK);                /* it lasts until all of it is down, and a little longer (comes_down) */
     }
     for (i = 0; i < SHARDS; i++) {
         shard *o = &w->shards[i];
@@ -1601,11 +1950,16 @@ static void tick_wreck(wreck *w) {
         o->speed = v3(o->speed.x * keep, o->speed.y * keep, o->speed.z * keep - 9.81f * 0.8f * TICK);
         turn_by(&o->turn, mul(o->axis, o->spin * TICK));
         for (k = 0; k < 3; k++) o->at[k] += ((float *)&o->speed)[k] * TICK;
-        if (w->home[2] + o->at[2] < -5.0 || w->age > 14.0f) o->used = 0;
+        {   const double at[3] = { w->home[0] + o->at[0], w->home[1] + o->at[1], w->home[2] + o->at[2] };
+            ps2_land_spot on;
+            below(at[0], at[1], &on);
+            if (at[2] < on.high) { o->used = 0; lands(at, &on, o->round, &w->seed); }
+            else if ((o->age += TICK) > 14.0f) o->used = 0;
+        }
     }
     for (i = 0; i < w->ncuts; i++) {
         cut *c = &w->cuts[i];
-        if (c->ok && !c->done && w->age >= c->open && w->pieces[c->from].free) open_cut(w, i);
+        if (c->ok && !c->done && w->age >= c->open && w->pieces[c->from].free && w->pieces[c->from].down <= 0.0f && !w->pieces[c->from].gone) open_cut(w, i);
         if (!c->done) continue;
         burn_at(w, c, 1, turn);
         burn_at(w, c, 0, turn + i);
@@ -1781,7 +2135,7 @@ static void spatter(void) {
     for (i = 0; i < DROPS; i++) {
         const drop *d = &drops[i];
         const double x = d->at[0] - eye[0], y = d->at[1] - eye[1], z = d->at[2] - eye[2];
-        if (d->used && x * x + y * y + z * z < 9.0 * 9.0) much += 0.12f;
+        if (d->used && !(d->seed >> 25 & 3u) && x * x + y * y + z * z < 9.0 * 9.0) much += 0.12f;
     }
     if (much <= 0.1f || (splash.much > 0.0f && splash.age < 4.2f)) return;
     splash.much = fminf(much, 1.0f);
@@ -1808,7 +2162,14 @@ static void follow(wreck *w, const ps2_wreck_object *o, u32 ticks) {
         for (k = 0; k < 3; k++) b->at[k] = o->at[k] - w->home[k];
         b->speed = v;
         w->still = 0;
-    } else if (++w->still > 2) w->follow = 0;
+    } else if (++w->still > 1) {
+        ps2_land_spot on;
+        below(o->at[0], o->at[1], &on);
+        if (o->at[2] - on.high < 12.0 && !b->gone && b->down <= 0.0f) {         /* the game holds it where it has come down */
+            for (k = 0; k < 3; k++) b->at[k] = o->at[k] - w->home[k];
+            comes_down(w, b, 1, NULL);
+        } else if (w->still > 2) w->follow = 0;
+    }
     memcpy(w->was, o->at, sizeof w->was);
 }
 
@@ -1818,7 +2179,7 @@ static void burst_again(const double at[3], float size) {
     double near = BESIDE;
     vec from = { 0, 0, 0 };
     u32 i;
-    for (i = 0; i < PS2_WRECK_MOST; i++) if (wrecks[i].used && !wrecks[i].waiting && !wrecks[i].pieces[0].gone) {
+    for (i = 0; i < PS2_WRECK_MOST; i++) if (wrecks[i].used && !wrecks[i].waiting && !wrecks[i].pieces[0].gone && wrecks[i].pieces[0].down <= 0.0f) {
         const double *m = wrecks[i].pieces[0].at, *h = wrecks[i].home;
         const vec off = v3((float)(at[0] - h[0] - m[0]), (float)(at[1] - h[1] - m[1]), (float)(at[2] - h[2] - m[2]));
         if (size_of(off) < near) { near = size_of(off); from = off; w = &wrecks[i]; }
@@ -1963,6 +2324,14 @@ static void note(const ps2_wreck_world *world, const ps2_model_list *l, const ps
     k->seen = picture;
 }
 
+static void step(void) {                /* what is new comes from where the pieces are then, or it would fly ahead of them */
+    u32 j;
+    tick_air();
+    for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used) tick_wreck(&wrecks[j]);
+    tick_oil();
+    tick_sites();
+}
+
 void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, const ps2_cloud_camera *cam,
                        int (*paint)(u32 draw), int (*fresh)(int paint), u8 *hide) {
     static place where[PS2_MODEL_MOST];
@@ -1985,16 +2354,13 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
     if ((s32)(world->clock - last.clock) < 0) world = &last;        /* an older picture than the one before */
     ticks = world->clock - last.clock;
     picture++;
+    for (t = 2; t < ticks && t < 30u; t++) step();      /* after a gap, what breaks now has not been broken all the time */
     for (i = 0; i < world->count; i++) {
         const ps2_wreck_object *o = &world->object[i], *was = &last.object[i];
-        if (was->hp > 0 && !o->hp && was->kind <= 1u && o->type == was->type && i < last.count) begin(i, was, fresh);
+        if (was->hp > 0 && !o->hp && was->kind <= 1u && o->type == was->type && i < last.count) begin(i, was, o, fresh);
         if (o->hp > 0) for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used && wrecks[j].slot == i) wrecks[j].slot = 0xFFFFFFFFu;
     }
-    for (t = 0; t < ticks && t < 30u; t++) {        /* what is new comes from where the pieces are then, or it would fly ahead of them */
-        tick_air();
-        for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used) tick_wreck(&wrecks[j]);
-        tick_oil();
-    }
+    for (t = 0; t < ticks && t < 2u; t++) step();
     for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used && wrecks[j].slot < world->count) follow(&wrecks[j], &world->object[wrecks[j].slot], ticks);
     for (i = 0; i < PS2_WRECK_BURSTS; i++)
         if (world->burst[i].number && world->burst[i].number != last.burst[i].number) burst_again(world->burst[i].at, world->burst[i].size);
@@ -2015,11 +2381,18 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
         if (w->waiting) continue;
         for (i = 0; i < l->models; i++) if (where[i].slot == (int)w->slot) hide[i] = of_torn(world, &where[i], w);
     }
+    for (i = 0; i < world->count; i++) {
+        const ps2_wreck_object *o = &world->object[i];
+        const vec v = v3((float)o->speed[0], (float)o->speed[1], (float)o->speed[2]);
+        if (dot(v, v) > 1200.0f * 1200.0f) continue;            /* it has not flown there: the game has put it elsewhere */
+        if (o->type == last.object[i].type && dot(v, v) < 0.9f * dot(flew[i], flew[i])) flew[i] = mul(flew[i], powf(0.97f, (float)(ticks < 4u ? ticks : 4u)));   /* nobody saw when in a longer gap it stopped */
+        else flew[i] = v;
+    }
     for (i = 0; i < PS2_WRECK_OBJECTS; i++) {
         const ps2_wreck_object *o = &world->object[i];
         const int there = i < world->count && o->kind <= 1u;
         /* a player's own is not seen from the seat, but it is as soon as he is shot down */
-        u8 is = there && o->hp > 0 && flies(o) && (!o->kind || model_of(i, o->type, fresh));
+        u8 is = there && o->hp > 0 && flies(i) && (!o->kind || model_of(i, o->type, fresh));
         /* its wreck had to make room for another one, and the game still lets it fall: it does not get whole again */
         if (there && !o->hp && torn[i] >= 2u && o->type == last.object[i].type) is = 3;
         for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used && wrecks[j].slot == i && (!wrecks[j].waiting || !o->kind)) is = 2;
@@ -2044,6 +2417,12 @@ u32 ps2_wreck_count(void) {
     u32 i, n = 0;
     for (i = 0; i < PS2_WRECK_MOST; i++) n += wrecks[i].used != 0;
     return n;
+}
+
+int ps2_wreck_any(void) {
+    u32 i;
+    for (i = 0; i < SITES; i++) if (sites[i].used) return 1;
+    return ps2_wreck_count() != 0;
 }
 
 int ps2_wreck_near(const ps2_cloud_camera *cam, const float at[3], double round) {
@@ -2337,10 +2716,10 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         vec at, along;
         if (!p->used) continue;
         spread = 1.0f - expf(-p->age * p->slow);
-        r = p->r0 + p->grow * (1.5f * (1.0f - expf(-p->age / p->quick)) + 0.85f * p->age);
+        r = p->r0 + p->grow * (1.5f * (1.0f - expf(-p->age / p->quick)) + p->widen * p->age);
         at = seen_at(cam, p->at);
         if (p->burst) at = more(at, seen(cam, p->out), 1.0f - expf(-p->age / p->quick));
-        if (!IN_VIEW(at, r + 4.0f)) continue;
+        if (!IN_VIEW(at, r + 4.0f + (p->made ? size_of(p->aside) : 0.0f))) continue;
         if (p->trail && p->whose && !p->brief) alone = ease(0.45f * BRIEF, BRIEF, p->age);
         along = seen(cam, mul(more(p->aside, p->along, spread), 1.0f + 0.5f * alone));
         {   float far = size_of(along);             /* never shorter than it is wide; a flame is drawn out from the beginning */
@@ -2353,6 +2732,16 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         /* what a trail is made of is spread out as it widens, so ever more light comes through */
         solid = p->solid * (p->trail ? 0.75f * p->grow / fmaxf(r, 0.75f * p->grow) : powf(1.25f * p->grow / fmaxf(r, 1.25f * p->grow), 1.35f)) * ease(p->life, 0.45f * p->life, p->age);
         solid *= 1.0f + alone;
+        if (p->late) {
+            const float full = p->r0 + 1.5f * p->grow;
+            heat = expf(-powf(p->age / p->cool, 3.2f)) * mixf(0.48f, 1.0f, ease(0.0f, 0.30f, p->age));
+            solid = p->solid * powf(full / fmaxf(r, full), 1.3f) * ease(p->life, 0.5f * p->life, p->age);
+        }
+        if (p->made) {
+            const float full = p->r0 + 1.5f * p->grow;
+            heat = p->made == EARTH ? p->earth : 0.0f;
+            solid = p->solid * powf(full / fmaxf(r, full), 1.7f) * ease(p->life, 0.45f * p->life, p->age);
+        }
         /* who flies behind it looks along its trail, and would see little else */
         if (p->trail && dot(along, at) > 0.0f) solid *= mixf(0.10f, 1.0f, ease(0.12f, 0.55f, size_of(cross(unit(along), unit(at)))));
         close = ease(0.5f, 3.0f + r, at.z);
@@ -2366,20 +2755,21 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
             part *= ease(1.3f, 0.5f, off);
         }
         if (n < most) hides[n].of = j, hides[n].part = part;
-        n = put_puff(list, n, most, at, along, r, r, heat, solid * close, p->age, p->seed | (u32)p->trail << 24, PS2_WRECK_SMOKE);
+        n = put_puff(list, n, most, at, along, r, r, heat, solid * close, p->age, p->seed | (u32)(p->trail | p->lit) << 24 | MADE(p->made), PS2_WRECK_SMOKE);
     }
     for (i = 0; i < n; i++) if (hides[i].part > 0.0f && before[hides[i].of] > 0.35f)       /* a wreck stays in sight behind its own trail */
         list[i].solid *= mixf(1.0f, 0.35f / before[hides[i].of], hides[i].part);
     for (i = 0; i < DROPS; i++) {
         const drop *p = &drops[i];
+        const int water = p->seed >> 25 & 3u;       /* oil shows as drops, water as streaks of spray */
         vec at, v;
-        float r, flight = 1.0f / 1100.0f;
+        float r;
         if (!p->used) continue;
         at = seen_at(cam, p->at);
         r = p->r * ease(p->life, 0.6f * p->life, p->age);
         if (!IN_VIEW(at, 1.0f) || r * fine < 0.10f * at.z) continue;
-        v = seen(cam, v3(p->speed.x - (float)eye_speed[0], p->speed.y - (float)eye_speed[1], p->speed.z - (float)eye_speed[2]));
-        n = put_puff(list, n, most, at, more(at, v, -flight), r, r, 0.0f, 1.0f, p->age, p->seed | 1u, PS2_WRECK_OIL);
+        v = seen(cam, water ? p->speed : v3(p->speed.x - (float)eye_speed[0], p->speed.y - (float)eye_speed[1], p->speed.z - (float)eye_speed[2]));
+        n = put_puff(list, n, most, at, more(at, v, water ? -1.0f / 50.0f : -1.0f / 1100.0f), r, r, 0.0f, 1.0f, p->age, p->seed | 1u, PS2_WRECK_OIL);
     }
     for (i = 0; i < SPARKS; i++) {
         const spark *p = &sparks[i];
@@ -2410,7 +2800,7 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         if (!IN_VIEW(at, r)) continue;
         n = put_puff(list, n, most, at, at, r, r, expf(-p->age / 0.16f), 1.0f, p->age, i, PS2_WRECK_LIGHT);
         for (j = 0; left > 0.0f && j < 18u; j++) {      /* flames shoot out on all sides */
-            const vec way = seen(cam, any_way(&s));
+            const vec way = seen(cam, way_out(p->lies ? &p->up : NULL, &s));
             const float far = p->size * from_to(&s, 15.0f, 27.0f) * (1.0f - expf(-p->age / 0.045f)), thick = p->size * from_to(&s, 3.2f, 5.4f);
             const vec a = more(at, way, 0.2f * far), b = more(at, way, far);
             n = put_puff(list, n, most, a, b, thick, thick, 2.0f, left * clear_of_eye(a, b, thick), p->age, (u32)(rnd(&s) * 1023.0f), PS2_WRECK_FLAME);
@@ -2427,7 +2817,7 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         way = seen(cam, way);
         /* it leaves the middle, gets broader and falls apart from its tip */
         n = put_puff(list, n, most, more(at, way, tip * 0.55f * ease(0.05f, 0.9f, gone)), more(at, way, tip), p->r * (0.55f + 0.6f * gone), p->r * (0.55f + 0.6f * gone),
-                     gone, 1.0f - ease(0.72f, 1.0f, gone), p->age, p->seed, PS2_WRECK_SPIKE);
+                     gone, 1.0f - ease(0.72f, 1.0f, gone), p->made == EARTH ? p->earth : p->age, p->seed | (u32)p->lit << 24 | MADE(p->made), PS2_WRECK_SPIKE);
     }
     for (i = 0; i < PS2_WRECK_MOST; i++) for (j = 0; wrecks[i].used && j < wrecks[i].ncuts; j++) {      /* flames that lick along the tears */
         const wreck *w = &wrecks[i];
@@ -2534,6 +2924,43 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
     }
     for (i = 0; i < n; i++) out[i] = list[order[0][i]];
     return n;
+}
+
+void ps2_wreck_marks(const ps2_cloud_camera *cam, ps2_wreck_foam *f) {
+    u32 i, n = 0;
+    memset(f, 0, sizeof *f);
+    for (i = 0; i < SITES && n < PS2_WRECK_MARKS; i++) if (sites[i].used && sites[i].water && sites[i].at[2] < 2.0) {      /* the sea; a lake has none */
+        const site *o = &sites[i];
+        float *m = f->mark[n++];
+        m[0] = (float)(o->at[0] - cam->at[0]);
+        m[1] = (float)(o->at[1] - cam->at[1]);
+        m[2] = powf(o->size, 0.75f) * (o->body ? 31.0f : 23.0f) * (1.0f - 0.8f * expf(-o->age / 0.75f));
+        m[3] = (float)(o->seed & 63u) + 0.99f * ease(o->life, 0.38f * o->life, o->age);
+    }
+}
+
+int ps2_wreck_heard(const ps2_cloud_camera *cam, float *metres, float *side, float *size, int *water) {
+    u32 i;
+    for (i = 0; i < THUDS; i++) {
+        thud *t = &thuds[i];
+        double far = 0.0, right = 0.0;
+        int k;
+        if (!t->used) continue;
+        for (k = 0; k < 3; k++) {
+            const double v = t->at[k] - cam->at[k];
+            far += v * v;
+            right += v * cam->right[k];
+        }
+        far = sqrt(far);
+        if (far > SOUND * t->age) continue;
+        t->used = 0;
+        *metres = (float)far;
+        *side = (float)(right / fmax(far, 1.0));
+        *size = t->size;
+        *water = t->water;
+        return 1;
+    }
+    return 0;
 }
 
 void ps2_wreck_oil(float oil[3]) {

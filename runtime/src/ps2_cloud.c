@@ -4,6 +4,8 @@
 #include <string.h>
 
 #define UNITS 4.92              /* game units in a metre */
+#define RAM (32u << 20)
+#define COLOURS 0x4104D4u       /* holds where the clouds' settings are; at 0x120 of them: middle, shadow and light, RGB and a zero */
 
 static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -33,6 +35,18 @@ int ps2_cloud_game_camera(const float *m, float fx, float fy, float w, float h,
     cam->cx = 0.5 * w;
     cam->cy = 0.5 * h;
     cam->ok = 1;
+    return 1;
+}
+
+int ps2_cloud_game_light(const u8 *ram, float lit[3], float dark[3]) {
+    u32 at = 0, k;
+    if (ram) memcpy(&at, ram + COLOURS, 4);
+    at &= 0x1FFFFFFFu;
+    if (at < 0x100000u || at + 0x12Cu > RAM) return 0;
+    for (k = 0; k < 3u; k++) {
+        lit[k] = ram[at + 0x128u + k] / 255.0f;
+        dark[k] = ram[at + 0x124u + k] / 255.0f;
+    }
     return 1;
 }
 

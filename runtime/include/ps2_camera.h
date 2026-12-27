@@ -86,6 +86,13 @@ float ps2_camera_slower(float now, float want, float seconds);
 /* Goes to `want`, most of the way in `seconds`. */
 float ps2_camera_ease(float now, float want, float seconds);
 
+/* The own aircraft is lost, so many seconds ago.  The camera is close to it for a moment, then moves away and goes slowly
+   around it and higher: how far away it is (metres), how high above it and how far around, and how it shakes.
+   down: how much its nose points down, 0..1.  What dives into the ground explodes there and not further on, and the
+   camera must not be in that, so it begins further away. */
+typedef struct { float far, high, around, shake[2]; } ps2_camera_orbit;
+void ps2_camera_lost(float seconds, float down, ps2_camera_orbit *o);
+
 /* ps2_hle_camera.c, which puts this into the game.  From the picture: how dense the cloud around
    the camera is, 0..1. */
 void ps2_hle_camera_attach(void);

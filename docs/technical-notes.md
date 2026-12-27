@@ -316,7 +316,9 @@ General fixes that AC4 exposed:
   the camera, the aircraft and the scene's clock). Which of them belongs to a picture is found from the corners of the
   ground, which lie on whole places of the map: the right one puts all of them there to 0.1 of the game's
   pixels, except where the game cut a tile off, and another next to none (`ps2_land_fits`). Only the count
-  tells: low over hills nearly all corners are cut ones, and their mean says nothing. Where no ground is in view,
+  tells: low over hills nearly all corners are cut ones, and their mean says nothing. In the last half second above
+  the ground or the water every tile is a cut one, and no corner is on the map; each still lies on the ground, and so
+  the camera is checked against its height at those places (`ps2_land_lies`). Where no ground is in view,
   the aircraft tell (`ps2_wreck_fits`). The game may have made two steps between two readings and show the one in
   between, or a camera may be read while it is being written: if fewer corners fit than usual, places between two
   states are tried (`game_between`). With the last three readings instead, one picture in 500 had none that fitted,
@@ -353,7 +355,9 @@ General fixes that AC4 exposed:
   that is a quarter of a pixel: the pattern on the water trembled, and hair-thin gaps opened and closed between
   tiles. `ps2_land_settle` finds the place on the map a corner is meant to be and puts it exactly there. In
   split screen neither is done, as two cameras share a picture. `tools/test_land.py` checks the reading, the
-  search for what is in view, and the corners, on a made-up map.
+  search for what is in view, and the corners, on a made-up map. `ps2_land_at` tells what lies at one place: how high,
+  which way it faces, its colour, and whether it is water. Close by the game draws four squares for each tile, with
+  heights in between that the distant land does without, and cuts each from the middle of the tile to its corner.
 - **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and draws
   that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = A / distance - B`),
   and fades it out before the player reaches it. `ps2_cloud.c` turns the cards into places in the world,
@@ -367,7 +371,11 @@ General fixes that AC4 exposed:
   down. That matrix is checked against the camera solved over the sea whenever there is one. A replay has
   them too when its capture holds the game's memory (`--capture` does); without, it uses the solved camera
   and a fixed sun, and keeps the game's cards where that camera is missing. `tools/test_cloud.py` checks the
-  following and the noise. Near and below clouds the game also lets up to about 200 flakes fall around the
+  following and the noise. The colours are the mission's own, middle, shadow and light, three bytes each at +0x120 of
+  what `0x4104D4` points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is
+  behind you, and paints light and shadow over it as the way you look asks for; what would not be seen it leaves out.
+  Taken from that picture, as at first, the colour of the lit side jumped when one of the two was left out. Near and
+  below clouds the game also lets up to about 200 flakes fall around the
   camera, 20 to 250 m ahead, all in one command and with one picture of its sheet of particles
   (`falling_flakes`): with the camera held still, all of them sink straight down by 0.84 m in each of the
   game's frames. In flight each is in another place in every picture, by 50 pixels and more: lined up on the
@@ -448,7 +456,13 @@ General fixes that AC4 exposed:
   the afterburner, the air brake, hard turns and top speed do not. No recording shows a hit, a stall, wheels on
   the ground or the far blasts of missions 6 and 9: those use the game's own events (`func_002576C8`) with
   smooth shaking of the same kind. Recordings without a cockpit show straight flight only, so that view moves
-  like the cockpit's. The special views (events 0x14, 0x19, 0x1B, crash, end of the mission) are left alone.
+  like the cockpit's. The special views (events 0x14, 0x19, 0x1B, end of the mission) are left alone, but for that of
+  an aircraft that is lost (kind 4, its time at +0x430, its direction at +0x434). It begins 590 m away and stays behind,
+  and the replay's (kind 0x1A, worked out elsewhere) looks down from 640 m: too far to see a wreck.
+  `ps2_camera_lost` begins at 40 m, or at 65 m after a steep dive, whose fire would reach the camera, and after a second
+  moves out to 115 m, then slowly around and higher; `lost` takes it over what the land has in between, and while the
+  aircraft still falls to 75 m and aside, out of its smoke. With **Aircraft break apart** off, and in split screen, it is
+  the game's.
   `tools/test_camera.py` checks all of it on made-up flights.
 - **Modern sound effects** (`[audio] modern_sound`, `ps2_sfx.c`): recordings (`runtime/sounds`, read by
   `ps2_sfx_load.c` on its own thread) stand in for waveforms of the game, voice by voice. The table
@@ -527,7 +541,19 @@ General fixes that AC4 exposed:
   nozzle ends and how wide it is differs between aircraft, and it opens with the afterburner, so it is measured in
   every picture from the last ring of the aircraft's corners around the flame (`ps2_flame_nozzle`), and
   remembered by the aircraft's texture for when it is far away. The game puts all seven sprites there at once;
-  the flame grows in 0.35 s and dies down in 0.3 s. `tools/test_flame.py` checks finding and measuring them.
+  the flame grows in 0.35 s and dies down in 0.3 s.
+  The F-22 and the F-15S/MTD have flat nozzles, a box between two flaps, which has no such ring. `ps2_flame_flat` looks
+  for one first, in the aircraft's triangles: up is where the nearest wall is, as far behind the disc as that is wide,
+  and in planes beside the axis it then measures how far the walls are apart and how far back the flaps reach, in the
+  middle and near the sides, as those of the F-22 are pointed. It is a round one if it is nearly as high as wide, or if
+  there is no flap near its sides. The disc says little about the size, as it is up to a third smaller from the side. Of
+  the 19 aircraft with an afterburner exactly these two come out flat. `flame.frag` gets the shape in one number
+  (`flame_shape`) and scales what is across the axis by the height, so that the same cone holds a sheet; its outline goes
+  over from a box to an oval (`boxed`). In the nozzle the line of sight is cut off at the walls, at the far end and at the
+  edges of the flaps, so that no light falls on the outside of those. What burns at the far end is round there too, with
+  streaks outwards, and whoever looks at a wall sees a gleam of it. Behind it soft clouds drift along the sheet instead of
+  the dark spots, over ten halves of its width. If a nozzle cannot be measured in a picture, its wide side is that towards
+  the other engine. `tools/test_flame.py` checks finding and measuring them.
   The hot air (`hot_air`, up to 24 patches of the picture copied onto itself, shifted by less than one of the
   game's pixels, 1.6 % lighter, through a mask of wavy lines) is left out. In the outside view the nearest
   patches cover the wings and the sea around them, and a patch may be half a pixel wider than its mask, so that a
@@ -634,6 +660,20 @@ General fixes that AC4 exposed:
   halfword at +0x56 of the object says which, and `func_0018AC00` adds to it once a step. Seen from behind it is a grey
   ball that hides the wreck and its oil, so it is left out too, for aircraft that break apart and only for those
   (`ps2_wreck_torn`).
+  Where a piece comes down (`comes_down`), `ps2_land_at` tells what is there. The body explodes once more (`fireball`,
+  all of it upwards), and what is thrown up hangs on its size: on water one tall spire, a crown of spikes, sheets that burst
+  into drops, and spray (`water_up`), and after 1.7 s, when the water closes over it, a last heap (`water_back`); on land
+  columns, spikes and a skirt of dust that rolls on the way the aircraft came (`earth_up`). They are the puffs, flames and
+  drops of the fire, with what they are made of in bits 25 and 26 of their number; dust has the ground's colour, a little
+  greyer. Foam is drawn by the sea (`sea_wound`), from up to 16 places at the end of its uniform block: a web of threads
+  that is drawn outwards, for 8.5 s, and 6.5 s for what is torn off. On land it burns under a column of smoke, 30 s with the
+  last of that. The game's own explosion there (kinds 0xB5 and 0xB6), its splash (`func_00196760`) and its ring of dust
+  (`func_001FC6C0`) are left out where such an aircraft comes down, and only there.
+  The game tests the tip of the nose: what has flown into the ground stops with its middle 1.7 to 14.7 m above it, the
+  steeper the higher (`in_ground`), while one that was shot down before falls on. In a replay the last step is as short as
+  what was left of the way, and only some steps later the aircraft is gone; so its speed is kept for a second (`flew`).
+  The game has no sound for any of this but for the player's own crash, so `ps2_wreck_heard` tells `ps2_sfx.c` which can be
+  heard by now: at 1050 m/s, three times the speed of sound, as the game does with its explosions.
   A wreck lasts 32 seconds, or until 4 seconds after the last of its pieces is down, which from high up is later: the game
   takes its own aircraft away sooner, and wrecks ended in the air.
   Where it had to make room for another one, the aircraft stays hidden and without that smoke: it does not get whole again.

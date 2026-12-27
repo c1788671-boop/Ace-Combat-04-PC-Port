@@ -20,9 +20,12 @@ typedef struct { float at[3], half, alpha; } ps2_flame_sprite;     /* middle, ha
 typedef struct {
     float at[3];                /* the disc */
     float along[3];             /* backwards out of the nozzle, 1 long */
-    float radius;               /* of the nozzle */
-    float lip;                  /* how far behind the disc it ends */
+    float radius;               /* of the nozzle; if that is flat, half its width */
+    float lip;                  /* how far behind the disc it ends; if it is flat, in its middle */
     float strength, glow;       /* of what is behind the nozzle and of the disc, 0..1 */
+    float high;                 /* 0: the nozzle is round; else a flat box, and this is half its height */
+    float tip;                  /* how much less far back its flaps reach at the sides */
+    float side[3];              /* across it, the way it is wide, 1 long */
 } ps2_flame;
 
 /* Finds the flames.  slack: how far a place may be off, for each unit of its distance.  `used` tells
@@ -32,6 +35,9 @@ u32 ps2_flame_find(const ps2_flame_sprite *disc, u32 discs, const ps2_flame_spri
 /* Where the nozzle ends: at the last ring of the aircraft's corners around the flame.  at: such corners.
    Sets lip and radius, or returns 0 if there is no ring. */
 int ps2_flame_nozzle(ps2_flame *f, const float (*at)[3], u32 n, double slack);
+/* Whether it is a flat box, as on the F-22: measured inside, between its flaps and its walls.  at: the corners
+   of the aircraft's triangles, three for each.  Sets all that is said of nozzles above, or returns 0. */
+int ps2_flame_flat(ps2_flame *f, const float (*at)[3], u32 n);
 /* The part of the picture a flame can be seen in: left, top, right, bottom.  fx, fy, cx, cy: the
    lens; w, h: the picture.  Returns 0 if that is nothing. */
 int ps2_flame_box(const ps2_flame *f, double fx, double fy, double cx, double cy, float w, float h, float box[4]);

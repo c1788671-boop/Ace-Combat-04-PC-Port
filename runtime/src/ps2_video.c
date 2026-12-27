@@ -37,7 +37,7 @@ void ps2_pad_publish(int port, const ps2_pad_state *st);
 #define VK_TEX_BYTES    (512u << 20)
 
 /* the uniform block of sea.glsl */
-typedef struct { ps2_sea_uniform sea; ps2_craft_uniform craft; ps2_glass_uniform glass; ps2_wreck_uniform wreck; } scene_uniform;
+typedef struct { ps2_sea_uniform sea; ps2_craft_uniform craft; ps2_glass_uniform glass; ps2_wreck_uniform wreck; ps2_wreck_foam foam; } scene_uniform;
 
 typedef struct {
     u32 seq;
@@ -3288,8 +3288,7 @@ static void light_fog_add(const vk_draw *d) {
 /* The game's glitter on the water: added where the ground tiles left the
    alpha of water. */
 static int sea_sparkle(const vk_draw *d) {
-    return d->date && d->blend == 0x158u && d->tex != 0xFFFF && !d->tex_rt && d->wrap == 0u
-        && d->fb_w >= 480u && d->count > 6u;
+    return d->date && d->blend == 0x158u && d->tex != 0xFFFF && !d->tex_rt && d->wrap == 0u && d->fb_w >= 480u;
 }
 
 /* The sun's reflection on the water: a round glow, added where the ground tiles left the alpha of water. */
@@ -3372,8 +3371,7 @@ static int falling_flakes(const vk_draw *d) {
     return 1;
 }
 
-/* Reads the cards, and the cloud colours from how their pictures are painted: a fill of
-   the shaded colour, then light over it. */
+/* Reads the cards, and the colour of their shaded side: that of the fill their pictures begin with. */
 static u32 cloud_gather(ps2_cloud_card *out, u32 most, float *w, float *h, ps2_cloud_uniform *u) {
     u32 i, k, n = 0;
     for (i = 0; i < rep_ndraws; i++) {
@@ -3384,12 +3382,6 @@ static u32 cloud_gather(ps2_cloud_card *out, u32 most, float *w, float *h, ps2_c
             const vk_draw *p = &rep_draws[k];
             u32 q;
             if (p->rt != d->tex_rt - 1u || !p->count || p->first > rep_nverts || p->count > rep_nverts - p->first) continue;
-            if (p->blend == 0x144u) {
-                const ps2_vk_vertex *v = &rep_verts[p->first];
-                u->lit[0] = fminf(v->r / 255.0f, 1.0f);
-                u->lit[1] = fminf(v->g / 255.0f, 1.0f);
-                u->lit[2] = fminf(v->b / 255.0f, 1.0f);
-            }
             if (p->blend != 0x44u || p->tex_rt || p->tex != 0xFFFF) continue;
             for (q = p->first; q < p->first + p->count; q++) half = fmaxf(half, 0.5f * rep_verts[q].x);
             u->shade[0] = rep_verts[p->first].r / 255.0f;
@@ -3528,20 +3520,30 @@ static void game_between(const game_state *then, const game_state *now, double t
     }
 }
 
+static u32 game_fits(const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n, int cut) {
+    return cut ? ps2_land_lies(ps2_ram, cam, corner, n) : ps2_land_fits(cam, corner, n);
+}
+
 /* Finds which of them belongs to the picture: the one that puts most of the ground's corners on the map.  Low
    over hills the game cuts off nearly all it draws, so that a few must do; by chance not even those would fit.
-   Without a view of the ground its aircraft tell.  While nothing moves it is as late as the one before. */
+   Where it cuts off all, as straight above the water, they lie on the ground at least.  Without a view of the
+   ground its aircraft tell.  While nothing moves it is as late as the one before. */
 static void game_find(const ps2_sea_point *corner, u32 n, float w, float h) {
     static float usual;                 /* the part of them that fits */
     const int ground = n >= 12u;
-    u32 fits[GAME_STATES], most, i, k, j, best = game_at;
+    int cut;                            /* all of them are cut off: only a few tiles can be */
+    u32 fits[GAME_STATES], most = 0, i, k, j, best = game_at;
     float all;
     for (k = 0; k < GAME_STATES; k++) { /* the game draws its picture half a pixel to the right and down */
         game[k].cam.cx = 0.5 * w + 0.5;
         game[k].cam.cy = 0.5 * h + 0.5;
         fits[k] = !ground ? rep_models && ps2_cfg.scene_wrecks ? ps2_wreck_fits(&game[k].world, rep_models, &game[k].cam) : 0u
-                : k && same_camera(&game[k].cam, &game[k - 1u].cam) ? fits[k - 1u] : ps2_land_fits(&game[k].cam, corner, n);
+                : k && same_camera(&game[k].cam, &game[k - 1u].cam) ? fits[k - 1u] : game_fits(&game[k].cam, corner, n, 0);
+        if (fits[k] > most) most = fits[k];
     }
+    cut = ground && n < 100u && most <= 2u;
+    if (cut) for (k = 0; k < GAME_STATES; k++)
+        fits[k] = k && same_camera(&game[k].cam, &game[k - 1u].cam) ? fits[k - 1u] : game_fits(&game[k].cam, corner, n, 1);
     for (k = 0; k < GAME_STATES; k++) if (fits[k] > fits[best] + (ground ? fits[best] / 16u + 2u : 0u)) best = k;
     if (best != game_at) {
         const u32 from = game_reading - game[best].first, to = best ? game_reading + 1u - game[best - 1u].first : 0u;
@@ -3554,21 +3556,21 @@ static void game_find(const ps2_sea_point *corner, u32 n, float w, float h) {
     all = (float)ps2_land_tested(n);
     /* It may have made two steps before it was read again, and show the one between; or its camera was read
        while that was being written. */
-    if ((float)most < 0.95f * usual * all) for (i = 0; i + 1u < GAME_STATES; i++) for (k = i + 1u; k < GAME_STATES && k < i + 3u; k++) {
+    if ((float)most < 0.95f * (cut ? 1.0f : usual) * all) for (i = 0; i + 1u < GAME_STATES; i++) for (k = i + 1u; k < GAME_STATES && k < i + 3u; k++) {
         const u32 steps = game[i].clock - game[k].clock, parts = steps > 2u ? steps : 2u;
         ps2_cloud_camera cam;
         if (!game[i].cam.ok || !game[k].cam.ok || parts > 4u || same_camera(&game[i].cam, &game[k].cam)) continue;
         for (j = 1; j < parts; j++) {
             u32 now;
             ps2_cloud_camera_between(&game[k].cam, &game[i].cam, (double)j / parts, &cam);
-            if ((now = ps2_land_fits(&cam, corner, n)) <= most + most / 16u + 2u) continue;
+            if ((now = game_fits(&cam, corner, n, cut)) <= most + most / 16u + 2u) continue;
             most = now;
             game_between(&game[k], &game[i], (double)j / parts, &game[GAME_STATES]);
             game_at = GAME_STATES;
         }
     }
-    usual = fmaxf((float)most / all, 0.9f * usual);
-    game_wrong = most > 2u ? 0 : game_wrong + 1u;
+    if (!cut) usual = fmaxf((float)most / all, 0.9f * usual);
+    game_wrong = (float)most > (cut ? 0.75f * all : 2.0f) ? 0 : game_wrong + 1u;
 }
 
 static int cloud_camera(float w, float h, ps2_cloud_camera *cam) {
@@ -3637,7 +3639,9 @@ static void cloud_prepare(vk_frame *fr) {
     static float w = 512.0f, h = 448.0f;
     ps2_cloud_card cards[64];
     ps2_cloud_camera cam;
+    float dark[3];
     u32 n;
+    int k;
     cloud_ready = flight_on = 0;
     cloud_count = 0;
     scene_snow = snow_map();
@@ -3646,6 +3650,8 @@ static void cloud_prepare(vk_frame *fr) {
         || !(ps2_cfg.scene_clouds || ps2_cfg.scene_effects || ps2_cfg.scene_aircraft)) return;
     if (!scene_any) return;
     n = cloud_gather(cards, 64, &w, &h, &u);
+    /* the light is added to the shaded side here: with the sun behind you that is no lighter than where the game stops painting light */
+    if (ps2_cloud_game_light(ps2_ram, u.lit, dark)) for (k = 0; k < 3; k++) u.shade[k] = fminf(u.shade[k], dark[k] + 0.78f * (u.lit[k] - dark[k]));
     if (!cloud_camera(w, h, &cam)) return;
     cam.depth[0] = scene_depth[0];
     cam.depth[1] = scene_depth[1];
@@ -3761,7 +3767,7 @@ static void noise_upload(VkCommandBuffer cmd) {         /* once, outside of any 
 
 /* The nozzles of the aircraft that were seen, known by a texture of theirs.  They open with the
    afterburner, so close by they are measured again in every picture. */
-static struct { u32 tex, generation; float lip, radius; double loose; } nozzle[64];
+static struct { u32 tex, generation; float lip, radius, high, tip, side[3]; double loose; } nozzle[64];
 static u32 nozzles;
 
 static void flame_nozzles(const double slack) {
@@ -3801,20 +3807,59 @@ static void flame_nozzles(const double slack) {
                     corner[n++][2] = (float)far;
                 }
             }
-            if (ps2_flame_nozzle(&seen, (const float (*)[3])corner, n, slack)) {
+            if (ps2_flame_flat(&seen, (const float (*)[3])corner, n)
+                || (!(at < 64u && at != nozzles && nozzle[at].high > 0.0f) && ps2_flame_nozzle(&seen, (const float (*)[3])corner, n, slack))) {
                 if (at == 64u || at == nozzles) at = nozzles++ % 64u;
                 nozzle[at].tex = tex;
                 nozzle[at].generation = textures[tex].generation;
                 nozzle[at].lip = seen.lip;
                 nozzle[at].radius = seen.radius;
+                nozzle[at].high = seen.high;
+                nozzle[at].tip = seen.tip;
                 nozzle[at].loose = loose;
+                memcpy(nozzle[at].side, seen.side, sizeof seen.side);
+                memcpy(f->side, seen.side, sizeof seen.side);
             } else if (at == nozzles) at = 64u;
         }
         if (at < 64u) {
             f->lip = nozzle[at].lip;
             f->radius = nozzle[at].radius;
+            f->high = nozzle[at].high;
+            f->tip = nozzle[at].tip;
+            if (f->high > 0.0f && !(f->side[0] || f->side[1] || f->side[2])) {      /* not measured now: it is wide towards the other engine */
+                near = 12.0 * f->radius;
+                memcpy(f->side, nozzle[at].side, sizeof f->side);
+                for (i = 0; i < flames; i++) {
+                    const ps2_flame *o = &flame[i];
+                    double d[3], back = 0.0, apart = 0.0;
+                    if (i == j || o->along[0] * f->along[0] + o->along[1] * f->along[1] + o->along[2] * f->along[2] < 0.98f) continue;
+                    for (k = 0; k < 3u; k++) back += (d[k] = o->at[k] - f->at[k]) * f->along[k];
+                    for (k = 0; k < 3u; k++) d[k] -= back * f->along[k], apart += d[k] * d[k];
+                    apart = sqrt(apart);
+                    if (apart < f->radius || apart > near || fabs(back) > 0.3 * apart) continue;
+                    near = apart;
+                    for (k = 0; k < 3u; k++) f->side[k] = (float)(d[k] / apart);
+                }
+            }
         }
     }
+}
+
+/* A flat nozzle in one number for flame.frag: how far its wide side is turned from the direction that the shader begins with,
+   its height and how much further back its middle reaches, both by its width.  0: it is round. */
+static u32 flame_shape(const ps2_flame *f) {
+    const float *a = f->along, *s = f->side;
+    float u[3] = { 0 }, w[3], turned;
+    if (!(f->high > 0.0f)) return 0u;
+    if (fabsf(a[1]) < 0.8f) u[0] = -a[2], u[2] = a[0];      /* a x (0, 1, 0), else a x (1, 0, 0) */
+    else u[1] = a[2], u[2] = -a[1];
+    w[0] = a[1] * u[2] - a[2] * u[1];
+    w[1] = a[2] * u[0] - a[0] * u[2];
+    w[2] = a[0] * u[1] - a[1] * u[0];
+    turned = atan2f(s[0] * w[0] + s[1] * w[1] + s[2] * w[2], s[0] * u[0] + s[1] * u[1] + s[2] * u[2]) / 3.14159265f;
+    turned -= floorf(turned);                               /* half a turn is none */
+    return ((u32)(turned * 4096.0f) & 4095u) << 20 | (u32)(fminf(f->high / f->radius, 1.0f) * 1023.0f + 0.5f) << 10
+         | (u32)(fminf(0.5f * f->tip / f->radius, 1.0f) * 1023.0f + 0.5f);
 }
 
 /* The game puts all of the sprites behind the nozzle there at once: here they grow, and fade. */
@@ -4117,7 +4162,7 @@ static int effects_scene(VkCommandBuffer cmd, vk_target *zt, u32 used_w, u32 use
 
 /* Those of one draw.  Returns 0 if there are none. */
 static int flame_draw(VkCommandBuffer cmd, u32 draw, VkDescriptorSet sea_set) {
-    struct { float at[4], along[4], box[4], lens[4], burn[4], target[4]; } pc;
+    struct { float at[4], along[4], box[4], lens[4], burn[3]; u32 shape; float target[4]; } pc;
     double time = fmod((double)ps2_kernel_vblank_count() / 59.94, 600.0);
     u32 i, k, n = 0;
     for (i = 0; i < flames; i++) {
@@ -4126,6 +4171,7 @@ static int flame_draw(VkCommandBuffer cmd, u32 draw, VkDescriptorSet sea_set) {
         if (flame_after[i] != draw || (f.strength <= 0.0f && f.glow <= 0.0f)) continue;
         /* from afar it stays a pixel wide, but gets fainter */
         thin = fmin(f.radius * scene_cam.fx * rt_scale / fmax(f.at[2], 1.0), 1.0);
+        pc.shape = flame_shape(&f);
         f.radius /= (float)fmax(thin, 1e-3);
         if (!ps2_flame_box(&f, scene_cam.fx, scene_cam.fy, scene_cam.cx, scene_cam.cy, (float)rt_w, (float)rt_h, pc.box)) continue;
         for (k = 0; k < 3u; k++) {
@@ -4139,9 +4185,8 @@ static int flame_draw(VkCommandBuffer cmd, u32 draw, VkDescriptorSet sea_set) {
         pc.lens[2] = (float)scene_cam.cx;
         pc.lens[3] = (float)scene_cam.cy;
         pc.burn[0] = f.strength;
-        pc.burn[1] = f.glow;
+        pc.burn[1] = f.glow + 2.0f * (float)i;
         pc.burn[2] = (float)time;
-        pc.burn[3] = 7.3f * (float)i;
         pc.target[0] = 2.0f / (float)rt_w;
         pc.target[1] = 2.0f / (float)rt_h;
         pc.target[2] = (float)rt_scale;
@@ -4625,6 +4670,27 @@ static int wreck_fresh(int paint) {
     return wreck_paint[paint].used && textures[wreck_paint[paint].look.tex].generation == wreck_paint[paint].generation;
 }
 
+/* How bright the day is, as the game lights its models. */
+static float how_bright(void) {
+    const float *shine = (const float *)(ps2_ram + GAME_LIGHT), day = (shine[0] + shine[1] + shine[2]) / 2.7f;
+    return day >= 0.0f && day < 1.0f ? 0.12f + 0.88f * day : 1.0f;
+}
+
+/* The ground, with the colour of what flies up from it: sand and snow are as they are drawn, below grass and trees there is
+   brown earth. */
+static int wreck_ground(double east, double north, ps2_land_spot *s) {
+    static const float earth[3] = { 0.42f, 0.35f, 0.27f };
+    float grown;
+    int k;
+    if (!ps2_land_at(ps2_ram, east, north, s)) return 0;
+    grown = fminf(fmaxf((0.45f - (s->colour[0] + s->colour[1] + s->colour[2]) / 3.0f) / 0.25f, 0.0f), 1.0f);
+    for (k = 0; k < 3; k++) {
+        const float drawn = fminf(s->colour[k] * land_tint[k] / 128.0f, 1.0f);
+        s->colour[k] = drawn + (earth[k] * how_bright() - drawn) * 0.7f * grown;
+    }
+    return 1;
+}
+
 static void wreck_prepare(vk_frame *fr) {
     static u8 hide[PS2_MODEL_MOST];
     static ps2_wreck_group group[PS2_WRECK_MOST * 4u];
@@ -4649,7 +4715,12 @@ static void wreck_prepare(vk_frame *fr) {
         const u32 fits = k == game_at || game[k].world.scene != game[game_at].world.scene ? 0u : ps2_wreck_fits(&game[k].world, rep_models, &scene_cam);
         if (fits > most) { most = fits; i = k; }
     }
+    ps2_wreck_ground(wreck_ground);
     ps2_wreck_picture(&game[i].world, rep_models, &scene_cam, wreck_look, wreck_fresh, hide);
+    {   float metres, side, size;
+        int water;
+        while (ps2_wreck_heard(&scene_cam, &metres, &side, &size, &water)) ps2_sfx_crash(water, size, metres, side);
+    }
     for (i = 0; i < rep_models->ranges; i++) {          /* nothing is left of the game's own */
         const ps2_model_range *r = &rep_models->range[i];
         if (!hide[r->model] || r->first + r->count > rep_nverts) continue;
@@ -4658,7 +4729,7 @@ static void wreck_prepare(vk_frame *fr) {
             ((ps2_vk_vertex *)fr->vptr)[k] = rep_verts[r->first];
         }
     }
-    if (!ps2_wreck_count()) return;
+    if (!ps2_wreck_any()) return;
     for (i = 0; i < PS2_WRECK_PAINTS; i++)
         if (wreck_paint[i].used && ps2_wreck_uses(i)) { textures[wreck_paint[i].look.tex].rec_seq = tex_rec_seq; wreck_paint[i].seen = rep_number; }
     for (i = 0; i < rep_ndraws; i++) {                  /* where they belong */
@@ -4730,6 +4801,15 @@ static void wreck_prepare(vk_frame *fr) {
     }
 }
 
+/* Foam on the sea where one has fallen in, in this picture or none. */
+static void wreck_foam(vk_frame *fr) {
+    ps2_wreck_foam f;
+    if (!fr->sea_set) return;
+    if (wreck_done == rep_number && rep_number) ps2_wreck_marks(&scene_cam, &f);
+    else memset(&f, 0, sizeof f);
+    memcpy((u8 *)fr->sea_ptr + offsetof(scene_uniform, foam), &f, sizeof f);
+}
+
 /* What puff.vert reads: where the clouds are, and what they are made of. */
 static int puff_ready(vk_frame *fr) {
     VkDescriptorSetAllocateInfo ai;
@@ -4766,12 +4846,10 @@ static int puff_ready(vk_frame *fr) {
 static void wreck_smoke(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d, vk_target *t, vk_target *zt, int copied) {
     struct { float target[4], lens[4], right[4], down[4], ahead[4], sun[4]; } pc;
     const u32 used_w = d->fb_w, used_h = (u32)(d->scissor[3] + 1);
-    const float *shine = (const float *)(ps2_ram + GAME_LIGHT);
     VkDeviceSize where = (VkDeviceSize)(VK_MAX_VERTS - WRECK_PUFFS) * sizeof(ps2_vk_vertex);
     VkViewport vp;
     VkRect2D sc;
     VkDescriptorSet sets[5];
-    float day;
     u32 k;
     if (!effects_ok || (!noise_img && noise_make() != 0) || !puff_ready(fr)) return;
     if (!noise_there) {
@@ -4804,8 +4882,7 @@ static void wreck_smoke(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d, vk_
         pc.sun[1] += scene_sun[k] * (float)scene_cam.down[k];
         pc.sun[2] += scene_sun[k] * (float)scene_cam.ahead[k];
     }
-    day = (shine[0] + shine[1] + shine[2]) / 2.7f;
-    pc.sun[3] = day >= 0.0f && day < 1.0f ? 0.12f + 0.88f * day : 1.0f;
+    pc.sun[3] = how_bright();
     pc.right[3] = cloud_cover ? 1.0f : 0.0f;
     sets[0] = zscene_set;
     sets[1] = noise_set;
@@ -5165,6 +5242,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     sea_prepare(fr);
     cloud_prepare(fr);
     wreck_prepare(fr);
+    wreck_foam(fr);
     smoke_step = wreck_puffs != 0;
     flame_prepare(fr);
     scene_seat = ps2_cfg.scene_lighting && light_ok && seat_view();

@@ -56,6 +56,14 @@ int ps2_land_settle(const ps2_cloud_camera *cam, float *x, float *y, float q);
 u32 ps2_land_fits(const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n);
 /* It looks at only so many of n. */
 u32 ps2_land_tested(u32 n);
+/* The same when so little of the ground is in view that the game cut off every tile: no corner is on the map then, but
+   each still lies on the ground.  How many do with this camera; over the sea all do whichever way it has gone sideways. */
+u32 ps2_land_lies(const u8 *ram, const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n);
+/* What lies at one place, metres east and north, just as the game draws it close by: how high, which way it faces (east,
+   north, up), its colour around there, 0..1, and whether it is water. */
+typedef struct { float high, way[3], colour[3]; int water; } ps2_land_spot;
+/* Returns 0 if there is no map. */
+int ps2_land_at(const u8 *ram, double east, double north, ps2_land_spot *s);
 
 #ifdef __cplusplus
 }

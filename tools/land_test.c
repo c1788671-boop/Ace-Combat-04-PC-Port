@@ -61,6 +61,7 @@ int main(void) {
     float far = 60000;
     u64 sign;
     u32 want = 0, seen = 0;
+    int cut = 0;
     CHECK(!ps2_land_sign(ram) && !ps2_land_read(ram, &land) && ps2_land_far(ram) == 0, "a map without a game");
     word(0x410694, 0x20000000 | OBJECT);
     word(OBJECT + 0x08, BLOCKS); word(OBJECT + 0x0C, HEIGHTS); word(OBJECT + 0x1C, GROUPS);
@@ -133,6 +134,59 @@ int main(void) {
     }
     CHECK(seen > 1000, "only %u tiles in view", seen);
 
+    for (int turn = 0; turn < 20000; turn++) {      /* one place: on the triangle that the game draws there, in the picture of its tile */
+        static const int cuts[2][2][3] = { { { 0, 1, 3 }, { 0, 3, 2 } }, { { 0, 1, 2 }, { 1, 3, 2 } } };
+        double x = (turn < 19000 ? 256 : 384) * (2 * rnd() - 1) + 256, z = 256 * 2 * rnd(), best = -1, up = 0, away = 0;       /* in halves of a tile */
+        int ax = (int)floor(x), az = (int)floor(z), tx = (int)floor(x / 2), tz = (int)floor(z / 2), high[4];
+        u32 e = entry_at(tx, tz), col, row, c;
+        ps2_land_spot s, east, north;
+        for (int k = 0; k < 4; k++) {
+            int cx = ax + (k & 1), cz = az + (k >> 1);
+            u32 a = fold((int)floor(cx / 2.0)), b = fold((int)floor(cz / 2.0));
+            high[k] = ram[HEIGHTS + ram[BLOCKS + a / 16 + b / 16 * 16] * 1024 + a % 16 * 2 + (cx & 1) + (b % 16 * 2 + (cz & 1)) * 32];
+        }
+        for (int k = 0; k < 2; k++) {           /* the one that it lies in */
+            const int *n = cuts[(ax + az) & 1][k];
+            double q[3][2], area, w[3], least;
+            for (int m = 0; m < 3; m++) { q[m][0] = ax + (n[m] & 1); q[m][1] = az + (n[m] >> 1); }
+            area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+            for (int m = 0; m < 3; m++) {
+                const double *f = q[(m + 1) % 3], *g = q[(m + 2) % 3];
+                w[m] = ((f[0] - x) * (g[1] - z) - (g[0] - x) * (f[1] - z)) / area;
+            }
+            least = fmin(w[0], fmin(w[1], w[2]));
+            if (least > best) { best = least; up = w[0] * high[n[0]] + w[1] * high[n[1]] + w[2] * high[n[2]]; }
+        }
+        x = (x - 256) * 1024 / 4.92;
+        z = (z - 256) * 1024 / 4.92;
+        CHECK(best > -1e-9 && ps2_land_at(ram, x, z, &s), "nothing lies at %.0f, %.0f", x, z);
+        CHECK(fabs(s.high - up * 80 / 4.92) < 0.01, "at %.0f, %.0f it is %.2f high, not %.2f", x, z, s.high, up * 80 / 4.92);
+        if (best > 0.01) {                      /* and it faces across that triangle */
+            ps2_land_at(ram, x + 0.5, z, &east);
+            ps2_land_at(ram, x, z + 0.5, &north);
+            away = fabs((east.high - s.high) * 2 + s.way[0] / s.way[2]) + fabs((north.high - s.high) * 2 + s.way[1] / s.way[2]);
+        }
+        CHECK(away < 0.01 && fabs(s.way[0] * s.way[0] + s.way[1] * s.way[1] + s.way[2] * s.way[2] - 1) < 1e-5 && s.way[2] > 0, "at %.0f, %.0f it faces another way", x, z);
+        col = (u32)((x * 4.92 / 2048 + 128 - tx) * 16);
+        row = (u32)((z * 4.92 / 2048 + 128 - tz) * 16);
+        if (e & 1024) col = 15 - col;
+        if (e & 2048) row = 15 - row;
+        c = ram[PICTURES + 256 * (e & 1023) + col + row * 16];
+        CHECK(s.water == (c < 8), "there is %s at %.0f, %.0f", s.water ? "water" : "land", x, z);
+        {   double mean[3] = { 0, 0, 0 }, n = 0;
+            for (int b = (int)row - 1; b <= (int)row + 1; b++) for (int a = (int)col - 1; a <= (int)col + 1; a++) if (a >= 0 && b >= 0 && a < 16 && b < 16) {
+                u32 t = ram[PICTURES + 256 * (e & 1023) + a + b * 16], at = (t & ~0x18u) | (t & 8) << 1 | (t & 16) >> 1;
+                if (at < 8 && c >= 8) continue;         /* a shore is not blue */
+                for (int k = 0; k < 3; k++) mean[k] += ram[COLOURS + 4 * at + (u32)k];
+                n++;
+            }
+            for (int k = 0; k < 3; k++) CHECK(fabs(mean[k] / n / 255 - s.colour[k]) < 1e-4, "it has another colour at %.0f, %.0f", x, z);
+        }
+    }
+    {   ps2_land_spot s;
+        CHECK(!ps2_land_at(NULL, 0, 0, &s) && !ps2_land_at(ram, 1e30, 0, &s) && !ps2_land_at(ram, 0, NAN, &s), "there is ground without a map");
+    }
+
     for (int turn = 0; turn < 60; turn++) {         /* the corners of the game's ground, cut off as it does it */
         double yaw = 6.28 * rnd(), pitch = -0.1 - 0.6 * rnd(), roll = rnd() - 0.5, x = 9000 * rnd(), y = 9000 * rnd(), h = 300 + 2000 * rnd();
         ps2_cloud_camera cam = camera(x, y, h, yaw, pitch, roll), other = camera(x, y, h, yaw + 0.01, pitch, roll + 0.01);
@@ -167,6 +221,41 @@ int main(void) {
             CHECK(!ps2_land_settle(&cam, &px, &py, p[0].q * 1.01f) || fabsf(px - p[0].x - 3) < 0.1f, "something else is moved to the map");
         }
     }
+    for (int turn = 0; turn < 60; turn++) {         /* low above the ground, looking down on it: every tile is cut off */
+        const double yaw = 6.28 * rnd(), pitch = -1.57 + 0.5 * rnd(), roll = rnd() - 0.5, x = 9000 * rnd(), y = 9000 * rnd();
+        const ps2_cloud_camera base = camera(x, y, 0, yaw, pitch, roll);
+        ps2_sea_point p[40];
+        ps2_cloud_camera cam, on, turned;
+        ps2_land_spot s;
+        u32 n = 0, lie, step, off;
+        ps2_land_at(ram, x, y, &s);
+        cam = camera(x, y, s.high + 40 + 80 * rnd(), yaw, pitch, roll);
+        while (n < 40) {                            /* where a ray through the picture meets it */
+            const double a = (512 * rnd() - cam.cx) / cam.fx, b = (448 * rnd() - cam.cy) / cam.fy;
+            double near = 0, far = 0, d[3];
+            for (int k = 0; k < 3; k++) d[k] = base.right[k] * a + base.down[k] * b + base.ahead[k];
+            while (far < 3000 && ps2_land_at(ram, cam.at[0] + d[0] * far, cam.at[1] + d[1] * far, &s) && cam.at[2] + d[2] * far > s.high) { near = far; far += 5; }
+            if (far >= 3000) { n = 0; break; }
+            for (int k = 0; k < 40; k++) {
+                const double half = 0.5 * (near + far);
+                ps2_land_at(ram, cam.at[0] + d[0] * half, cam.at[1] + d[1] * half, &s);
+                if (cam.at[2] + d[2] * half > s.high) near = half; else far = half;
+            }
+            p[n++] = (ps2_sea_point){ (float)(floor((a * cam.fx + cam.cx) * 16) / 16), (float)(floor((b * cam.fy + cam.cy) * 16) / 16), 0, 0, (float)(1 / (far * 4.92)) };
+        }
+        if (!n) continue;
+        on = camera(cam.at[0] + 2 * cam.ahead[0], cam.at[1] + 2 * cam.ahead[1], cam.at[2] + 2 * cam.ahead[2], yaw, pitch, roll);
+        turned = camera(cam.at[0], cam.at[1], cam.at[2], yaw, pitch + 0.03, roll + 0.03);
+        CHECK(ps2_land_fits(&cam, p, n) < 3, "%u corners of tiles that are cut off are on the map", ps2_land_fits(&cam, p, n));
+        lie = ps2_land_lies(ram, &cam, p, n);
+        step = ps2_land_lies(ram, &on, p, n);
+        off = ps2_land_lies(ram, &turned, p, n);
+        CHECK(lie > n * 3 / 4, "turn %d: with the right camera %u of %u lie on the ground", turn, lie, n);     /* a sixteenth of a pixel is much on the steepest slopes */
+        CHECK(step < n / 4 && off < n / 4, "turn %d: a step further %u of %u do, turned %u", turn, step, n, off);
+        cut++;
+    }
+    CHECK(cut > 30, "only %d views of the ground from close above it", cut);
+    CHECK(!ps2_land_lies(NULL, &(ps2_cloud_camera){ .ok = 1, .fx = 1, .fy = 1 }, &(ps2_sea_point){ .q = 1 }, 1), "something lies on the ground without a map");
     free(land.tile);
     free(land.texels);
     if (wrong) { printf("%d things wrong\n", wrong); return 1; }

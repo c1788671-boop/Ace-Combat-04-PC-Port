@@ -2,7 +2,8 @@
    aircraft: what is read of the game's objects and of its clock in a flight, a pause, a new try and a replay;
    that a wreck begins and ends when it should, hides the game's own model, stands still in a pause and
    repeats itself; that nothing overflows when many fall at once; how large its fireball gets and that it burns
-   out; when oil gets onto the lens; and which of the game's own explosions and columns of smoke are left out (ps2_hle_wreck.c). */
+   out; when oil gets onto the lens; what flies up where a wreck comes down, in the sea and on land, and when that is
+   heard; and which of the game's own explosions and columns of smoke are left out (ps2_hle_wreck.c). */
 #include "../runtime/src/ps2_hle_wreck.c"
 #include <math.h>
 #include <stdio.h>
@@ -391,6 +392,7 @@ static void begin(int n) {              /* n aircraft fly north side by side, th
     cam = (ps2_cloud_camera){ .ok = 1, .right = { 1, 0, 0 }, .down = { 0, 0, -1 }, .ahead = { 0, 1, 0 }, .at = { 6, -60, 1508 }, .fx = 377, .fy = 586, .cx = 256.5, .cy = 224.5, .depth = { 5.7, 0 } };
 }
 static void follow(void) { cam.at[1] = world.object[0].at[1] - 60; }
+static int surface_set;                 /* there is made-up ground, not the sea everywhere */
 
 /* The fire of an explosion so many steps ago: how far from its middle it reaches, and how hot the hottest of it is. */
 static float ball(const double at[3], u32 steps, float *hot, u32 *flames) {
@@ -578,6 +580,24 @@ static int smoke(u32 record) {
 }
 static int smoke_of(int craft) { return smoke(TABLE + (u32)craft * 0xA0u); }
 
+/* Something falls into the water so many metres beside an aircraft: 1 if the game's splash is left out.  what: 4 for an aircraft. */
+static int splash_at(u32 what, int craft, float aside) {
+    const u32 place = 0x520000;
+    for (u32 k = 0; k < 3; k++) { float v; memcpy(&v, ram + TABLE + (u32)craft * 0xA0u + 4 * k, 4); number(place + 4 * k, v + (k ? 0 : aside * (float)UNITS)); }
+    regs.r[5].ud[0] = place;
+    return called(0x196760, what, 0);
+}
+/* The ring of dust of an explosion there that the game is filling. */
+static int ring_at(u32 kind, int craft, float aside, u32 from_where) {
+    int r;
+    splash_at(0, craft, aside);                 /* only for the place */
+    called(0x1F09C8, BURSTS + 20 * 0x40, kind);
+    regs.r[31].ud[0] = from_where;
+    r = called(0x1FC6C0, 0x520000, 0);
+    regs.r[31].ud[0] = 0;
+    return r;
+}
+
 static void left_out(void) {
     const u32 always = 0x3E003Eu, never = 0;
     const float own[3] = { 0, 0, 0 };
@@ -585,7 +605,7 @@ static void left_out(void) {
     for (u32 i = 0; i < 0x2000000u >> PS2_PAGE_BITS; i++) ps2_pt[i] = ram + (i << PS2_PAGE_BITS);
     ps2_ram = ram;
     ps2_hle_wreck_attach();
-    CHECK(nhooks == 5, "%d hooks", nhooks);
+    CHECK(nhooks == 7, "%d hooks", nhooks);
     word(0x2A1F70, TABLE);
     phase(0x0B);
     ps2_cfg.scene_wrecks = 1;
@@ -621,18 +641,27 @@ static void left_out(void) {
     fly(1);
     tell();
     CHECK((r = shows(6, 0xC3, 2, 20, -1)) == always, "the next one at a wreck: %08X", r);
+    CHECK((r = shows(13, 0xB5, 2, 4, -1)) == always && (r = shows(14, 0xB6, 2, 0, -1)) == always, "where it hits the ground: %08X", r);
+    CHECK((r = shows(15, 0xB5, 2, 26, -1)) == never, "of something else on the ground there: %08X", r);
+    CHECK((r = shows(16, 0xB4, 2, 0, -1)) == never && (r = shows(17, 0xF4, 2, 0, -1)) == never, "of a missile that hits the ground there: %08X", r);
+    CHECK(splash_at(4, 2, 6) && !splash_at(4, 2, 26) && !splash_at(0, 2, 0) && !splash_at(5, 2, 0), "the splash of a wreck, of something beside it, of weapons");
+    CHECK(splash_at(4, 1, 6) && splash_at(4, 1, 15), "the splash of one that flies into the water, also with its nose first");
+    CHECK(ring_at(0xB5, 2, 6, 0x1F12C8) && ring_at(0xB6, 1, 0, 0x1F12C8), "the dust of a wreck, and of one that flies into the ground");
+    CHECK(!ring_at(0xB5, 2, 26, 0x1F12C8) && !ring_at(0xB4, 2, 0, 0x1F12C8) && !ring_at(0xB5, 2, 0, 0x20C408), "the dust of something else there");
     ps2_cfg.scene_wrecks = 0;
     CHECK((r = shows(7, 0xC2, 2, 0, -1)) == never, "with the setting off: %08X", r);
+    CHECK(!splash_at(4, 2, 0) && !ring_at(0xB5, 2, 0, 0x1F12C8), "splash and dust with the setting off");
     CHECK(!smoke_of(2), "smoke with the setting off");
     ps2_cfg.scene_wrecks = 1;
     world.object[3].speed[1] = 5;               /* parked: nothing breaks there */
-    fly(1);
+    fly(90);
     tell();
     CHECK((r = shows(8, 0xC1, 3, 0, 0)) == never, "of a parked one: %08X", r);
-    CHECK(!smoke_of(3), "smoke behind a parked one");
+    CHECK(!smoke_of(3) && !splash_at(4, 3, 0), "smoke behind a parked one");
     phase(0x10);                                /* the replay: all hit points are what they were at the end */
     for (int i = 0; i < 2; i++) word(TABLE + (u32)i * 0xA0u + 0x5Cu, 0);
     CHECK(!smoke_of(0) && !smoke_of(1), "smoke in the replay behind one that still flies");
+    CHECK((r = shows(18, 0xB6, 1, 6, -1)) == always, "where it hits the ground in the replay, some steps before it is taken away: %08X", r);
     for (int i = 0; i < 2; i++) word(TABLE + (u32)i * 0xA0u + 0x54u, 0x20000u);
     CHECK(smoke_of(0) && smoke_of(1), "smoke in the replay behind one that falls");
     phase(0x0B);
@@ -648,7 +677,7 @@ static void left_out(void) {
     CHECK((r = shows(10, 0xC1, 0, 0, -1)) == always, "of the player's own: %08X", r);
     CHECK(smoke_of(0), "smoke behind the player's own");
     ps2_wreck_reset();
-    CHECK(!ps2_wreck_takes(ram, own) && !smoke_of(0), "a wreck of the last flight");
+    CHECK(!ps2_wreck_takes(ram, own, 0) && !smoke_of(0), "a wreck of the last flight");
     word(0x4104F4, 0);
     CHECK((r = shows(11, 0xC1, 0, 0, -1)) == never, "without a mission: %08X", r);
     CHECK(!smoke_of(0), "smoke without a mission");
@@ -823,7 +852,7 @@ static void trails(void) {
             look();
             for (u32 j = 0; j < puffs; j++) old += puff[j].kind == PS2_WRECK_SMOKE && puff[j].seed >> 24 & 1 && puff[j].age > 3.2f;
             CHECK(puffs < 6144, "with %u wrecks at one time there are %u puffs", ps2_wreck_count(), puffs);
-            CHECK(old > 200, "with %u wrecks at one time there are only %u puffs older than 3.2 s", ps2_wreck_count(), old);
+            CHECK(old > 220, "with %u wrecks at one time there are only %u puffs older than 3.2 s", ps2_wreck_count(), old);
             world.object[PS2_WRECK_MOST + 1].hp = 0;
         }
     }
@@ -1000,7 +1029,7 @@ static void flight(void) {
     begin(2);                                   /* parked, or replaced by another one: nothing breaks */
     for (i = 0; i < 30; i++) { picture(1); follow(); }
     world.object[1].speed[1] = 5;
-    picture(1);
+    for (i = 0; i < 90; i++) picture(1);
     world.object[1].hp = 0;
     picture(1);
     CHECK(!ps2_wreck_count(), "a parked one breaks apart");
@@ -1056,6 +1085,249 @@ static void flight(void) {
     CHECK(!ps2_wreck_count(), "a wreck without a mission");
 }
 
+/* ---- where one comes down ---- */
+
+#define MADE_OF(p) ((p)->seed >> 25 & 3u)       /* 1 water, 2 earth */
+static struct { float high, rise; int water; } ground;      /* made up: so high at 0 0, rising to the east */
+static int ground_at(double east, double north, ps2_land_spot *s) {
+    const double n = sqrt(1 + ground.rise * ground.rise);
+    (void)north;
+    s->high = (float)(ground.high + ground.rise * east);
+    s->way[0] = (float)(-ground.rise / n); s->way[1] = 0; s->way[2] = (float)(1 / n);
+    s->colour[0] = 0.5f; s->colour[1] = 0.4f; s->colour[2] = 0.3f;
+    s->water = ground.water;
+    return 1;
+}
+typedef struct { u32 spray, dust, spikes, drops, lit, fire, smoke; double low, wide, high, north; float hot; } heap;   /* what is within 90 m of a place; north: how far that way its water or dust is */
+static heap heap_at(const double at[3]) {
+    heap h = { .low = 1e9 };
+    look();
+    for (u32 i = 0; i < puffs; i++) {
+        const ps2_wreck_puff *p = &puff[i];
+        double w[3], tip[3], off;
+        const u32 made = MADE_OF(p);
+        for (int k = 0; k < 3; k++) {
+            w[k] = cam.at[k] + p->a[0] * cam.right[k] + p->a[1] * cam.down[k] + p->a[2] * cam.ahead[k];
+            tip[k] = p->b[0] * cam.right[k] + p->b[1] * cam.down[k] + p->b[2] * cam.ahead[k];
+        }
+        off = hypot(w[0] - at[0], w[1] - at[1]);
+        if (off > 90 || fabs(w[2] - at[2]) > 150) continue;
+        if (p->kind == PS2_WRECK_SMOKE && made) {
+            if (made == 1) h.spray++; else h.dust++;
+            h.lit += p->seed >> 24 & 1;
+            h.low = fmin(h.low, w[2] - at[2]);
+            h.wide = fmax(h.wide, off);
+            h.north += w[1] - at[1];
+            h.high = fmax(h.high, w[2] + fabs(tip[2]) - at[2]);
+            if (made == 2) CHECK((u32)p->heat % 256 > 100 && (u32)p->heat % 256 < 150 && (u32)p->heat / 65536 < (u32)p->heat % 256, "the dust has the colour %06X", (u32)p->heat);
+        } else if (p->kind == PS2_WRECK_SPIKE && made) h.spikes++;
+        else if (p->kind == PS2_WRECK_OIL && made) h.drops++;
+        else if (p->kind == PS2_WRECK_SMOKE && !(p->seed >> 24 & 1)) {
+            h.smoke++;
+            if (p->heat > 0.2f) h.fire++;
+            h.hot = fmaxf(h.hot, p->heat);
+        }
+    }
+    if (h.spray + h.dust) h.north /= h.spray + h.dust;
+    return h;
+}
+/* It falls until its body is down; where that is. */
+static int until_down(int craft, double at[3], int most) {
+    const double *m = world.object[craft].at;
+    for (int i = 1; i <= most; i++) {
+        double was[3];
+        ps2_land_spot s;
+        memcpy(was, m, sizeof was);
+        sink(craft, 1);
+        s.high = 0;
+        if (surface_set) ground_at(m[0], m[1], &s);
+        if (m[2] > s.high) continue;
+        memcpy(at, m, sizeof was);
+        at[2] = s.high;
+        for (int k = 0; k < 3; k++) world.object[craft].speed[k] = 0;      /* the game leaves it there */
+        world.object[craft].at[2] = s.high;
+        return i;
+    }
+    return 0;
+}
+
+static void impacts(void) {
+    ps2_wreck_foam foam;
+    double at[3];
+    float metres, side_, size;
+    int water, steps, told, times;
+    heap h;
+    ground.high = 0; ground.rise = 0; ground.water = 1;
+    for (int run = 0; run < 3; run++) {         /* 0 into the sea, 1 into the ground, on a slope, 2 into a river there */
+        surface_set = run > 0;
+        ground.high = 90; ground.rise = 0.2f; ground.water = run == 2;
+        ps2_wreck_ground(run ? ground_at : NULL);
+        begin(2);
+        world.object[1].at[2] = 520;
+        fly(30);
+        world.object[1].hp = 0;
+        fly(4);
+        look_at(world.object[1].at, 700, 0, 60);
+        steps = until_down(1, at, 60 * 60);
+        CHECK(steps > 60, "run %d: it is down after %d steps", run, steps);
+        CHECK(!ps2_wreck_heard(&cam, &metres, &side_, &size, &water), "run %d: it is heard at once", run);
+        look_at(at, 0, -260, 90);
+        cam.at[0] += 40;                        /* it lies on the left */
+        h = heap_at(at);
+        CHECK(run == 1 ? !h.spray && h.dust >= 25 : h.spray >= 25 && !h.dust, "run %d: %u puffs of water, %u of earth", run, h.spray, h.dust);
+        CHECK(h.lit > 0.8f * (h.spray + h.dust), "run %d: %u of %u in the light of its fire", run, h.lit, h.spray + h.dust);
+        CHECK(h.spikes >= 14 && (run == 1) == !h.drops, "run %d: %u spikes and %u drops of water", run, h.spikes, h.drops);
+        times = 0;
+        for (int i = 1; i <= 40 * 60; i++) {
+            const float *m = NULL;              /* its foam; what has come off it falls elsewhere */
+            const int all = i == 8 || i == 30 || i == 60 || i == 150 || i == 300 || i == 600 || i == 900 || i == 2000;
+            const double far = sqrt(pow(at[0] - cam.at[0], 2) + pow(at[1] - cam.at[1], 2) + pow(at[2] - cam.at[2], 2));
+            picture(1);
+            if (ps2_wreck_heard(&cam, &metres, &side_, &size, &water)) {
+                times++;
+                CHECK(fabs(i / 60.0 - far / 1050) < 0.06, "run %d: heard after %.2f s, %.0f m away", run, i / 60.0, far);
+                CHECK(fabs(metres - far) < 8 && side_ < -0.05f && side_ > -0.5f && size > 0.7f && size < 1.4f && water == (run != 1), "run %d: heard %.0f m away, side %.2f, size %.2f, water %d", run, metres, side_, size, water);
+            }
+            if (!all) continue;
+            h = heap_at(at);
+            sound("where one came down");
+            ps2_wreck_marks(&cam, &foam);
+            for (int n = 0; n < PS2_WRECK_MARKS; n++)
+                if (foam.mark[n][2] > 0 && hypot(foam.mark[n][0] + cam.at[0] - at[0], foam.mark[n][1] + cam.at[1] - at[1]) < 6) m = foam.mark[n];
+            CHECK((m != NULL) == (run == 0 && i < 510), "run %d: after %.1f s there is %s foam", run, i / 60.0, m ? "" : "no");
+            if (m) {
+                const float left = m[3] - floorf(m[3]);
+                CHECK(m[2] > (i > 90 ? 26 : 6) && m[2] < 40, "after %.1f s the foam reaches %.1f m", i / 60.0, m[2]);
+                CHECK(i <= 150 ? left > 0.9f : i < 400 || left < 0.35f, "after %.1f s %.2f of the foam is left", i / 60.0, left);
+                CHECK(m[0] > -60 && m[1] > 200 && m[1] < 320, "foam at %.0f %.0f", m[0], m[1]);
+            }
+            if (i == 30) CHECK(h.fire >= 20 && h.hot > 0.8f && (run == 1 ? h.high > 10 : h.high > 34) && h.high < 75, "run %d: after half a second %u lumps burn %.2f, it is thrown %.0f m high", run, h.fire, h.hot, h.high);
+            if (i == 150) CHECK(run == 1 ? h.dust > 10 : h.spray > 25, "run %d: after 2.5 s %u of water and %u of earth are there", run, h.spray, h.dust);
+            if (i == 900) CHECK(run == 1 ? h.fire >= 5 && h.smoke > 60 : !h.smoke && !h.spray, "run %d: after 15 s %u burn, %u of smoke, %u of water", run, h.fire, h.smoke, h.spray);
+            if (i == 2000) CHECK(!h.smoke && !h.dust && !h.spray && !h.spikes, "run %d: after 33 s %u of smoke and %u of dust", run, h.smoke, h.dust);
+            CHECK(!(h.spray + h.dust) || h.low > -12, "run %d: after %.1f s something is thrown up from %.0f m below", run, i / 60.0, h.low);
+        }
+        CHECK(!ps2_wreck_any(), "run %d: 40 s later there is still something", run);
+        CHECK(times == 1, "run %d: heard %d times", run, times);
+    }
+
+    /* the player flies into the ground: the game holds the aircraft there and has a sound of its own for that */
+    surface_set = 1;
+    ground.high = 40; ground.rise = 0; ground.water = 0;
+    /* 1: he is shot down, high up; 2: into the ground in a replay, where he keeps his speed; 3: shot down over the sea;
+       4: a replay again, its last step is short, and only after some more he is gone; 5: with the nose first, whose tip
+       touches the ground when his middle is still 15 m above; 6: shot down on level flight at that height; 7: as 4, but
+       for a second and a half before that there is no picture; 8: for a second there is none, and then he is gone */
+    for (int run = 0; run < 9; run++) {
+        const int hit = run == 1 || run == 3 || run == 6;
+        float level[3][3];
+        begin(1);
+        ground.water = run == 3;
+        memcpy(level, world.object[0].turn, sizeof level);
+        if (run == 5) for (int k = 0; k < 3; k++) { world.object[0].turn[1][k] = level[2][k]; world.object[0].turn[2][k] = level[1][k]; world.object[0].turn[0][k] = -level[0][k]; }
+        world.object[0].at[2] = run == 6 ? 55 : hit ? 700 : 60;
+        world.object[0].speed[2] = hit ? 0 : -60;
+        fly(hit ? 30 : 18);
+        if (run == 4) {
+            for (int k = 0; k < 3; k++) world.object[0].speed[k] *= 0.05;
+            for (int i = 0; i < 5; i++) { world.object[0].at[2] = 46; picture(1); }
+        }
+        if (run == 7) {
+            for (int k = 0; k < 3; k++) world.object[0].speed[k] *= 0.05;
+            world.object[0].at[2] = 50.5;
+            picture(90);
+        }
+        world.object[0].hp = 0;
+        if (!hit) world.object[0].at[2] = run == 5 ? 55 : 46;
+        if (!run || run == 8) for (int k = 0; k < 3; k++) world.object[0].speed[k] = 0;
+        memcpy(at, world.object[0].at, sizeof at);
+        at[2] = 40;
+        look_at(at, 0, -300, 90);
+        picture(run == 8 ? 60 : 1);
+        h = heap_at(at);
+        if (!hit) CHECK(h.wide < (run == 4 || run == 7 ? 30 : 15) && h.high < 8, "run %d: an explosion that has just begun is %.0f m wide and %.0f m high", run, h.wide, h.high);
+        CHECK(hit ? !h.dust : h.lit >= 25 && (run == 5 || h.lit == h.dust), "run %d: the player's own throws up %u of earth, %u of it lit", run, h.dust, h.lit);
+        for (int i = 0; i < 6; i++) { if (run == 2) for (int k = 0; k < 3; k++) world.object[0].at[k] -= world.object[0].speed[k] / 60; picture(1); }    /* it stays there */
+        h = heap_at(at);
+        if (!hit) CHECK(h.fire >= 20 && h.fire <= 45, "run %d: %u lumps of fire: one explosion, not two", run, h.fire);
+        if (!hit) CHECK(corners < 250, "run %d: %u corners: more than what is flung away", run, corners);
+        if (!hit) CHECK(h.north > 4.0, "run %d: its dust goes %.2f m onwards", run, h.north);
+        told = 0;
+        if (hit) {                              /* the game stops it a little above the ground, and that is where it explodes */
+            while (world.object[0].at[2] > 50) sink(0, 1);
+            memcpy(at, world.object[0].at, sizeof at);
+            look_at(at, 0, -300, 90);
+            h = heap_at(at);
+            CHECK(h.dust <= (run == 6 ? 4 : 0) && !h.spray, "run %d: %u of earth and %u of water before it is down", run, h.dust, h.spray);    /* so low a sheet of skin may be down before it */
+            for (int k = 0; k < 3; k++) world.object[0].speed[k] = 0;
+            for (int i = 0; i < 3; i++) picture(1);
+            h = heap_at(at);
+            CHECK((run == 3 ? h.spray : h.dust) >= 25 && h.fire >= 10, "run %d: %u of earth, %u of water and %u lumps of fire as soon as the game stops it", run, h.dust, h.spray, h.fire);
+        }
+        for (int k = 0; k < 3; k++) world.object[0].speed[k] = 0;
+        for (int i = 0; i < 300; i++) { picture(1); told += ps2_wreck_heard(&cam, &metres, &side_, &size, &water); }
+        CHECK(told == (run == 3), "run %d: the player's own is heard %d times", run, told);     /* the game does the others */
+    }
+
+    /* what the game takes away high up falls on by itself, about as fast as those that it lets fall */
+    surface_set = 0;
+    ps2_wreck_ground(NULL);
+    begin(2);
+    fly(30);
+    world.object[1].hp = 0;
+    fly(40);
+    world.object[1].kind = 0xFF;
+    look_at(world.object[1].at, 3000, 0, 60);
+    for (steps = 0; steps < 60 * 60; steps++) { picture(1); if (ps2_wreck_marks(&cam, &foam), foam.mark[0][2] > 0 && foam.mark[0][2] > 5) break; }
+    CHECK(steps > 13 * 60 && steps < 21 * 60, "from 1500 m it takes %.1f s", steps / 60.0);
+    told = 0;
+    for (int i = 0; i < 40; i++) { picture(0); told += ps2_wreck_heard(&cam, &metres, &side_, &size, &water); }     /* a pause */
+    CHECK(!told, "it is heard in a pause");
+    begin(2);                                   /* a new try: nothing of the last one */
+    picture(1);
+    ps2_wreck_marks(&cam, &foam);
+    CHECK(!foam.mark[0][2] && !ps2_wreck_any(), "foam of the last try");
+    for (int i = 0; i < 600; i++) { picture(1); told += ps2_wreck_heard(&cam, &metres, &side_, &size, &water); }
+    CHECK(!told, "a wreck of the last try is heard");
+
+    /* the game puts one elsewhere, which looks like a speed of its own for a step: that is not how it flies on when it is hit soon after */
+    begin(2);
+    world.object[1].at[2] = 520;
+    fly(30);
+    {   double kept[3];
+        memcpy(kept, world.object[1].speed, sizeof kept);
+        world.object[1].speed[0] = 2400; world.object[1].speed[1] = -3400; world.object[1].speed[2] = -20600;
+        picture(1);
+        memcpy(world.object[1].speed, kept, sizeof kept);
+    }
+    fly(20);
+    world.object[1].hp = 0;
+    fly(10);
+    ps2_wreck_marks(&cam, &foam);
+    CHECK(!foam.mark[0][2], "one that was put elsewhere is down at once");
+
+    /* all at once, with all that comes off them */
+    begin(PS2_WRECK_MOST + 1);
+    for (int i = 0; i <= PS2_WRECK_MOST; i++) world.object[i].at[2] = 200;
+    fly(30);
+    for (int i = 1; i <= PS2_WRECK_MOST; i++) world.object[i].hp = 0;
+    steps = told = 0;
+    for (int i = 0; i < 30 * 60; i++) {
+        int n = 0;
+        for (int j = 1; j <= PS2_WRECK_MOST; j++) if (world.object[j].at[2] <= 0) for (int k = 0; k < 3; k++) world.object[j].speed[k] = 0;
+        else world.object[j].speed[2] = fmax(world.object[j].speed[2] - 0.106, -130);
+        picture(1);
+        ps2_wreck_marks(&cam, &foam);
+        while (n < PS2_WRECK_MARKS && foam.mark[n][2] > 0) n++;
+        for (int j = n; j < PS2_WRECK_MARKS; j++) CHECK(!foam.mark[j][2], "a mark behind the last one");
+        steps = n > steps ? n : steps;
+        while (ps2_wreck_heard(&cam, &metres, &side_, &size, &water)) told++;
+        if (i % 97 == 0) { look(); sound("all down"); CHECK(puffs < PUFFS, "%u puffs", puffs); }
+    }
+    CHECK(steps >= 14, "at most %d patches of foam", steps);
+    CHECK(told == PS2_WRECK_MOST, "%d of %d are heard", told, PS2_WRECK_MOST);
+}
+
 int main(void) {
     reading();
     noting();
@@ -1063,6 +1335,7 @@ int main(void) {
     left_out();
     long_fall();
     trails();
+    impacts();
     free(ram);
     CHECK(meetings > 1000, "only %u links of strands of oil meet", meetings);
     if (wrong) { printf("%d checks failed\n", wrong); return 1; }

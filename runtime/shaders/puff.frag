@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Fire that turns into smoke, oil and sparks around a wreck (ps2_wreck.c).
+// Fire that turns into smoke, oil and sparks around a wreck, and what it throws up where it comes down (ps2_wreck.c).
 layout(location = 0) flat in vec3 v_a;          // smoke: the middle of a round body, and in b half of its length
 layout(location = 1) flat in vec3 v_b;          // others: both ends
 layout(location = 2) flat in vec2 v_round;
@@ -36,6 +36,20 @@ vec3 fire(float hot) {
     return mix(c, vec3(1.0, 0.99, 0.93), smoothstep(0.80, 1.0, hot));
 }
 
+// What bits 25 and 26 of its number say: 0 soot or oil, 1 water, 2 earth, whose colour comes with it.  Bit 24 then says that
+// there is a fire beside it.
+uint made() { return v_what.x >> 25 & 3u; }
+
+// Spray in this light, or earth of this colour: light 0 in the shade, 1 where the sun falls on it.
+vec3 thrown_up(float light, float colour, float seconds) {
+    vec3 sky = dot(sea.horizon.rgb, vec3(1.0)) > 0.02 ? sea.horizon.rgb : vec3(0.60, 0.65, 0.70) * pc.sun.w;
+    uint of = uint(colour);
+    vec3 c = made() == 2u ? vec3(of & 255u, of >> 8 & 255u, of >> 16 & 255u) / 255.0 * mix(0.76, 1.30, light)
+           : mix(0.74 * sky + vec3(0.0, 0.01, 0.015) * pc.sun.w, min(0.95 * sky + vec3(0.42, 0.415, 0.40) * pc.sun.w, 0.97), light);
+    if ((v_what.x >> 24 & 1u) == 1u) c += (1.0 - c) * vec3(0.95, 0.42, 0.15) * (made() == 2u ? 0.28 : 0.45) * exp(-seconds / 0.45) * (1.0 - 0.6 * light);
+    return min(c, 1.0);
+}
+
 vec4 smoke(vec3 v, float behind) {
     float len = max(length(v_b), 1e-4), r = v_round.x, squeeze = r / len - 1.0;
     vec3 k = v_b / len;
@@ -44,7 +58,7 @@ vec4 smoke(vec3 v, float behind) {
     vec3 q = dv * mid - dc;
     float d2 = dot(q, q);
     vec3 own = vec3(v_what.x & 255u, v_what.x >> 8 & 255u, v_what.x >> 16 & 255u) / 41.0;
-    bool trail = (v_what.x >> 24 & 1u) == 1u;
+    bool trail = made() == 0u && (v_what.x >> 24 & 1u) == 1u;
     if (!trail) {       // a burst is never quite round
         float dent = textureLod(noise, to_world(q / sqrt(max(d2, 1e-6))) * 0.21 + own.zxy, 0.0).r;
         d2 /= pow(0.70 + 0.30 * smoothstep(0.36, 0.66, dent), 2.0);
@@ -53,13 +67,15 @@ vec4 smoke(vec3 v, float behind) {
     float half_ = sqrt((1.0 - d2) / vv), from = max(mid - half_, 0.3), to = min(mid + half_, behind);
     if (from >= to) discard;
     // Smoke that is close by is thinned out (ps2_wreck.c), but fire would look like coloured glass: it is torn open instead
-    float here = smoothstep(0.5, 3.0 + r, v_a.z), fiery = trail ? 0.0 : smoothstep(0.02, 0.10, v_state.x), torn = (1.0 - here) * fiery;
+    bool wet = made() != 0u;                        // or dusty
+    float here = smoothstep(0.5, 3.0 + r, v_a.z), fiery = trail || wet ? 0.0 : smoothstep(0.02, 0.10, v_state.x), torn = (1.0 - here) * fiery;
     if (torn > 0.8) discard;                        // nothing would be left of it
     float part = (to - from) / mix(2.0 * half_, mid + half_ - from, fiery), thick = 1.0 - d2;
     // its folds are fixed to it and do not turn with the camera
     vec3 near = dv * mix(from, min(mid, to), 0.35) - dc;
-    vec3 at = to_world(near + k * dot(near, k) * max(len / (2.0 * r) - 1.0, 0.0)) * 0.27 + own      // in a long body they are no longer than twice their width
-            + vec3(0.0, 0.0, -0.06 * v_state.z);
+    float drawn = max(len / (2.0 * r), 1.0) * (wet ? 0.55 : 1.0);       // in a long body they are no longer than twice their width; in a jet twice that
+    if (!trail) drawn = mix(1.0, drawn, smoothstep(0.10, 0.40, length(cross(k, v)) / length(v)));       // one that flies at the camera is round, or they would lie around its middle as rings
+    vec3 at = to_world(near + k * dot(near, k) * (drawn - 1.0)) * 0.27 + own + vec3(0.0, 0.0, -0.06 * v_state.z);
     // of folds that are finer than the pixels only their mean is seen
     vec3 fine = smoothstep(vec3(0.8, 1.6, 3.0), vec3(2.4, 5.0, 10.0), vec3(r * pc.lens.y * pc.target.z / v_a.z));
     float big = mix(0.54, textureLod(noise, at, 0.0).r, fine.x), small = mix(0.54, textureLod(noise, at * 2.3 + 0.37, 0.0).r, fine.y);
@@ -74,7 +90,7 @@ vec4 smoke(vec3 v, float behind) {
     float folds = dot(vec3(big, small, grain), mix(vec3(0.44, 0.30, 0.26), vec3(0.63, 0.37, 0.0), soft));
     float body = thick - mix(2.7, 1.7 + 1.3 * old, soft) * (0.66 - folds) * (1.0 - 0.45 * thick) * (1.0 + 1.6 * torn)
                - 0.35 * torn - smoothstep(0.5, 0.05, here) * min(4.0 * fiery, 1.0);
-    float cover = smoothstep(0.02, max(mix(0.30, 0.95, old), mix(0.30, 1.10, soft)), body);       // later it is only haze at its edges
+    float cover = smoothstep(0.02, max(mix(wet ? 0.62 : 0.30, 0.95, old), mix(0.30, 1.10, soft)), body);       // later it is only haze at its edges
     float left = exp(-mix(5.0, 3.4, old) * v_state.y * pow(max(here, 0.08), -fiery) * cover * part);
     if (left > 0.996) discard;
     vec3 sun = to_world(pc.sun.xyz);
@@ -82,9 +98,10 @@ vec4 smoke(vec3 v, float behind) {
     if (soft < 1.0) lit += (0.6 - 0.6 * soft) * (small - mix(0.54, textureLod(noise, at * 2.3 + 0.37 + sun * 0.10, 0.0).r, fine.y));
     float light = clamp(0.34 + 0.34 * dot(normalize(near), pc.sun.xyz) + lit + 0.9 * (folds - 0.52), 0.0, 1.0);
     light *= 1.0 - 0.25 * soft;
-    vec3 col = mix(vec3(0.026, 0.024, 0.026) + vec3(0.125, 0.118, 0.116) * soft * old, vec3(0.36, 0.335, 0.32), light * light) * pc.sun.w;       // thin smoke is grey
+    vec3 col = wet ? thrown_up(light, v_state.x, v_state.z)
+             : mix(vec3(0.026, 0.024, 0.026) + vec3(0.125, 0.118, 0.116) * soft * old, vec3(0.36, 0.335, 0.32), light * light) * pc.sun.w;     // thin smoke is grey
     // it cools from outside: the lumps first are soot, and in the cracks between them the fire is seen longest
-    float young = v_state.x, hot = 0.0;
+    float young = wet ? 0.0 : v_state.x, hot = 0.0;
     if (young > (trail ? 0.2 : 0.03)) {
         vec3 bend = vec3(small - 0.54, big - 0.54, 0.54 - small);       // torn by the air, or they would be round cells
         vec3 cells = textureLod(noise, at * 3.6 + 0.71 + 0.6 * bend, 0.0).gba, finer = textureLod(noise, at * 9.7 + 0.29 + 0.9 * bend.zxy + 0.25 * cells, 0.0).gba;
@@ -142,8 +159,9 @@ vec4 spike(vec3 v, float behind) {
     vec3 eye = -normalize(v), normal = normalize(side * clamp(y / max(wide, 0.05), -1.0, 1.0) + eye * 0.7);
     float light = max(dot(normal, pc.sun.xyz), 0.0) * (0.4 + 0.9 * rags);
     float shine = pow(max(dot(normal, normalize(pc.sun.xyz + eye)), 0.0), 24.0) * smoothstep(0.45, 0.65, torn_);
-    vec3 col = (vec3(0.016, 0.013, 0.012) + vec3(0.11, 0.095, 0.085) * light + vec3(0.22, 0.21, 0.20) * shine) * pc.sun.w;
-    col += vec3(0.95, 0.30, 0.05) * exp(-v_state.z / 0.10) * (1.0 - smoothstep(0.0, 0.45, s)) * rags;   // still in the light of the fire
+    vec3 col = made() != 0u ? thrown_up(clamp(0.15 + 1.1 * light + 0.5 * (rags - 0.5), 0.0, 1.0), v_state.z, made() == 1u ? v_state.z : 9.0)
+             : (vec3(0.016, 0.013, 0.012) + vec3(0.11, 0.095, 0.085) * light + vec3(0.22, 0.21, 0.20) * shine) * pc.sun.w;
+    if (made() == 0u) col += vec3(0.95, 0.30, 0.05) * exp(-v_state.z / 0.10) * (1.0 - smoothstep(0.0, 0.45, s)) * rags;     // still in the light of the fire
     col = through_haze(col, -eye, t * length(v), t);
     return vec4(col * a, a);
 }
@@ -182,7 +200,8 @@ vec4 line(vec3 v, float behind) {
     if (t > behind) discard;
     vec3 o = v * t - (v_a + (v_b - v_a) * s);
     float d = length(o), r = mix(v_round.x, v_round.y, s);
-    if (v_what.y == 1u) {                           // a drop: an egg from a to b with its thick end at a, and no two are alike
+    bool spray = v_what.y == 1u && made() == 1u;
+    if (v_what.y == 1u && !spray) {                 // a drop: an egg from a to b with its thick end at a, and no two are alike
         vec3 mid = 0.5 * (v_a + v_b), k = v_a - v_b;
         t = max(dot(v, mid) / vv, 0.05);
         o = v * t - mid;
@@ -193,7 +212,7 @@ vec4 line(vec3 v, float behind) {
         r *= 0.70 + 0.30 * sea_noise(o.xy / max(length(o), 1e-5) * 0.7 + float(v_what.x & 1023u) * 1.7).x;
     }
     float pixel = t / (pc.lens.y * pc.target.z), wide = max(r, 0.62 * pixel);
-    float soft = pixel + (v_what.y != 2u ? 0.9 * r * (1.0 - smoothstep(3.0, 16.0, t)) : 0.0);    // out of focus close by
+    float soft = pixel + (spray ? 1.6 * r : v_what.y != 2u ? 0.9 * r * (1.0 - smoothstep(3.0, 16.0, t)) : 0.0);  // out of focus close by
     float cover = clamp((wide - d) / soft + 0.5, 0.0, 1.0) * min(r / wide, 1.0);
     if (cover <= 0.003) discard;
     vec3 eye = -v / sqrt(vv);
@@ -201,6 +220,11 @@ vec4 line(vec3 v, float behind) {
     if (v_what.y == 2u) {
         vec3 col = mix(vec3(1.0, 0.30, 0.05), vec3(1.0, 0.86, 0.58), smoothstep(0.35, 0.95, v_state.x)) * 1.5 * v_state.y * clear_after(far);
         return vec4(col * cover * (1.0 - 0.5 * s), 0.0);
+    }
+    if (spray) {                                    // torn into finer and finer drops
+        float torn = sea_noise(vec2(length(v_b - v_a) * s / r * 1.3, dot(o, normalize(cross(v_b - v_a, v) + 1e-6)) / r * 1.7) + float(v_what.x & 1023u)).x;
+        float a = cover * smoothstep(0.25, 0.75, torn) * 0.8 * smoothstep(2.0, 14.0, t);
+        return vec4(through_haze(thrown_up(0.7, 0.0, 9.0), -eye, far, t) * a, a);
     }
     float x = clamp(d / wide, 0.0, 1.0);
     vec3 normal = normalize(o / max(wide, 1e-4) + eye * sqrt(max(1.0 - x * x, 0.0)));
@@ -221,7 +245,8 @@ vec4 shine(vec3 v, float behind) {
 
 void main() {
     vec3 v = vec3((gl_FragCoord.xy / pc.target.z - pc.lens.zw) / pc.lens.xy, 1.0);      // t * v is a place t ahead
-    float behind = 1.0 / (4.92 * nearness(max(texelFetch(solid, ivec2(gl_FragCoord.xy), 0).r, 0.0)));
+    float behind = 1.0 / (4.92 * nearness(max(texelFetch(solid, ivec2(gl_FragCoord.xy), 0).r, 0.0))), falls = -dot(v, sea.rise.xyz);
+    if (sea.eye.w > 0.0 && falls > 0.0) behind = min(behind, max(sea.eye.z, 0.0) / falls);     // far away the sea has no depth of its own
     out_color = v_what.y == 0u ? smoke(v, behind) : v_what.y == 3u ? spike(v, behind) : v_what.y == 4u ? flame(v, behind)
               : v_what.y == 6u ? shine(v, behind) : line(v, behind);
     if (v_left < 0.995) {                           // the clouds are in the picture already: what is in one or behind it takes on its colour

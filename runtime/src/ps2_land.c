@@ -76,21 +76,24 @@ static u32 inside(s32 t) {
     return t < 0 ? (u32)(t & 15) : t > 255 ? (u32)(t & 15) + 240u : (u32)t;
 }
 
-static u32 high(const u8 *ram, const tables *t, s32 x, s32 z) {     /* at the corner of a tile */
-    u32 tx = inside(x), tz = inside(z);
-    u32 a = t->heights + ram[t->blocks + (tx >> 4) + (tz >> 4) * 16u] * 1024u + (tx & 15u) * 2u + (tz & 15u) * 64u;
+static u32 half_high(const u8 *ram, const tables *t, s32 x, s32 z) {        /* x, z: in halves of a tile */
+    u32 tx = inside(x >> 1), tz = inside(z >> 1);
+    u32 a = t->heights + ram[t->blocks + (tx >> 4) + (tz >> 4) * 16u] * 1024u + (tx & 15u) * 2u + (x & 1) + ((tz & 15u) * 2u + (z & 1)) * 32u;
     return a < RAM ? ram[a] : 0u;
 }
+static u32 high(const u8 *ram, const tables *t, s32 x, s32 z) { return half_high(ram, t, 2 * x, 2 * z); }      /* at the corner of a tile */
 
 /* A colour of the palette, which is stored with bits 3 and 4 of the number swapped. */
 static const u8 *colour(const u8 *ram, const tables *t, u32 c) {
     return ram + t->colours + ((c & ~0x18u) | (c & 8u) << 1 | (c & 16u) >> 1) * 4u;
 }
 
-static int has_land(const u8 *ram, const tables *t, u32 from) {     /* water is half transparent */
+#define WATER 94u               /* with more alpha there is more land than water (land.frag); the sea has 64, in one mission 75 */
+
+static int has_land(const u8 *ram, const tables *t, u32 from) {
     u32 k;
     for (k = 0; k < PS2_LAND_TEXELS * PS2_LAND_TEXELS; k++)
-        if (colour(ram, t, ram[from + k])[3] > 70u) return 1;
+        if (colour(ram, t, ram[from + k])[3] > WATER) return 1;
     return 0;
 }
 
@@ -205,6 +208,59 @@ int ps2_land_settle(const ps2_cloud_camera *cam, float *x, float *y, float q) {
     return 1;
 }
 
+/* Close by the game draws four squares for each tile and cuts each from the middle of the tile to its corner. */
+int ps2_land_at(const u8 *ram, double east, double north, ps2_land_spot *s) {
+    const double x = east / (0.5 * TILE) + PS2_LAND_SIDE, z = north / (0.5 * TILE) + PS2_LAND_SIDE;       /* in halves of a tile */
+    double u, v, h[4], a, b, size;
+    float sum[3] = { 0, 0, 0 };
+    tables t;
+    s32 hx, hz, px, pz, i, j;
+    u32 tx, tz, at, from, k, land = 0;
+    u16 entry;
+    int c;
+    if (!ram || !(fabs(x) < 1e6 && fabs(z) < 1e6) || !find(ram, &t)) return 0;
+    hx = (s32)floor(x);
+    hz = (s32)floor(z);
+    u = x - hx;
+    v = z - hz;
+    for (k = 0; k < 4u; k++) h[k] = STEP * half_high(ram, &t, hx + (s32)(k & 1u), hz + (s32)(k >> 1));
+    if ((hx + hz) & 1) {        /* cut from x+1 z to x z+1 */
+        const int beyond = u + v > 1.0;
+        a = beyond ? h[3] - h[2] : h[1] - h[0];
+        b = beyond ? h[3] - h[1] : h[2] - h[0];
+        s->high = (float)(beyond ? h[3] - a * (1.0 - u) - b * (1.0 - v) : h[0] + a * u + b * v);
+    } else {                    /* from x z to x+1 z+1 */
+        a = u > v ? h[1] - h[0] : h[3] - h[2];
+        b = u > v ? h[3] - h[1] : h[2] - h[0];
+        s->high = (float)(h[0] + a * u + b * v);
+    }
+    size = sqrt(a * a + b * b + 0.25 * TILE * TILE);
+    s->way[0] = (float)(-a / size);
+    s->way[1] = (float)(-b / size);
+    s->way[2] = (float)(0.5 * TILE / size);
+
+    tx = inside(hx >> 1);
+    tz = inside(hz >> 1);
+    at = t.tiles + ram[t.groups + (tx >> 4) + (tz >> 4) * 16u] * 512u + ((tx & 15u) + (tz & 15u) * 16u) * 2u;
+    if (at + 2u > RAM) return 0;
+    memcpy(&entry, ram + at, 2);
+    from = word(ram, t.pictures + (entry & 0x3FFu) * 4u) & 0x1FFFFFFFu;
+    if (from < 0x100000u || from + PS2_LAND_TEXELS * PS2_LAND_TEXELS > RAM) return 0;
+    px = (s32)(((hx & 1) + u) * 0.5 * PS2_LAND_TEXELS);
+    pz = (s32)(((hz & 1) + v) * 0.5 * PS2_LAND_TEXELS);
+    if (entry & 0x400u) px = PS2_LAND_TEXELS - 1 - px;
+    if (entry & 0x800u) pz = PS2_LAND_TEXELS - 1 - pz;
+    s->water = colour(ram, &t, ram[from + (u32)px + (u32)pz * PS2_LAND_TEXELS])[3] <= WATER;
+    for (j = pz - 1; j <= pz + 1; j++) for (i = px - 1; i <= px + 1; i++) if (i >= 0 && j >= 0 && i < PS2_LAND_TEXELS && j < PS2_LAND_TEXELS) {
+        const u8 *rgba = colour(ram, &t, ram[from + (u32)i + (u32)j * PS2_LAND_TEXELS]);
+        if (!s->water && rgba[3] <= WATER) continue;
+        for (c = 0; c < 3; c++) sum[c] += rgba[c] / 255.0f;
+        land++;
+    }
+    for (c = 0; c < 3; c++) s->colour[c] = sum[c] / (float)land;
+    return 1;
+}
+
 u32 ps2_land_tested(u32 n) { return (n + n / 512u) / (n / 512u + 1u); }
 
 u32 ps2_land_fits(const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n) {
@@ -215,4 +271,18 @@ u32 ps2_land_fits(const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 
         fits += (u32)ps2_land_settle(cam, &x, &y, corner[i].q);
     }
     return fits;
+}
+
+u32 ps2_land_lies(const u8 *ram, const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n) {
+    u32 i, lie = 0, step = n / 512u + 1u;
+    if (!cam->ok) return 0;
+    for (i = 0; i < n; i += step) {
+        const double far = 1.0 / (corner[i].q * UNITS), a = (corner[i].x - cam->cx) / cam->fx, b = (corner[i].y - cam->cy) / cam->fy;
+        ps2_land_spot s;
+        double at[3];
+        int k;
+        for (k = 0; k < 3; k++) at[k] = cam->at[k] + (cam->right[k] * a + cam->down[k] * b + cam->ahead[k]) * far;
+        lie += ps2_land_at(ram, at[0], at[1], &s) && fabs(at[2] - s.high) < 0.0005 * far;
+    }
+    return lie;
 }

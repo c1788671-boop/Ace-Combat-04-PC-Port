@@ -37,6 +37,8 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 w_cut[168];        // three for each cut: its plane; along it, w: size of the teeth; x: middle, y: a number of its
                             // own, z: heat, below 0 while nothing is torn there
     vec4 w_hole[96];        // middle and radius
+    vec4 w_mark[16];        // foam where something has fallen in: metres east and north of the camera, how far it reaches (0: no
+                            // more of them), a number of its own and, behind the point, how much is left
 } sea;
 
 #define SKY sea.depth.z             // stored depth of the sky and beyond
@@ -114,6 +116,42 @@ float sea_foam(vec2 at, float wind, float foot) {
     return 0.7 * foam;
 }
 
+// Foam where something has fallen in: a web of threads that are drawn outwards.  It spreads, tears and dissolves.
+// from: metres from the camera; x: how much foam, y: how much air is in the water below it.
+vec2 sea_wound(vec2 from, float foot) {
+    vec2 all = vec2(0.0);
+    for (int i = 0; i < 16 && sea.w_mark[i].z > 0.0; i++) {
+        vec4 m = sea.w_mark[i];
+        vec2 p = from - m.xy;
+        float r = length(p), own = floor(m.w), left = fract(m.w);
+        if (r > 1.35 * m.z || left <= 0.0) continue;
+        p += 2.2 * (vec2(sea_noise(p / 3.7 + own).x, sea_noise(p / 3.1 + own + 31.0).x) - 0.5);
+        r = length(p);
+        vec2 way = p / max(r, 1e-3);
+        float d = r / (m.z * (0.78 + 0.34 * sea_noise(way * 1.9 + own * 3.3).x + 0.16 * sea_noise(way * 6.3 + own).x));
+        if (d >= 1.0) continue;
+        // cells that are drawn out from the middle, all around it without a seam: two patterns, each where its cells are neither
+        // too narrow nor too wide
+        float web = 0.0, sum = 0.0;
+        for (int k = 0; k < 7; k++) {
+            float ring = 1.6 * exp2(float(k)), near = 1.0 - min(abs(log2(max(r, 1.6) / ring)), 1.0);
+            if (near <= 0.0) continue;
+            vec2 q = way * (ring / 2.3) + way * (r - ring) / 4.6 + own * 1.7 + 17.0 * float(k);
+            float cell = 1.0 - abs(2.0 * sea_noise(q).x - 1.0), fine = 1.0 - abs(2.0 * sea_noise(q * 2.3 + 9.0).x - 1.0);
+            web += near * (0.55 * cell + 0.30 * fine + 0.15 * sea_noise(q * 5.1 + 3.0).x);
+            sum += near;
+        }
+        web /= max(sum, 1e-3);
+        float least = mix(0.74, 0.36, left) + 0.14 * d * d, foam = smoothstep(least, least + 0.46, web);
+        foam *= 0.55 + 0.45 * smoothstep(0.35, 0.85, sea_noise(p / 5.5 + own * 2.3).x + 0.35 * (1.0 - d));     // here thick, there thin
+        foam = mix(0.42 * (1.0 - d) + 0.12, foam, 1.0 - smoothstep(0.9, 3.5, foot));                // too far away to see the threads
+        foam += (1.0 - foam) * smoothstep(0.55, 0.0, d) * smoothstep(0.35, 0.90, left) * (0.45 + 0.5 * web);     // and bubbles in the middle
+        foam *= smoothstep(1.0, 0.82, d) * smoothstep(0.0, 0.30, left);
+        all = max(all, vec2(foam, smoothstep(1.0, 0.35, d) * smoothstep(0.0, 0.6, left)));
+    }
+    return all;
+}
+
 // xy: screen position in the game's pixels.  Returns the colour of the water, and in w how
 // much of it shows through the haze.
 vec4 sea_color(vec2 xy) {
@@ -169,6 +207,11 @@ vec4 sea_color(vec2 xy) {
     }
     float seen = 1.0 - smoothstep(1.0, 4.0, foot);
     if (seen > 0.0) c += (sea.horizon.rgb - c) * seen * sea_foam(at, wind, foot);
+    if (sea.w_mark[0].z > 0.0) {
+        vec2 wound = sea_wound(from, foot);
+        c = mix(c, 0.55 * c + 0.40 * sea.horizon.rgb * vec3(0.55, 0.95, 0.90), 0.55 * wound.y);
+        c = mix(c, min(1.06 * sea.horizon.rgb + 0.04, 1.0), 0.92 * wound.x);
+    }
     return vec4(c, clear_after(far));
 }
 

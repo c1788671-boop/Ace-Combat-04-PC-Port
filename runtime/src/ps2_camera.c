@@ -283,3 +283,14 @@ void ps2_camera_look_at(const ps2_camera *c, int view, ps2_camera_pose *p) {
         p->world[i] = world * s + b * (view == PS2_CAMERA_BEHIND ? 0.45f : 0.75f);
     }
 }
+
+void ps2_camera_lost(float seconds, float down, ps2_camera_orbit *o) {
+    const float t = fmaxf(seconds, 0.0f), away = share(t, 1.1f, 1.6f), since = fmaxf(t - 1.1f, 0.0f);
+    const float near = 40.0f + 25.0f * share(down, 0.65f, 0.95f);
+    const float blow = 1.1f * sinf(6.2831853f * 7.5f * t) * expf(-t * t / (0.3f * 0.3f));
+    o->far = near + (115.0f - near) * away;
+    o->high = 25.0f - 4.0f * away + fminf(2.7f * since, 24.0f);
+    o->around = 7.5f * since;
+    o->shake[0] = blow;
+    o->shake[1] = -0.45f * blow;
+}
