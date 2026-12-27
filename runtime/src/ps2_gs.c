@@ -3773,6 +3773,18 @@ static int sprite_clamp_axis(float e0, float e1, float c0, float c1, u32 *out) {
     return 1;
 }
 
+/* A whole picture is copied to its own place in strips, 64 columns wide.  It goes on where two of them
+   meet, so the finer pixels there may look one texel beyond their strip: held inside of it, as those of
+   other sprites are, they would show its last column twice and leave a line down the picture. */
+static u32 sprite_join_strips(const ps2_vk_state *st, const ps2_vk_vertex *a, const ps2_vk_vertex *b, u32 range) {
+    s32 lo = (s16)range, hi = (s16)(range >> 16);
+    if (!st->tex_rt || fabsf(a->s - a->x) > 1.0f || fabsf(b->s - b->x) > 1.0f || fabsf(a->t - a->y) > 1.0f || fabsf(b->t - b->y) > 1.0f
+        || b->y - a->y < 0.95f * (float)st->fb_h) return range;
+    if (a->x > 0.5f && lo >= 16 - 32768) lo -= 16;
+    if (b->x < (float)st->fb_w - 0.5f && hi <= 32767 - 16) hi += 16;
+    return ((u32)lo & 0xFFFFu) | ((u32)hi & 0xFFFFu) << 16;
+}
+
 static u32 sprite_round_axis(s32 p0, s32 p1, u32 t0, u32 t1) {
     s32 dp = p1 - p0, dt = (s32)t1 - (s32)t0;
     u32 a = (u32)abs(dp), b = (u32)abs(dt), span = a;
@@ -4203,12 +4215,14 @@ static void vk_sprite(const gs_vtx *a, const gs_vtx *b) {
     if (st.tme && st.fst && !st.shuffle_rg) {
         u32 cu, cv;
         if (sprite_clamp_axis(q[0].x, q[2].x, q[0].s, q[2].s, &cu)
-            && sprite_clamp_axis(q[0].y, q[2].y, q[0].t, q[2].t, &cv))
+            && sprite_clamp_axis(q[0].y, q[2].y, q[0].t, q[2].t, &cv)) {
+            cu = sprite_join_strips(&st, &q[0], &q[2], cu);
             for (i = 0; i < 6; i++) {
                 t[i].round_uv |= PS2_VK_RUV_CLAMP;
                 t[i].clamp_u = cu;
                 t[i].clamp_v = cv;
             }
+        }
     }
     if (st.tme && st.fst && st.tex_point && !st.shuffle_rg
         && !st.tex_rt && !st.tex_lod) {

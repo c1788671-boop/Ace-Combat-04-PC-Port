@@ -232,17 +232,22 @@ int ps2_sea_solve(const ps2_sea_point *p, u32 n, float w, float h, float aspect,
     return (int)used;
 }
 
+static u8 haze_seen[PS2_SEA_HAZE];      /* which of its colours are the sky's */
+
 int ps2_sea_sky(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n,
                  ps2_sea_uniform *u) {
     static float kept[3][3];
     static int known[3], missing;
     double sum[3][3] = {{0}}, weight[3] = {0};
     double low = 1.0;
+    const float *below = NULL, *above = NULL;   /* the sky's corners next to the height of the horizon's colour */
+    double under = -1.0, over = 1.0;
+    const double level = 0.05;
     u32 i;
     int k, c, pass;
-    missing = n ? 0 : missing + 1;
-    if (missing > 30) memset(known, 0, sizeof known);
-    if (!n || !cam->ok) return 0;
+    missing = cam->ok ? 0 : missing + 1;
+    if (missing > 30) { memset(known, 0, sizeof known); memset(haze_seen, 0, sizeof haze_seen); }
+    if (!cam->ok) return 0;
     for (pass = 0; pass < 2; pass++) {
         for (i = 0; i < n; i++) {
             double d[3], up, w;
@@ -253,9 +258,8 @@ int ps2_sea_sky(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n,
             up = dot3(d, cam->up) / sqrt(dot3(d, d));
             if (pass == 0) {
                 if (up < low) low = up;
-                if (up < 0.0 || up > 0.1) continue;
-                weight[0] += 1.0;
-                for (c = 0; c < 3; c++) sum[0][c] += rgb[c];
+                if (up <= level && up > under) { under = up; below = rgb; }
+                if (up > level && up < over) { over = up; above = rgb; }
             } else if (up > 0.2) {
                 /* sea.glsl blends from the horizon to 45 degrees up; extend what is seen of it */
                 w = up / 0.7071 < 1.0 ? up / 0.7071 : 1.0;
@@ -267,14 +271,17 @@ int ps2_sea_sky(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n,
                 for (c = 0; c < 3; c++) sum[2][c] += rgb[c];
             }
         }
-        if (pass == 0) {
-            if (weight[0] > 0.0) for (c = 0; c < 3; c++) sum[0][c] /= weight[0];
-            else if (known[0]) for (c = 0; c < 3; c++) sum[0][c] = kept[0][c];
+        if (pass == 0) {        /* the corners lie in rings, a few degrees apart: between two, as the picture has it */
+            const double part = below && above ? (level - under) / (over - under) : below ? 0.0 : 1.0;
+            if ((below && above) || (below && under >= 0.0) || (above && over <= 0.1)) {
+                for (c = 0; c < 3; c++) sum[0][c] = (below ? (1.0 - part) * below[c] : 0.0) + (above ? part * above[c] : 0.0);
+                weight[0] = 1.0;
+            } else if (known[0]) for (c = 0; c < 3; c++) sum[0][c] = kept[0][c];
             else return 0;
         }
     }
     for (k = 0; k < 3; k++) {
-        if (k ? weight[k] > 0.0 : weight[0] > 0.0) {
+        if (weight[k] > 0.0) {
             for (c = 0; c < 3; c++) {
                 double v = k ? sum[k][c] / weight[k] : sum[0][c];
                 if (v < 0.0) v = 0.0;
@@ -288,6 +295,77 @@ int ps2_sea_sky(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n,
     memcpy(u->horizon, kept[0], sizeof kept[0]);
     memcpy(u->high, kept[1], sizeof kept[1]);
     memcpy(u->deep, kept[2], sizeof kept[2]);
+    return 1;
+}
+
+void ps2_sea_haze(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n, ps2_sea_uniform *u) {
+    /* The sky's corners lie in rings of one height and one colour each. */
+    enum { FINE = 5, PLACES = PS2_SEA_HAZE * FINE + 200 };      /* 0.002 apart, and 0.2 more on both sides */
+    static struct { double up, rgb[3], n; } ring[PLACES];
+    static float kept[PS2_SEA_HAZE][3];
+    const double low = -0.01 * PS2_SEA_HAZE_LOW - 0.2;
+    int i, c, from, to;
+    memset(ring, 0, sizeof ring);
+    for (i = 0; i < (int)n; i++) {
+        double d[3], up;
+        int at;
+        d[0] = (p[i].x - cam->cx) * cam->pixel_shape / cam->focal;
+        d[1] = (p[i].y - cam->cy) / cam->focal;
+        d[2] = 1.0;
+        up = dot3(d, cam->up) / sqrt(dot3(d, d));
+        at = (int)floor((up - low) / 0.002);
+        if (at < 0 || at >= PLACES) continue;
+        ring[at].up += up;
+        ring[at].rgb[0] += p[i].r; ring[at].rgb[1] += p[i].g; ring[at].rgb[2] += p[i].b;
+        ring[at].n += 1.0;
+    }
+    for (i = 0; i < PS2_SEA_HAZE; i++) {
+        double up = 0.01 * (i - PS2_SEA_HAZE_LOW);
+        int at = (int)floor((up - low) / 0.002);
+        /* the rings right below and above */
+        for (from = at; from >= 0 && !(ring[from].n > 0.0 && ring[from].up / ring[from].n <= up); from--) {}
+        for (to = at; to < PLACES && !(ring[to].n > 0.0 && ring[to].up / ring[to].n >= up); to++) {}
+        if (from >= 0 && to < PLACES) {
+            double a = ring[from].up / ring[from].n, b = ring[to].up / ring[to].n, part = b > a ? (up - a) / (b - a) : 0.0;
+            for (c = 0; c < 3; c++)
+                kept[i][c] = (float)((1.0 - part) * ring[from].rgb[c] / ring[from].n + part * ring[to].rgb[c] / ring[to].n);
+            haze_seen[i] = 1;
+        } else if (!haze_seen[i]) {
+            double w = up > 0.0 ? up / 0.7071 : up / -0.17;
+            const float *other = up > 0.0 ? u->high : u->fog;
+            w = w < 1.0 ? w * w * (3.0 - 2.0 * w) : 1.0;
+            for (c = 0; c < 3; c++) kept[i][c] = (float)(u->horizon[c] + w * (other[c] - u->horizon[c]));
+        }
+        memcpy(u->haze[i], kept[i], sizeof kept[i]);
+        u->haze[i][3] = 1.0f;
+    }
+}
+
+int ps2_sea_glow(const u8 *rgba, u32 wide, float colour[3]) {
+    u32 x, y, most = 0, at_x = 0, at_y = 0, edge = 0, n = 0;
+    double sum[3] = {0}, high;
+    int c;
+    for (y = 0; y < 64u; y++)
+        for (x = 0; x < 64u; x++) {
+            const u8 *p = rgba + ((size_t)y * wide + x) * 4u;
+            u32 light = (u32)p[0] + p[1] + p[2];
+            if (light > most) { most = light; at_x = x; at_y = y; }
+            if ((!x || !y || x == 63u || y == 63u) && light > edge) edge = light;
+        }
+    /* round and bright in the middle, dark all around */
+    if (most < 24u || 3u * edge > most || at_x < 20u || at_x > 44u || at_y < 20u || at_y > 44u) return 0;
+    for (y = 0; y < 64u; y++)
+        for (x = 0; x < 64u; x++) {
+            const u8 *p = rgba + ((size_t)y * wide + x) * 4u;
+            u32 light = (u32)p[0] + p[1] + p[2];
+            if (4u * light < most || 4u * light > 3u * most) continue;      /* the middle is white: it has lost its colour */
+            for (c = 0; c < 3; c++) sum[c] += p[c];
+            n++;
+        }
+    if (!n) return 0;
+    high = fmax(sum[0], fmax(sum[1], sum[2]));
+    /* the shader lays it on as 1 - exp(-colour): in the middle that is a little more than the game's own */
+    for (c = 0; c < 3; c++) colour[c] = (float)(sum[c] / high * -log(1.0 - 0.92 * most / 765.0));
     return 1;
 }
 

@@ -160,7 +160,8 @@ int main(void) {
             wrong++;
         }
     }
-    /* Sky colours: from the sky, never made up, and forgotten once it is gone. */
+    /* Sky colours: from the sky, never made up, kept while only ground is in view, and forgotten once there
+       is no scene any more. */
     {
         ps2_sea_camera level = { .ok = 1, .focal = 533.2, .units = MAP, .height = 2000.0, .up = { 0, -1, 0 },
                                  .pixel_shape = 1.0, .cx = 320, .cy = 224 };
@@ -174,7 +175,50 @@ int main(void) {
             printf("sky colours not taken over\n"); wrong++;
         }
         for (u32 i = 0; i < 40; i++) ps2_sea_sky(&level, sky, 0, &u);
+        if (!ps2_sea_sky(&level, sky, 0, &u) || fabs(u.horizon[2] - 0.8) > 0.01) { printf("sky colours lost over the ground\n"); wrong++; }
+        {   /* the haze has the sky's colour at every angle: rings of one colour each, as the game has them */
+            ps2_sky_point ring[40];
+            for (u32 i = 0; i < 40; i++) {
+                double up = -0.24 + 0.0163 * (i / 2), a = asin(up);
+                ring[i] = (ps2_sky_point){ 320, (float)(224 - 533.2 * tan(a)), (float)(0.5 + up), (float)(0.4 - up), 0.7f };
+            }
+            ps2_sea_haze(&level, ring, 40, &u);
+            for (int i = 0; i < PS2_SEA_HAZE - 25; i++) {
+                double up = 0.01 * (i - PS2_SEA_HAZE_LOW);
+                if (fabs(u.haze[i][0] - 0.5 - up) > 0.002 || fabs(u.haze[i][1] - 0.4 + up) > 0.002 || fabs(u.haze[i][2] - 0.7) > 0.002) {
+                    printf("haze %.2f above the horizon: %.3f %.3f %.3f\n", up, u.haze[i][0], u.haze[i][1], u.haze[i][2]);
+                    wrong++;
+                }
+            }
+        }
+        {   ps2_sea_camera none = { 0 };
+            for (u32 i = 0; i < 40; i++) ps2_sea_sky(&none, sky, 0, &u);
+        }
         if (ps2_sea_sky(&level, sky + 440, 8, &u)) { printf("old sky colours kept\n"); wrong++; }
+    }
+    {   /* the game's picture of the sun's reflection: 64 x 64 pixels at the start of a wider texture */
+        enum { WIDE = 256 };
+        static u8 rgba[WIDE * 64 * 4];
+        const struct { int at, high, edge, is; } glow[] = { { 32, 255, 0, 1 }, { 32, 84, 0, 1 }, { 32, 6, 0, 0 }, { 32, 200, 90, 0 }, { 10, 255, 0, 0 } };
+        for (u32 i = 0; i < sizeof glow / sizeof *glow; i++) {
+            float colour[3] = { -1.0f, -1.0f, -1.0f };
+            const double most = (0.5 + 0.25 + 1.0) * glow[i].high;
+            int is;
+            memset(rgba, 255, sizeof rgba);         /* what lies beside it does not count */
+            for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+                const double far = sqrt((double)((x - glow[i].at) * (x - glow[i].at) + (y - 32) * (y - 32)));
+                const double light = glow[i].edge + (glow[i].high - glow[i].edge) * fmax(0.0, 1.0 - far / 28.0);
+                u8 *p = rgba + (y * WIDE + x) * 4;
+                p[0] = (u8)(0.5 * light + 0.5); p[1] = (u8)(0.25 * light + 0.5); p[2] = (u8)(light + 0.5);
+            }
+            is = ps2_sea_glow(rgba, WIDE, colour);
+            if (is != glow[i].is) { printf("glow %u: %s\n", i, is ? "found where there is none" : "not found"); wrong++; continue; }
+            if (is && (fabs(colour[2] + log(1.0 - 0.92 * most / 765.0)) > 0.02 * colour[2] + 0.004
+                       || fabs(colour[0] / colour[2] - 0.5) > 0.03 || fabs(colour[1] / colour[2] - 0.25) > 0.03)) {
+                printf("glow %u: %.3f %.3f %.3f\n", i, colour[0], colour[1], colour[2]);
+                wrong++;
+            }
+        }
     }
     printf("sea camera: %u views, %u solved, %u wrong; worst: up %.3f deg, height %.2f%%, "
            "focal %.2f%%, places %.2f%% of the distance\n", seen, solved, wrong, worst_up,

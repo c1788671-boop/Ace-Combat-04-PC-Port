@@ -1,7 +1,7 @@
 // Modern sea and haze, shared by gs.frag (water in the ground tiles), sea.frag (the
 // sea beyond them) and light.frag.  Lengths are metres; ps2_sea.c solves the camera
 // from the frame's own geometry.
-const int WAVES = 8;
+const int WAVES = 8, HAZE = 48, HAZE_LOW = 16;
 layout(set = 2, binding = 0) uniform Sea {
     vec4 px, py, pq;        // screen position (x, y, 1) to metres east and north of the camera, times q; and to q
     vec4 eye;               // where the camera is over the sea; z: height above it; w: 1 when solved
@@ -11,6 +11,12 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 wave[WAVES];       // direction, 1 / wavelength, slope
     vec4 drift[WAVES];      // xy: how far the wave has moved, in wavelengths
     vec4 depth;             // stored depth = x / distance - y; z: where the sky begins
+    vec4 ray;               // 1 / focal lengths, middle of the picture
+    vec4 rise;              // upwards in the picture's axes: right, down, ahead
+    vec4 reach;             // x: metres after which a third is left in the haze; yz: from where to where, in game units
+                            // ahead, the game's ground gives way to land.frag's; w: 1 when one haze lies over all
+    vec4 shine, glow;       // direction to the sun: east, north, up; the colour of its reflection, w: how much of it
+    vec4 haze[HAZE];        // the sky's colours around the horizon, 0.01 apart in the sine of the angle
     // light on aircraft (ps2_craft.h), directions in the camera's axes: right, down, ahead
     vec4 lens;              // 1 / focal lengths, middle of the picture
     vec4 sun, up;           // w: how much a unit is in the shadow map; 1 when there is one
@@ -20,8 +26,17 @@ layout(set = 2, binding = 0) uniform Sea {
     // water on the canopy (ps2_cloud.h), directions in the camera's axes too
     vec4 wind, side, over;  // against the wind, and across it; w: how wet, how far the water has run, the wind's strength
     vec4 g_lens, g_sun;     // focal lengths and middle; direction to the sun, w: how much of it arrives
-    vec4 g_area;            // the picture's size in the game's pixels; z: stored depth of the cockpit
+    vec4 g_area;            // the picture's size in the game's pixels; z: stored depth of the cockpit; w: how wet
+                            // the lens of a camera outside is
     vec4 g_up;              // upwards in the world
+    vec4 g_oil;             // oil on it: how much, for how many seconds, a number of its own; w: 1 on the canopy
+    // aircraft that were shot down (ps2_wreck.h): room for eight, each with eight pieces, seven cuts and twelve holes
+    vec4 w_lens;            // 1 / focal lengths, middle of the picture
+    vec4 w_piece[192];      // three for each piece: from the picture's axes in game units to the aircraft's in metres
+    vec4 w_state[64];       // seconds since the hit, how sooty, a number of its own, glow of the fireball
+    vec4 w_cut[168];        // three for each cut: its plane; along it, w: size of the teeth; x: middle, y: a number of its
+                            // own, z: heat, below 0 while nothing is torn there
+    vec4 w_hole[96];        // middle and radius
 } sea;
 
 #define SKY sea.depth.z             // stored depth of the sky and beyond
@@ -30,11 +45,18 @@ const float CLEARER = 1.8;
 // 1 / distance; stored depth is a straight line in it.
 float nearness(float z) { return (z + sea.depth.y) / sea.depth.x; }
 
-float fog_at(float z) { return sea.fog.w * clamp(sea.view.x / nearness(z) + sea.view.y, 0.0, 0.98); }
+// The haze over sea, ground and all that stands on it: how much of a thing's own colour is left
+// after so many metres.
+float clear_after(float far) { return exp(-pow(far / sea.reach.x, 1.4)); }
 
-// light.frag thins the haze: distances from the fog colour grow by this much
+float fog_at(float z) {
+    if (sea.reach.w > 0.0) return 1.0 - clear_after(1.0 / (4.92 * nearness(z)));
+    return sea.fog.w * clamp(sea.view.x / nearness(z) + sea.view.y, 0.0, 0.98);
+}
+
+// light.frag thins the game's own haze: distances from the fog colour grow by this much
 float haze_gain(float z) {
-    if (z <= SKY) return 1.0;
+    if (z <= SKY || sea.reach.w > 0.0) return 1.0;
     float f = fog_at(z);
     return (1.0 - pow(f, CLEARER)) / (1.0 - f);     // the fog as if raised to a power: gone nearby, full at its end
 }
@@ -56,6 +78,15 @@ vec3 sea_noise(vec2 p) {
 
 vec3 sea_sky(float up) {        // up: sine of the angle above the horizon
     return mix(sea.horizon.rgb, sea.high.rgb, smoothstep(0.0, 0.7071, up));
+}
+
+vec3 look(vec2 xy) { return vec3((xy - sea.ray.zw) * sea.ray.xy, 1.0); }    // through a place in the picture; 1 long ahead
+
+// The colour that things go over to in the haze, looking along v (1 long).
+vec3 haze_along(vec3 v) {
+    float up = dot(v, sea.rise.xyz), at = clamp(up * 100.0 + float(HAZE_LOW), 0.0, float(HAZE) - 1.001);
+    int i = int(at);
+    return mix(mix(sea.haze[i].rgb, sea.haze[i + 1].rgb, at - float(i)), sea.fog.rgb, smoothstep(0.09, 0.16, -up));
 }
 
 // How much of the water at `at` is foam: on the steeper crests, where the wind is stronger.
@@ -125,16 +156,25 @@ vec4 sea_color(vec2 xy) {
     vec3 body = (sea.deep.rgb * (0.9 + 0.5 * patches.x) + 0.05 * sea.horizon.rgb + vec3(0.0, 0.016, 0.022))
               * clamp(1.0 + 1.1 * dot(slope, sea.wave[0].xy), 0.6, 1.6);
     vec3 c = mix(body, sea_sky(sqrt(up * up + 0.35 * rough)), mirror);
+    if (sea.glow.w > 0.0) {
+        // the sun: as much of it as there are waves, down to the smallest, that tilt so as to throw it here,
+        vec3 to = view + sea.shine.xyz, back = reflect(-view, normal);
+        vec2 off = to.xy / max(to.z, 0.02) + slope;
+        float some = 0.013 + 0.11 * rough;
+        // and the bright sky around it
+        float round = exp((dot(vec3(back.xy, abs(back.z)), sea.shine.xyz) - 1.0) / 0.05);
+        // water mirrors less, the steeper one looks at it
+        float much = mix(0.3, 1.0, smoothstep(0.2, 0.8, 1.0 - dot(view, normalize(to))));
+        c = 1.0 - (1.0 - min(c, 1.0)) * exp(-sea.glow.w * much * sea.glow.rgb * (0.8 * exp(-0.5 * dot(off, off) / some) + 0.25 * round));
+    }
     float seen = 1.0 - smoothstep(1.0, 4.0, foot);
     if (seen > 0.0) c += (sea.horizon.rgb - c) * seen * sea_foam(at, wind, foot);
-    return vec4(c, exp(-pow(far / 18000.0, 1.4)));
+    return vec4(c, clear_after(far));
 }
 
 // The water of a ground tile with its haze, as light.frag needs it.
 vec3 sea_tile(vec2 xy, float z) {
     vec4 w = sea_color(xy);
-    vec3 s = vec3(xy, 1.0);
-    float down = sea.eye.z * max(dot(sea.pq.xyz, s), 1e-7) * 4.92;      // about the sine of the angle below the horizon
-    vec3 haze = mix(sea.horizon.rgb, sea.fog.rgb, smoothstep(0.0, 0.17, down)), c = mix(haze, w.rgb, w.a);
+    vec3 c = mix(haze_along(normalize(look(xy))), w.rgb, w.a);
     return sea.fog.rgb + (c - sea.fog.rgb) / haze_gain(z);
 }

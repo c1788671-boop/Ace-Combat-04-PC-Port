@@ -722,6 +722,10 @@ void tab_post() {
     if (ImGui::Checkbox("Modern aircraft lighting", &metal)) { ps2_cfg.scene_aircraft = metal; gfx_changed(0); }
     help("Sunlight, sky and ground light on every pixel of an aircraft, reflections that follow its "
          "panel lines, and shadows of its own wings and tail. Needs modern lighting.");
+    bool torn = ps2_cfg.scene_wrecks != 0;
+    if (ImGui::Checkbox("Aircraft break apart", &torn)) { ps2_cfg.scene_wrecks = torn; gfx_changed(0); }
+    help("What is shot down loses its wings and tail along ragged edges. The pieces burn, trail smoke "
+         "and oil and fall by themselves. Off is the look of the original game. Needs modern lighting.");
     static const char *const CLOUD_QUALITY[] = {"Original", "Low", "Medium", "High"};
     if (ImGui::Combo("Clouds", &ps2_cfg.scene_clouds, CLOUD_QUALITY, 4)) gfx_changed(0);
     help("Thick clouds lit by the sun that you can fly through, in the places of the game's flat "

@@ -190,7 +190,7 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->vibration = 1;
     s->vibration_strength = 0.65f;
     s->hd_textures = 1;
-    s->scene_lighting = s->scene_effects = s->scene_aircraft = s->scene_flight = 1;
+    s->scene_lighting = s->scene_effects = s->scene_aircraft = s->scene_wrecks = s->scene_flight = 1;
     s->scene_clouds = 3;
     s->volume = 1.0f;
     s->modern_sound = 1;
@@ -222,6 +222,7 @@ static void sanitize(ps2_settings *s) {
     s->scene_lighting = s->scene_lighting != 0;
     s->scene_effects = s->scene_effects != 0;
     s->scene_aircraft = s->scene_aircraft != 0;
+    s->scene_wrecks = s->scene_wrecks != 0;
     s->scene_flight = s->scene_flight != 0;
     s->scene_clouds = clampi(s->scene_clouds, 0, 3);
     s->sharpen = clampf(s->sharpen, 0.0f, 1.0f);
@@ -287,6 +288,7 @@ static const cfg_field fields[] = {
     FI("postfx", "scene_lighting", scene_lighting, "1 contact shadows, glow and deeper contrast in the 3D scene, not the HUD"),
     FI("postfx", "scene_effects", scene_effects, "with scene_lighting: 1 hotter fire, lit smoke and soft edges for explosions and trails"),
     FI("postfx", "scene_aircraft", scene_aircraft, "with scene_lighting: 1 aircraft lit for every pixel, with reflections and shadows"),
+    FI("postfx", "scene_wrecks", scene_wrecks, "with scene_lighting: 1 aircraft that are shot down break apart, burning and losing oil"),
     FI("postfx", "scene_clouds", scene_clouds, "with scene_lighting: 0 the game's flat clouds, 1 low, 2 medium, 3 high quality clouds with volume"),
     FI("postfx", "scene_flight", scene_flight, "with scene_clouds: 1 flying through a cloud wets the canopy, wisps rush past and its shadow darkens the aircraft"),
     FI("postfx", "fxaa", fxaa, "1 on"),

@@ -56,11 +56,10 @@ int ps2_cloud_game_camera(const float *m, float fx, float fy, float w, float h,
                           ps2_cloud_camera *cam);
 /* The same from the camera solved over the sea. */
 void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam);
-/* The other way round: what is needed to draw the sea, from the game's own camera.  `shift`:
-   where the waves have their origin, metres east and north of the world's.  Returns how many of
-   the ground's corners lie on the sea as this camera sees it. */
-u32 ps2_cloud_to_sea(const ps2_cloud_camera *cam, float w, float h, const double shift[2],
-                     const ps2_sea_point *p, u32 n, ps2_sea_camera *sea, ps2_sea_uniform *u);
+/* The other way round: what is needed to draw the sea, from the game's own camera. */
+void ps2_cloud_to_sea(const ps2_cloud_camera *cam, ps2_sea_camera *sea, ps2_sea_uniform *u);
+/* Between two cameras: a for 0, b for 1. */
+void ps2_cloud_camera_between(const ps2_cloud_camera *a, const ps2_cloud_camera *b, double t, ps2_cloud_camera *cam);
 /* Largest difference between two cameras' axes. */
 double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b);
 
@@ -79,9 +78,11 @@ typedef struct {
     float rain;                 /* 0..1, whether more is landing on it now */
     double run;                 /* for how many seconds the wind has pushed the water, up to 512 */
     double speed;               /* metres a second */
+    float lens, dry;            /* 0..1, drops on a camera that flies along outside; seconds since the last cloud */
     double at[3], seconds;
     double way[3];              /* where it is going; length 1, or 0 when it hardly moves */
     int any;
+    int snow;                   /* set by the caller: these clouds hold snow, which leaves everything dry */
 } ps2_cloud_flight;
 
 /* Light on the canopy glass, the end of the block in sea.glsl.  Directions are in the
@@ -92,8 +93,11 @@ typedef struct {
     float over[4];              /* across both, upwards; w: 0..1, whether it is raining on it */
     float lens[4];              /* focal lengths and middle, in game pixels */
     float light[4];             /* direction to the sun; w: how much of it arrives */
-    float area[4];              /* the picture's size in game pixels; z: stored depth of the cockpit and nearer */
+    float area[4];              /* the picture's size in game pixels; z: stored depth of the cockpit and nearer;
+                                   w: how wet the lens of a camera outside is */
     float up[4];                /* upwards in the world */
+    float oil[4];               /* of an aircraft that was shot down (ps2_wreck.h): how much of it, for how many seconds,
+                                   a number of its own; w: 1 on the canopy, 0 on the lens of a camera outside */
 } ps2_glass_uniform;
 
 /* `noise`: the values of ps2_cloud_noise.  Moves the flight on to this frame. */

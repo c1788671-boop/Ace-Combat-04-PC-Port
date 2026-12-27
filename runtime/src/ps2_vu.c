@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
 #include "ps2_capture.h"
+#include "ps2_model.h"
 #include "rn.h"
 #include <stdlib.h>
 
@@ -1969,7 +1970,9 @@ static void vif_exec_code(ps2_vif *v, u32 code) {
         vif_activate(v, vu);
         vu_stat_mscal++;
         if (v->is_vif1) vu_mscnt_n++;
+        if (v->is_vif1 && ps2_model_rec) ps2_model_strip_begin(vu->mem, vu->mem_size, v->top);
         if (vu1_ready || !v->is_vif1) vu_run(vu, vu->tpc);
+        ps2_model_now = 0;
         break;
     case 0x20: v->wait = 1; break;
     case 0x30: v->wait = 4; break;

@@ -232,6 +232,10 @@ General fixes that AC4 exposed:
   memory, so the tile showed what had last been in the cache there, mostly black. A sprite of that kind (a CT32
   buffer 64 wide, FBMSK 0x00FFFFFF, DECAL) is now drawn in memory. `--gs-test` checks it, and the
   shutdown report counts the tiles.
+- **pictures copied in strips** (`ps2_gs.c` `sprite_join_strips`): the game copies whole pictures with sprites of 64
+  columns. A sprite is held inside of its own texels, so that the finer pixels of a higher internal resolution do not
+  take up what lies beside it. At the edge of a strip this showed its last column twice, and a line ran down the
+  picture. Where the next strip goes on, one texel more is allowed now.
 - **PSMT8H indices from a render target** (`ps2_gs.c` `index_rt`/`clut_palette_texture`,
   gs.frag `flags.y` bit 1): in flight AC4 remaps the back buffer's alpha through a CLUT
   (TEX0 tbp 0, PSMT8H, FBMSK 00FFFFFF; entries `0x80 - i` below 128) and then blends its
@@ -287,21 +291,69 @@ General fixes that AC4 exposed:
   as `z = A / distance - B` and its fog is linear in distance, so the haze can be thinned. A and B
   change with the lens and from mission to mission (5.71 and 8.65e-5 in mission 1, 1.0 and 1.4e-5 in
   the opening); `scene_depth_find` fits them to each picture's vertices, whose q is 1 / distance. The
-  sky is at 60000 units everywhere. A unit is 1 / 4.92 metre. In split screen both views share one picture and
+  sky lies exactly where the game's map ends (`ps2_land_far`, +0xA4 of the map): 60000 units away in half of the
+  missions, 35000 to 57000 in the others. It was looked for at 60000 only, and so in missions 5, 6, 9, 10, 12 and
+  15 to 18 nothing of the modern look was ever drawn. (The byte at `0x29F377` is a map's number, not the
+  mission's: 4 to 9 are missions 5 to 10, 10 is 12, 11 is 13, 12 to 15 are 15 to 18, 16 is 4, 17 is 11, 18 is 14.)
+  A unit is 1 / 4.92 metre. In split screen both views share one picture and
   one depth buffer, and the second follows the first without a clear of its own: its first solid draw right of the
   middle starts another pass (`light_half`), and each pass samples its own half only (`left`, `margin`), as the
-  blurs of the glow otherwise carry the brighter view across the line.
-  The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees: `ps2_sea.c` solves it
-  each frame from the cloud shadow layer over the ground, whose texture positions are fixed to the
-  map (one repeat = 131072 units). Water is the part of a ground tile with half alpha. Far tiles take
-  a region of the terrain texture (WMS 2), those near the aircraft clamp (WMS 1), and the game draws
-  each just before its cloud shadow with the same corners (`sea_ground`). Too few tiles in view, or
-  hills, give no camera, or a wrong one; the game's own (below) then serves if enough corners lie where
-  it sees the sea (`ps2_cloud_to_sea`). The colour of deep water is that of the game's tiles, texture
-  times vertex colour, which is the same in every view; the sky below the horizon, used at first, is
-  black at its lowest. The end of
-  the log counts lit scenes, those with the game's camera and those without any. `tools/test_sea.py` checks the
-  solver. The water's constants were measured in mission 1; the opening keeps the game's sea.
+  blurs of the glow otherwise carry the brighter view across the line. Each view has its own camera there, so all
+  that needs one stays as the game draws it (`scene_halves`): sea, land, clouds, flames, the light on aircraft, and
+  those that are shot down.
+  Contact shadows (`contact.frag`) are laid over the solid scene before clouds, smoke and fire are drawn: they
+  read the depth, which has none of these in it, and showed through them as dots. In a cockpit, which comes
+  last, `light.frag` adds them. They look at 12 pairs of places around each pixel. Turned at random from pixel
+  to pixel, these left a fine hatching on sunlit slopes; now a block of four pixels shares 48 pairs that lie
+  evenly (`one_of_48`), and each pixel takes the mean of the block (`of_four`).
+  What is brighter or darker than its surroundings is made to stand out a little more (`LOCAL`). A dark
+  aircraft before a bright sky got a light seam from that, so the sky is left alone where something much
+  nearer covers a part of its surroundings (`in_front`). Each block of four pixels looks at 48 places, and at 160
+  where there is something: with 48 that were turned at random, a grain lay on the sky around dark torn parts.
+  The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees. The game's own is in its memory
+  (below). That is read when a picture is shown, and by then the game has gone on by a step or two, or by none when
+  it is slow and its last picture is shown once more. So the last five states that differ are kept (`game_state`:
+  the camera, the aircraft and the scene's clock). Which of them belongs to a picture is found from the corners of the
+  ground, which lie on whole places of the map: the right one puts all of them there to 0.1 of the game's
+  pixels, except where the game cut a tile off, and another next to none (`ps2_land_fits`). Only the count
+  tells: low over hills nearly all corners are cut ones, and their mean says nothing. Where no ground is in view,
+  the aircraft tell (`ps2_wreck_fits`). The game may have made two steps between two readings and show the one in
+  between, or a camera may be read while it is being written: if fewer corners fit than usual, places between two
+  states are tried (`game_between`). With the last three readings instead, one picture in 500 had none that fitted,
+  and one in 15 when the game was slow. The game's picture sits
+  exactly half a pixel to the right and down. If none fits for five pictures, as in a replay, which has the
+  memory of its first field only, `ps2_sea.c` solves the camera from the cloud shadow layer over the
+  ground, whose texture positions are fixed to the map (one repeat = 131072 units); too few tiles in view, or
+  hills, then give none. Water is the part of a ground tile with half alpha. Far tiles take a region of the
+  terrain texture (WMS 2), those near the aircraft clamp (WMS 1), and the game draws each just before its cloud
+  shadow with the same corners (`sea_ground`). Some missions have no such shadows; there the near ones are known by
+  the colour of the others, or they lie on the sea as dark squares. The sun's reflection is a picture of a round
+  glow that the game adds to its tiles, and it ends where they do. It is left out (`sea_sun`): only its colour is
+  taken from it (`ps2_sea_glow`), and `sea.glsl` mirrors the sun itself, as much of it as there are waves that throw
+  it to the eye, up to the horizon. The colour of deep water is that of the game's tiles, texture
+  times vertex colour, which is the same in every view; the sky below the horizon, used at first, is black at
+  its lowest. The end of the log counts lit scenes, those with the whole map (next point), those whose camera was
+  solved, and those without any. `tools/test_sea.py` checks the solver. The water's constants were measured in
+  mission 1; the opening keeps the game's sea.
+- **Land to the horizon** (`ps2_land.c`, `land.vert`, `land.frag`; with modern lighting): AC4 draws its map only
+  up to a certain distance, 60000 units (12.2 km) in half of the missions and as little as 35000 in the others (at
+  +0xA4 of the map, whose address is at `0x410694`), and its fog hides the
+  edge. In thinner haze islands popped up there. The whole map is in memory all the time: 256 x 256 tiles of 2048
+  units, in 16 x 16 blocks that name their heights (32 x 32 bytes, steps of 80 units) and their tiles, and a
+  picture of 16 x 16 texels in 256 colours for each kind of tile, as the game shows it far away; beyond the
+  edge the outermost blocks repeat. `ps2_land_read` makes one instance of each tile that is not flat water, and an
+  array of all pictures, whenever the map is another one (`ps2_land_sign`). They are drawn over the sky and
+  the sea and behind everything else, at depths between the two, the nearest first in a pass of its own. From
+  0.85 to 0.95 of its reach the game's ground, with all that stands on it, thins out over it (`gs.frag`, flag 4),
+  as it has finer pictures. One haze lies over sea, land and objects (`clear_after`: a third is left after 18 km,
+  less where the game ends its ground nearer), and its colours are exactly those the sky has at the same height
+  in that picture (`ps2_sea_haze`), so that nothing stands out from it at the horizon. The sky's corners lie in rings a
+  few degrees apart, so a height takes its colour from the two rings next to it.
+  The game rounds the corners of its ground to 1/16 of a pixel, each on its own. At four times the resolution
+  that is a quarter of a pixel: the pattern on the water trembled, and hair-thin gaps opened and closed between
+  tiles. `ps2_land_settle` finds the place on the map a corner is meant to be and puts it exactly there. In
+  split screen neither is done, as two cameras share a picture. `tools/test_land.py` checks the reading, the
+  search for what is in view, and the corners, on a made-up map.
 - **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and draws
   that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = A / distance - B`),
   and fades it out before the player reaches it. `ps2_cloud.c` turns the cards into places in the world,
@@ -315,7 +367,15 @@ General fixes that AC4 exposed:
   down. That matrix is checked against the camera solved over the sea whenever there is one. A replay has
   them too when its capture holds the game's memory (`--capture` does); without, it uses the solved camera
   and a fixed sun, and keeps the game's cards where that camera is missing. `tools/test_cloud.py` checks the
-  following and the noise.
+  following and the noise. Near and below clouds the game also lets up to about 200 flakes fall around the
+  camera, 20 to 250 m ahead, all in one command and with one picture of its sheet of particles
+  (`falling_flakes`): with the camera held still, all of them sink straight down by 0.84 m in each of the
+  game's frames. In flight each is in another place in every picture, by 50 pixels and more: lined up on the
+  water, 11 of 10,000 pixels of the sea flashed by more than 10 levels with them, none without. They are left
+  out with the cards, except where it snows (`snow_map`). That goes by the number of the map, the byte at
+  `0x29F377`: 11 is Safe Return and 20 the two-player game on its map, the only ones with clouds where flakes
+  fall everywhere. The three maps with snow on the ground (3 The Northern Eye, 18 Breaking Arrows, 23 Goose
+  Hunt) have no clouds at all.
 - **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the same
   clouds as the shader, without their finest billows, where the camera is and on 12 steps through each
   towards the sun. That gives how wet the glass is, how far the wind has pushed the water, and how much sun
@@ -341,6 +401,18 @@ General fixes that AC4 exposed:
   picture upside down inside a dark edge, darkest away from the light. Drops need at least three parts of a
   cockpit in the picture, or the game's camera at the pilot's head (`craft_ahead`). `cloud.frag` adds wisps
   in the nearest 420 m. The game lights a cockpit at its corners, so `flight_shade` scales those colours.
+  Outside, the water is on the lens of the camera (`lens.glsl`): it lies on the picture and hardly moves. This
+  too was measured in a player's recording. A small drop is there at once, stays for a third of a second to a
+  second, and fades. Inside it is a small, wide, upright view of the picture around it, wider towards its
+  edge, with a dark crescent along its lower side and nothing else: so it hardly shows in an even cloud, and
+  stands out at the edge of one. Some have two or three round parts, each with a view of its own. Large ones are
+  jumbles of a few pieces with coloured edges; about half of them are blown outwards after 0.36 s. The lens is
+  wet at once in a cloud, stays so for 1.2 s after it, and is dry 0.8 s later (`flight.lens`). A cloud of
+  snow (`flight.snow`) wets neither the glass nor the lens.
+  Towards the sun there are patches of light as well (`lens_light`), 52 to 88 pixels wide in a picture with
+  1432 lines: eight-sided, always at the same places, none in the middle of the picture, a third of them with
+  the colours of a thin film, and half as bright 23 degrees away from the sun. How strong they are follows the
+  mission's sunlight (`0x2A2AF0`), so that a moon leaves next to none.
   `light.frag` also reads the picture of the clouds, to clear the haze only from what they leave to be seen,
   and in a cockpit it runs before the canopy glass is drawn, whose tint is no haze either.
 - **Cameras** (`ps2_camera.c`, `ps2_hle_camera.c`): `func_0010CB80` fills one view of 0x440 bytes for each
@@ -414,7 +486,10 @@ General fixes that AC4 exposed:
   player who flies with them. With the crack that was heard as a gun; with a long roll for each they ran
   together into one rumble, so each swells within a tenth of a second and dies away quickly. Shots of one kind within 60 ms, a salvo, are turned down so that they add up to one
   launch. The spray in a cloud follows how dense it is there, and lies mostly in the difference between left
-  and right. Two things are not the game's: the player's engine is brought to a
+  and right. In a cloud of snow the pilot alone hears `loop-snow` instead, as loud as the spray: in a player's
+  recording of a modern flight game such clouds sound like a rush of air in the cockpit, with the colour of
+  the spray but none of its knocks, and like nothing from outside. Two things are not the game's: the
+  player's engine is brought to a
   loudness that depends on the thrust alone (`COAST`, `THRUST`; `loudness` weighs the recordings as the ear
   does, so that any set of them comes out alike, and `[audio] engine_volume` scales it), and the engines of
   other aircraft are turned down (`BESIDE`), as the game plays ten of them at once in formation. Several
@@ -438,6 +513,25 @@ General fixes that AC4 exposed:
 - **Explosions and smoke** (`scene_effects`, `gsreplay --effects`): sprites with clamped textures at
   depth 1B after the solid scene. `gs.frag` redraws them as `pc.water` says: 2 dark smoke, 3 trail,
   4 fire. `scene_depth.frag` copies the depth first, so that they can thin out in front of things.
+- **Afterburners** (`scene_effects`, `ps2_flame.c`, `flame.vert`, `flame.frag`): the game shows one as a glowing
+  disc in the nozzle and seven soft sprites in a row behind it, all facing the camera. `ps2_flame_find` sorts
+  these by engine, by the line they lie on, and gets the place, direction and strength of each flame; they are
+  left out, and a cone is drawn instead, right after the disc's draw. For each pixel `flame.frag` finds where the
+  line of sight enters and leaves it, and adds up the light on the way, first in the nozzle, then behind it: soft and
+  blue towards its edge, and fainter and fainter over 7.6 radii behind the nozzle. The cone is as dense from every
+  side, but not lengthwise. Seen from straight behind, all of that light would lie on one spot, a pink ball in the
+  nozzle; so whoever looks along it looks through it, at what burns deep inside (`burner`): a ring of flames that
+  flicker outwards, uneven, with a dark middle and blue around it. From the side a few soft dark spots lie along the
+  axis; from behind they would be rings, so there they fade. `ps2_flame_box` has to reach as far as the flame, or its
+  tail ends in a straight edge. Where the
+  nozzle ends and how wide it is differs between aircraft, and it opens with the afterburner, so it is measured in
+  every picture from the last ring of the aircraft's corners around the flame (`ps2_flame_nozzle`), and
+  remembered by the aircraft's texture for when it is far away. The game puts all seven sprites there at once;
+  the flame grows in 0.35 s and dies down in 0.3 s. `tools/test_flame.py` checks finding and measuring them.
+  The hot air (`hot_air`, up to 24 patches of the picture copied onto itself, shifted by less than one of the
+  game's pixels, 1.6 % lighter, through a mask of wavy lines) is left out. In the outside view the nearest
+  patches cover the wings and the sea around them, and a patch may be half a pixel wider than its mask, so that a
+  thin light line flashed there. The masks themselves are still drawn, as they go into the target's alpha.
 - **Aircraft** (`scene_aircraft`, `gsreplay --aircraft`): AC4 lights solid objects at their corners
   and sends only the colours: ambient (`0x2A2B30`) + sun (`0x2A2AF0`) + a second light (`0x2A2B00`,
   direction `0x2A2A70`), 128 = the paint as it is. `ps2_craft.c` works out again from the triangles
@@ -447,8 +541,107 @@ General fixes that AC4 exposed:
   that second pass is left out. `gs.frag` (`pc.water` 5 and 6) then lights every pixel: sun with a
   2048x2048 shadow map around the nearest object, light from the sky and from the ground, reflections
   as strong as the paint's alpha, which holds panel lines and rivets. Cockpits seen from the seat and
-  models in menus keep the game's light, and it returns far off. `tools/test_craft.py` checks the
+  models in menus keep the game's light, and it returns far off. A solid draw is known by its state (`craft_solid`);
+  while blending is off, the blend factors are only what an earlier draw has left there, and not the same in every
+  mission. `tools/test_craft.py` checks the
   directions and the shadow map on made-up bodies.
+- **Aircraft that are shot down** (`scene_wrecks`, `ps2_model.c`, `ps2_wreck.c`, `wreck.glsl`, `puff.vert`, `puff.frag`,
+  `oil.glsl`; with modern lighting): AC4 takes an aircraft away in the moment a missile hits it, or lets it fall in
+  one piece. Here its own model breaks apart.
+  What reaches the GS has been cut at the edges of the picture and rounded, so the models are taken from what VU1 is
+  given. Its two programs for them read the same data, in quadwords: 0 to 3 the matrix that puts a corner on the
+  screen, 8 to 10 the model's axes in the world, 22 the GIF tag, 23 the number of corners, and from 32 on four for each
+  corner (S and T in 4.12, colour, place, normal in 4.12). `ps2_model_strip_begin` notes each strip before it runs,
+  together with the draw that shows it, and with that its texture.
+  The game's objects lie one after the other, 0xA0 bytes each (pointer at `0x2A1F70`): place, angles (+0x10), speed for
+  each step (+0x20), state (+0x4C, bit 24: in use; +0x54, bit 17: shot down and falling), hit points (+0x5E), type
+  (+0x69) and kind (+0x6A: 0 flown by a player, 1 another aircraft). A model belongs to the object at whose place it is
+  drawn. While one flies, its models are put together and kept (`note`). When its hit points are gone, `begin` makes a
+  wreck of them. `measure` finds the wings and the fuselage from the shape alone, and `plan` chooses up to seven cuts
+  through wings, fin, tail or nose; the largest hit comes at once, the others within seconds. `carve` lays each cut
+  through the triangles, finds what hangs together beyond it, and gives every triangle to its piece. Those a cut runs
+  through belong to both pieces, and for each pixel `wreck.glsl` leaves out what is on the other side of a ragged line
+  (`tear`, the same in both places). It is made of steps, as skin tears along its rivets, and winds over some metres
+  (`bend`): without that, a wing looks cut with scissors from afar. `dress` puts ribs, spars, pipes and bent skin into
+  the tears; the shader adds holes, soot and embers. These are laid on from the sides the skin faces, up to three at
+  once (`wreck_skin`): from a single slanted side they ran around a thick fuselage as rings.
+  The body stays with the game's own object as long as that falls, as its camera, marks and last explosion do. After
+  that, and all the time for the other pieces, the wreck moves by itself: speed, spin, the push of the air on its
+  largest side. Time is the scene's clock at `0x4D15E0`, one for each step of the game: it stands still in a pause and
+  goes back for another try, for the replay, and with each round of that. (The mission's own clock stops for good when
+  the mission is over.) Chance depends only on the object and its place, so that a replay shows the same wreck. While
+  the memory is read, that clock may be a step ahead of the aircraft or behind them, so `ps2_wreck_read` counts how far
+  they have come. In a replay the hit points are those of the end; there the bits for falling and in use tell.
+  The pieces are drawn after the last solid thing of the scene, and what the game still draws of the aircraft is left
+  out. Fire, smoke, oil and sparks come just before the game's own sprites of smoke and fire. A ball of fire or smoke is a
+  body whose folds, from 3D noise, are fixed to it; `puff.frag` finds where the line of sight goes in and out. What
+  trails behind a piece cools from outside, and its lumps before the cracks between them.
+  The explosion itself (`fireball`) is made of 33 such balls in five rings: a few large ones in the middle, ever more
+  and smaller ones further out, which cool sooner. They are thrown out, all but there after 0.2 s, and reach some three
+  lengths of a fighter across. Their lumps are white where they are thick, orange and red towards the dark gaps between
+  them (`fire`), and as they cool the gaps grow, until after some two seconds black smoke is left. In the first moment
+  18 flames shoot out on all sides and light up the air (`flash`), and burning fragments fly off with a thin dark trail
+  each (`brand`). Close to the eye smoke is thinned out: from inside it would be a flat colour with hard edges. Fire
+  that is thinned out looks like coloured glass; it is torn open along its folds instead (`torn`), until none is left.
+  Flames at the tears are made of the same cells, drawn out by the wind and torn into shreds towards their tips.
+  In a trail each one is drawn out until the next: by the way the tear moves on without it, spin included (`aside`), and
+  by the way it still goes until the air has stopped it (`along`). Without the first, the trail of a wing that spins
+  fast is a row of ovals; without both, one behind an aircraft at three times the speed of sound has gaps. It ends where
+  the tear is, not half of its length ahead. For the same reason each step first moves what is in the air, then the
+  pieces, and only then new things come from them: the other way round, smoke began 16 m ahead of the fastest. A small
+  trail leaves from the same two places of its tear. Those may lie on what another cut takes away later, so
+  `share_edges` finds the piece that has each place of an edge. A trail winds a little (`winding`) and widens, and as it
+  does it thins out, gets grey, and falls apart. How dense it is at its beginning decides how it looks: with an optical
+  depth of 14, as at first, the faintest rag of its edge was black, and it looked like a rope; 5 is smoke. What leaves
+  in the first tenths of a second burns together with the ball of fire, before which it would stand like a black hole.
+  One tear has the great fire (`fire` = 1). Its trail grows to some 27 m across behind a fighter and lasts up to 5.4 s,
+  so that a falling aircraft can be followed from miles away. It leaves from all of the tear, from a wide one as up to
+  four trails side by side: single puffs from places taken at random flew beside it as dark ovals. It burns until the
+  wreck is down (`burns`), and it stays with the body (`great_fire`): the next cut often takes most of the first tear
+  along, and then the smoke came from the tail, far above what fell. Every other puff of a trail lives 1.1 s only
+  (`brief`); by then the trail is so wide that those before and behind stand in for it, which saves up to a third of the
+  drawn area. Whoever flies behind a wreck looks along its trail and would see nothing else: puffs seen along
+  their length are thinner there, and `ps2_wreck_puffs` adds up how much of its own smoke lies before a wreck, more than
+  25 m before it, and thins that until it hides a third at most. From ahead, from the side and for everything else behind
+  it the trail stays as black as it is.
+  Clouds are laid over the solid scene before smoke is drawn, so smoke and fire in a cloud, or behind it, showed as if
+  there were none. `puff.vert` therefore walks through the clouds as far as each puff (`left_by_clouds`, 16 steps with the
+  density of `cloud_body.glsl`), and `puff.frag` gives it the colour that the clouds have there, by as much as they cover.
+  It costs 0.05 ms. The game's own sprites of smoke and fire still shine through clouds.
+  None is drawn thinner than two pixels, and folds finer than a pixel give way to their mean, or a trail far away falls
+  apart into dots. Oil runs from the tears and holes and off the rear edges of wings and tail (`rear_of`), where no
+  smoke hides it: strands of up to 27 m on a fighter, which end in a row of drops. Half of what draws them out acts at
+  once, or they would stand out sideways first. A strand is one cord: its links meet on the line that halves the angle
+  between them (`cord`), and all of it is drawn before or behind a flame, which else cuts it in two. It begins at the
+  piece its place belongs to by now (`root_of`): one that is still part of another has no place of its own yet. Whoever
+  flies through oil, or past an aircraft that breaks apart at up to 55 m, has it on the lens: it holds on for a second
+  or two, then the wind blows it off as streaks, ever faster. Sparks and drops are drawn out by how fast they pass the
+  camera (`watch`). The clock may be a step ahead of the camera, so its speed is smoothed. Where the camera jumps, it is
+  taken to go with the nearest wreck until two pictures in a row say the same: else all streaks point one way, as long
+  as the jump.
+  The game's own explosion of such an aircraft is left out (`ps2_hle_wreck.c`): its ball of fire hid the wreck in the
+  moment it broke apart. Explosions lie in a pool of 64, 0x40 bytes each (pointer at `0x4106B4`, 0x30700 bytes on;
+  0x1000 after the first of them a bit for each in use): place, age in steps (+0x20), kind (+0x28) and a random number
+  (+0x2C). Kinds 0x80 to 0x83 are those of aircraft, with 0x40 for burning fragments that fly off; these lie in a second
+  pool (0x31710, 0x1B0 bytes each). `func_001F09C8` fills an explosion, `func_001F13D0` and `func_001F3D38` put it and
+  its fragments on the list of what is drawn; only these two are skipped. Whether an aircraft breaks apart is known a
+  step or two after the explosion of a missile begins, since that comes before the hit points are taken off: until then
+  nothing is drawn (`ps2_wreck_takes`). If the aircraft survives, if its shape was never seen, on the ground, on ships,
+  in split screen and with the setting off, the game's explosion is drawn as ever. Where the game explodes once more at
+  a wreck, the wreck does too, and what was still to come off comes off (`burst_again`). The sounds, the points and the
+  shake of the camera stay the game's.
+  The game draws a column of dark smoke behind some of the aircraft that fall, and behind a player's own: bit 1 of the
+  halfword at +0x56 of the object says which, and `func_0018AC00` adds to it once a step. Seen from behind it is a grey
+  ball that hides the wreck and its oil, so it is left out too, for aircraft that break apart and only for those
+  (`ps2_wreck_torn`).
+  A wreck lasts 32 seconds, or until 4 seconds after the last of its pieces is down, which from high up is later: the game
+  takes its own aircraft away sooner, and wrecks ended in the air.
+  Where it had to make room for another one, the aircraft stays hidden and without that smoke: it does not get whole again.
+  Up to 8 wrecks of 8 pieces are kept. One whose body is down makes room first, then the oldest. There are places for 8192
+  puffs, and a new one takes a free place; eight wrecks at one time need 5600. With six bombers shot down at once, or with
+  the camera in the middle of the fire, a fast graphics card of 2020 needs up to 3 ms more for a picture at 4x.
+  `tools/test_wreck.py` checks reading the game's objects and explosions, the clock, the cuts, the fireball, the trails, the
+  replay, and what is left out of the game's own, on made-up aircraft.
 
 Debug switches added: `PS2_SNAP_AT=<field>` (state snapshot at a field), `PS2_TRACE_DMA4`,
 `PS2_TRACE_MC`, `PS2_IPU_STATS`, `PS2_TRACE_AT_FIELD=<field,...>` (draw trace of the frame

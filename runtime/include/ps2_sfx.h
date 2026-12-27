@@ -15,13 +15,13 @@ enum {
     SFX_NONE,
     SFX_IDLE, SFX_BODY, SFX_ROAR, SFX_BURNER, SFX_SEAT,         /* the player's own engine */
     SFX_NEAR, SFX_WHINE, SFX_FAR, SFX_DISTANT, SFX_PROP, SFX_PROP_NEAR,     /* other aircraft */
-    SFX_GUN, SFX_WIND, SFX_CLOUD, SFX_RAIN,
+    SFX_GUN, SFX_WIND, SFX_CLOUD, SFX_RAIN, SFX_SNOW,
     SFX_BLAST, SFX_BLAST_FAR, SFX_LAUNCH, SFX_PASS, SFX_GUN_START, SFX_GUN_END, SFX_BURNER_ON, SFX_BOOM, SFX_HIT,
     SFX_SPECIAL, SFX_DROP,              /* special weapons: a missile, a bomb let go */
     SFX_BOMB, SFX_BOMB_SEA, SFX_BOMB_FAR,       /* a bomb goes off: on land, in the water, on land far away */
     SFX_ROLES
 };
-#define SFX_LOOPS SFX_RAIN      /* the last loop */
+#define SFX_LOOPS SFX_SNOW      /* the last loop */
 
 /* One voice of the sound chip that a recording stands in for. */
 typedef struct {
@@ -57,8 +57,9 @@ void ps2_sfx_end(const float *rest, s16 *out);
 
 /* Once a field, on the game's thread: `at` is the aircraft's position in metres. */
 void ps2_sfx_fly(const double at[3], double seconds);
-/* From the picture: how dense the cloud around the aircraft is, 0..1. */
-void ps2_sfx_cloud(float inside);
+/* From the picture: how dense the cloud around the aircraft is, 0..1, whether it holds snow instead
+   of rain, and whether it is seen from the pilot's seat, with or without the cockpit. */
+void ps2_sfx_cloud(float inside, int snow, int pilot);
 void ps2_sfx_reset(void);
 
 #endif

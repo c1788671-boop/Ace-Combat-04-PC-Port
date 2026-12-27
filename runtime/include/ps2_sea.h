@@ -11,6 +11,8 @@ extern "C" {
 #endif
 
 #define PS2_SEA_WAVES 8
+#define PS2_SEA_HAZE 48         /* colours of the sky around the horizon, 0.01 apart in the sine of the angle, */
+#define PS2_SEA_HAZE_LOW 16     /* so many of them below it */
 
 /* A vertex of the cloud shadow layer: screen position, and position on the map
    (s/q, t/q; 1 = 131072 game units) with q = 1 / distance. */
@@ -24,6 +26,12 @@ typedef struct {
     float fog[4], view[4];
     float wave[PS2_SEA_WAVES][4], drift[PS2_SEA_WAVES][4];
     float depth[4];             /* stored depth = x / distance - y; z: where the sky begins */
+    float ray[4];               /* 1 / focal lengths, middle of the picture */
+    float rise[4];              /* upwards in the picture's axes */
+    float reach[4];             /* the haze's length in metres; where the game's ground gives way to ps2_land's; w: 1 when one haze lies over all */
+    float shine[4];             /* direction to the sun: east, north, up */
+    float glow[4];              /* the colour of its reflection; w: how much of it */
+    float haze[PS2_SEA_HAZE][4];        /* what things turn to in the haze, by the angle they are seen at */
 } ps2_sea_uniform;
 
 typedef struct {
@@ -44,13 +52,22 @@ typedef struct {
 int ps2_sea_solve(const ps2_sea_point *p, u32 n, float w, float h, float aspect,
                   ps2_sea_camera *cam, ps2_sea_uniform *u);
 
-/* Takes the sky colours from the vertices of the game's sky.  Call it every
-   frame, also with none: after half a second without a sky it forgets the old
-   one.  Returns 0 if the colours are not known; the sea cannot be drawn then. */
+/* Takes the sky colours from the vertices of the game's sky.  Without any, as when
+   the nose points down, the last ones stay.  Call it every frame, also without a
+   camera: after half a second it forgets them, for this is another scene.  Returns 0
+   if the colours are not known; the sea cannot be drawn then. */
 int ps2_sea_sky(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n,
                  ps2_sea_uniform *u);
 
+/* The colours of the haze: exactly those the sky has at the same angle in this picture, so that
+   nothing stands out from it at the horizon.  After ps2_sea_sky. */
+void ps2_sea_haze(const ps2_sea_camera *cam, const ps2_sky_point *p, u32 n, ps2_sea_uniform *u);
+
 void ps2_sea_waves(double seconds, ps2_sea_uniform *u);
+
+/* The colour of the sun's reflection from the game's picture of it, 64 by 64 pixels of `rgba` from its first on, `wide`
+   pixels in a row.  Returns 0 if that shows something else. */
+int ps2_sea_glow(const u8 *rgba, u32 wide, float colour[3]);
 
 #ifdef __cplusplus
 }

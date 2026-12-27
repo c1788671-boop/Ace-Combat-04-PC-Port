@@ -528,6 +528,8 @@ int main(int argc, char **argv) {
         ps2_hle_camera_attach(); }
     {   extern void ps2_hle_hud_attach(void);
         ps2_hle_hud_attach(); }
+    {   extern void ps2_hle_wreck_attach(void);
+        ps2_hle_wreck_attach(); }
     if (load_image(dir) != 0) return 1;
     ps2_mod_init();
     if (disc && ps2_vfs_open(disc) != 0)

@@ -35,7 +35,7 @@ static float heard[SFX_SEAT + 1];       /* how loud the engine's loops are, as t
 static const char *const role_name[SFX_ROLES] = {
     "", "loop-idle", "loop-body", "loop-roar", "loop-burner", "loop-seat",
     "loop-near", "loop-whine", "loop-far", "loop-distant", "loop-prop", "loop-prop-near",
-    "loop-gun", "loop-wind", "loop-cloud", "loop-rain",
+    "loop-gun", "loop-wind", "loop-cloud", "loop-rain", "loop-snow",
     "blast-", "blast-far-", "launch-", "pass-", "gun-start-", "gun-end", "burner-on", "boom", "hit-",
     "special-", "drop-", "bomb-", "bomb-sea-", "bomb-far-",
 };
@@ -146,7 +146,7 @@ static int own_engine(int role) { return role >= SFX_IDLE && role <= SFX_SEAT; }
 
 static volatile float scene_speed, scene_load, scene_inside;
 static volatile u32 scene_bangs;        /* times the speed of sound was passed */
-static volatile int cloud_age;
+static volatile int cloud_age, scene_snow, scene_pilot;
 static struct { double at[3], v[3], seconds; float speed, load; int any, fast; } fly;
 
 void ps2_sfx_fly(const double at[3], double seconds) {
@@ -173,8 +173,10 @@ void ps2_sfx_fly(const double at[3], double seconds) {
     scene_load = fly.load;
 }
 
-void ps2_sfx_cloud(float inside) {
+void ps2_sfx_cloud(float inside, int snow, int pilot) {
     scene_inside = clamp(inside, 0.0f, 1.0f);
+    scene_snow = snow;
+    scene_pilot = pilot;
     cloud_age = 0;
 }
 
@@ -230,8 +232,8 @@ static struct {
     float limit;                /* what the limiter takes off now */
     float aside;                /* and what the engine leaves to the cannon */
     float power, burn, on, seat, own, speed, load, cloud, duck, sway;
-    float wind[2], rush[2], rain[2];
-    double air_at, cloud_at, rain_at;
+    float wind[2], rush[2], rain[2], snow[2];
+    double air_at, cloud_at, rain_at, snow_at;
     filter damp[2], gust[2], breech[2];
     float damp_g, gust_g;
     int lit;
@@ -609,9 +611,14 @@ void ps2_sfx_end(const float *rest, s16 *out) {
         memcpy(m.rush, to, sizeof to);
         /* Spray on the canopy: only inside a cloud, harder with speed, and strongest in the
            cockpit, where it is about 7 dB below the engine. */
-        to[0] = to[1] = m.on * (0.12f + 0.16f * m.seat) * m.cloud * clamp(m.speed / 200.0f, 0.3f, 1.4f);
+        to[0] = to[1] = scene_snow ? 0.0f : m.on * (0.12f + 0.16f * m.seat) * m.cloud * clamp(m.speed / 200.0f, 0.3f, 1.4f);
         if (to[0] + m.rain[0] > 1e-5f) loop(&book[SFX_RAIN].take[0], &m.rain_at, 1.0f, 1, m.rain, to, others);
         memcpy(m.rain, to, sizeof to);
+        /* Snow does not patter.  The pilot hears a soft rush of air in slight gusts instead, as loud as
+           the spray in the cockpit; from outside there is nothing. */
+        to[0] = to[1] = scene_snow && scene_pilot ? m.on * 0.28f * m.cloud * clamp(m.speed / 200.0f, 0.3f, 1.4f) * (1.0f + 0.6f * m.sway) : 0.0f;
+        if (to[0] + m.snow[0] > 1e-5f) loop(&book[SFX_SNOW].take[0], &m.snow_at, 1.0f, 1, m.snow, to, others);
+        memcpy(m.snow, to, sizeof to);
     }
 
     for (i = 0; i < BURSTS; i++) if (bursts[i].state == 1)

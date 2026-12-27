@@ -1,0 +1,63 @@
+#ifndef PS2_LAND_H
+#define PS2_LAND_H
+
+/* The land beyond the reach of AC4's own ground.  The game draws its map only up to 12.2 km and
+   hides the end of it in haze.  All of the map is in its memory, though: heights, and which
+   picture lies on which tile.  This reads it (SLUS-20152), for land.vert and land.frag. */
+
+#include "ps2_cloud.h"
+#include "ps2_runtime.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PS2_LAND_SIDE 256       /* tiles on a side of the map, 2048 game units (416 m) each */
+#define PS2_LAND_BESIDE 64      /* tiles beyond it on each side: the outermost ones go on for ever */
+#define PS2_LAND_BLOCK 16       /* tiles on a side of a block */
+#define PS2_LAND_ROW ((PS2_LAND_SIDE + 2 * PS2_LAND_BESIDE) / PS2_LAND_BLOCK)
+#define PS2_LAND_BLOCKS (PS2_LAND_ROW * PS2_LAND_ROW)
+#define PS2_LAND_TEXELS 16      /* on a side of a tile's picture, as the game has them far away */
+#define PS2_LAND_LAYERS 1024    /* different pictures at most */
+
+/* One tile with land on it, as the vertex shader reads it. */
+typedef struct {
+    s16 x, z;                   /* place on the map, east and north; the origin of the world is at 128, 128 */
+    u8 high[4];                 /* of its corners, in steps of 80 units: x z, x+1 z, x z+1, x+1 z+1 */
+    u16 layer, turned;          /* its picture; 1: mirrored along x, 2: along z */
+} ps2_land_tile;
+
+typedef struct { u32 first, count; u32 top; } ps2_land_block;       /* its tiles, and the highest corner */
+
+typedef struct {
+    u32 tiles, layers;
+    ps2_land_tile *tile;        /* room for all of them, allocated once */
+    u8 *texels;                 /* RGBA, layer after layer; alpha: 255 land, 128 water */
+    ps2_land_block block[PS2_LAND_BLOCKS];
+} ps2_land;
+
+/* A number that differs from map to map, or 0 if there is none.  Cheap enough for every picture. */
+u64 ps2_land_sign(const u8 *ram);
+/* Reads the map.  Returns 0 if there is none or it makes no sense. */
+int ps2_land_read(const u8 *ram, ps2_land *land);
+/* The same pictures at half the size: `side` texels on a side of `from`, layer after layer. */
+void ps2_land_halve(const u8 *from, u32 side, u32 layers, u8 *to);
+/* How far ahead the game draws its ground, in game units, or 0 without a map. */
+double ps2_land_far(const u8 *ram);
+/* The blocks this camera may see that reach further than `from` metres ahead, into `list`, which has
+   room for PS2_LAND_BLOCKS.  Returns how many. */
+u32 ps2_land_view(const ps2_land *land, const ps2_cloud_camera *cam, float w, float h, double from, u16 *list);
+/* The game cuts the corners of its ground off to 1/16 of a pixel, so that they tremble, and hair-thin gaps
+   open between tiles.  Puts one where it belongs, given the camera that drew it.  Returns 0, and leaves
+   it alone, if it is not a corner on the map. */
+int ps2_land_settle(const ps2_cloud_camera *cam, float *x, float *y, float q);
+/* Whether this camera drew the picture: how many of the ground's corners are then on the map, out of some
+   512.  With the right one it is all but those where the game cut a tile off, with another next to none. */
+u32 ps2_land_fits(const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n);
+/* It looks at only so many of n. */
+u32 ps2_land_tested(u32 n);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

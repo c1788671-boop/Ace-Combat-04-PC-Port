@@ -175,6 +175,7 @@ LEAVE = [(42, -3), (85, 0), (170, -3), (350, -5), (700, -6), (1400, -3.5), (2800
 LIGHTS = [(42, -1.5), (85, 0), (170, -9), (350, -10), (700, -10), (1400, -9.5), (2800, -9.5), (5600, -10), (11000, -17)]
 RACK = [(42, -1.5), (85, 0), (170, -2), (350, -2), (700, 0), (1400, -3), (2800, -10.5), (5600, -13), (11000, -24)]
 GUN = [(42, -5), (85, 0), (170, -9), (350, -12), (700, -12), (1400, -15), (2800, -18), (5600, -15), (11000, -17)]
+RUSH = [(42, -7), (85, 0), (170, 1), (350, -1), (700, -1), (1400, -4), (2800, -6), (5600, -15), (11000, -27)]
 
 # ---- engines, as loops -----------------------------------------------------------------------
 deep = low(high(load("AERORckt_Titan", 6, 40), 28), 95)             # real ground rumble
@@ -211,10 +212,15 @@ prop = steady(hum(load("G07-06", 66, 160)))
 save("loop-prop", loop(norm(shape(prop, [(500, 0), (4000, 5), (12000, 6)])), 12), original("E67D36DF"))
 save("loop-prop-near", loop(norm(steady(hum(load("G07-17", 26, 78)))), 12), original("D60D9C59"))
 
-# ---- the air, a cloud, rain ----------------------------------------------------------------------
+# ---- the air, a cloud, rain, snow ----------------------------------------------------------------
 save("loop-wind", loop(steady(hum(load("G10-06", 24, 78))), 12), 0.10)
 save("loop-cloud", loop(shape(steady(hum(load("G56-18", 8, 74)), 0.4), [(300, 0), (2500, -4), (9000, -10)]), 14), 0.10)
 save("loop-rain", loop(high(load("R23-33", 0.4, 11.5), 200), 9), 0.10)
+# a cloud of snow does not patter: a storm rushes past, another stretch of it on the sides than in the middle
+storm = load("G56-18", 8, 76)
+middle, sides = (loop(balance(storm[t * RATE:(t + 13) * RATE], RUSH, 24), 10) for t in (18, 50))
+sides *= 0.7 * loud(middle) / loud(sides)
+save("loop-snow", np.stack([middle + sides, middle - sides], 1), 0.115)
 
 # ---- explosions: a crisp one on top of a deep one -------------------------------------------------
 crisp = [("R30-06", 3.05, 4.2), ("R30-07", 4.2, 2.1), ("R30-06", 9.9, 4.2), ("R30-07", 19.6, 4.2),

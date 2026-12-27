@@ -4,26 +4,68 @@
 
 - The modern look described below is on by default, with clouds at High. Each part can be switched
   off in **F4 > Post-processing**; without **Modern lighting** the picture is that of the original
-  game. A settings file that already names an option keeps its value. Apart from the opening and the
-  demonstration flights, it has been tested in the first mission only.
+  game. A settings file that already names an option keeps its value. Only the first mission has been played
+  with it; the opening, the demonstration flights and short flights in all 18 missions were looked at.
 - New option **F4 > Post-processing > Modern lighting** (`[postfx] scene_lighting`): waves that
   move and mirror the sky on the sea, thinner haze, contact shadows, glow around bright areas and
   deeper contrast. It is applied to the 3D scene before the HUD is drawn.
-  Tested in the first mission only. With it off, six captured scenes replay byte for byte as before.
+  With it off, six captured scenes replay byte for byte as before.
+- With modern lighting, sea and land reach to the horizon. The original draws its map only up to 12 km
+  ahead, so islands popped up there. The rest of the map is now read from the game's memory and drawn behind
+  it, and far away all of it sinks into one haze that has the colours of the sky.
+- With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
+  ground to a sixteenth of a pixel, which showed at higher resolutions as flickering patterns on the sea and
+  as hair-thin gaps between tiles. They are now put where they belong. With clouds drawn as volumes, the
+  flakes that the original lets fall near clouds are left out too, up to 200 pale dots around the camera:
+  over a dark sea they looked like flashes on the water. Where it snows they stay (Safe Return).
 - With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as
   volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
   to fly into and out of. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
-  core that cools to red, and lights smoke and missile trails.
+  core that cools to red, and lights smoke and missile trails. It also draws each afterburner as one
+  slender flame that can be seen through, instead of a row of glowing discs; from straight behind one looks
+  at the ring of flames that burns deep in the nozzle. It lights up, streams and goes out, and follows the
+  nozzle as that opens and closes.
+  The original's shimmer of hot air behind the engines is left out: at higher resolutions it blurred the
+  flame, doubled the edges of the wings, and drew bands and flickering hair lines over the sea.
 - With modern lighting, **Modern aircraft lighting** (`[postfx] scene_aircraft`)
   lights every pixel of an aircraft instead of its corners: smooth curves, reflections of the sky and
   the sun that follow panel lines and rivets, and shadows of its own wings and tail.
+- With modern lighting, **Aircraft break apart** (`[postfx] scene_wrecks`): an aircraft that is shot down no longer
+  vanishes in its explosion or falls in one piece. Its own model tears along ragged lines. A wing comes off at
+  once, others, fins, the tail or the nose within seconds; they tumble away, burn at the tears, show ribs, spars
+  and pipes there, and trail smoke. The wreck itself draws a wide black trail that can be seen from miles away,
+  goes on until it is down and is lost in clouds. Sheets of skin fly around, and oil streams from the tears and off the
+  rear edges of wings and tail in long threads that break up into drops. In place of the original's ball of fire
+  and column of smoke, which hid all that, flames shoot out on all sides and swell into white and orange billows that
+  turn red and black, with burning fragments that trail smoke. Whoever flies through it gets oil on the lens, which the wind
+  blows off in streaks after some seconds. This holds for all aircraft, the own one too; a pause holds it still,
+  and the replay shows the same wreck again. All other explosions, and all sounds and points, are those of the
+  game. In split screen aircraft fall as before.
+- The modern look is there in every mission. In missions 5, 6, 9, 10, 12 and 15 to 18 the map, and the sky with
+  it, ends nearer than in the others, and there the picture stayed that of the original game. The sea and the land
+  beyond the edge of the map were missing in missions 9, 10 and 11 even then.
+- Aircraft are lit pixel by pixel in every mission. In missions 2, 8, 12 and 16 none were, and in some others only
+  a part of them.
+- The sun's path on the sea goes on to the horizon. It ended in a hard edge where the original's map ends. Dark
+  squares no longer lie on the water below the aircraft in missions without cloud shadows.
+- Sea, clouds and distant land no longer jump for a single picture when the game is slow for a moment: they were drawn
+  with the camera of the picture before or after.
+- A fine line down the middle of the picture is gone. It was there at higher internal resolutions, in all versions,
+  with and without the modern look.
+- In split screen, sea, clouds, distant land and the light on aircraft stay those of the original game, as there are
+  two cameras in one picture.
 - With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud
   the view whites out and wisps rush past; seen from the pilot's seat, with or without the cockpit, rain
   comes in gusts and water gathers on the canopy: it patters, the many small drops sit trembling, the
   larger ones creep away from a point below the nose, faster the farther out they are, soak away or gather
   water until they let go, a few shoot across with a thin line behind them, and at the sides the wind
   tears them off as threads. Towards the sun they glow as soft discs; the glass clears soon after the
-  cloud; and a cloud before the sun darkens the aircraft and its cockpit.
+  cloud; and a cloud before the sun darkens the aircraft and its cockpit. Seen from outside, the water is on
+  the lens of the camera: many small drops, each with a tiny wide picture of what is around it, and a few
+  large ones that break the light into colours and are blown outwards, and towards the sun soft eight-sided
+  patches of light. It is gone two seconds after the cloud. Where it snows (Safe Return, and the two-player
+  game on its map) canopy and lens stay dry: snowflakes fall past, and the pilot hears a soft rush of air
+  instead of the patter.
 - New option **F4 > Quick > Modern sound effects** (`[audio] modern_sound`, on by default). The game's own
   effects are recorded at 8 to 22 kHz, and its engines are loops of one or two seconds. Recordings of real
   jets, propeller aircraft, explosions, rockets and guns now take their place one for one; the game still
@@ -38,9 +80,9 @@
   cannon as far as it reaches, for as long as they strike. All views and all 21 aircraft have them, and
   **Engine loudness** (`engine_volume`, 0 to 200 %) sets the own engine against the rest. New are wind that
   grows with speed and shakes in hard turns, a bang at the speed of sound, and inside a cloud spray rattling
-  along the canopy. The mix follows modern flight games: a dark, even engine that gets quieter as the
-  throttle closes, the rest of the formation in the background, and sharp weapons and explosions with deep
-  bass on top. Several explosions at once no longer clip. The recordings are public domain
+  along the canopy, or in snow a rush of air. The mix follows modern flight games: a dark, even engine that
+  gets quieter as the throttle closes, the rest of the formation in the background, and sharp weapons and
+  explosions with deep bass on top. Several explosions at once no longer clip. The recordings are public domain
   (`runtime/sounds/README.md`). Off, the original mix is used unchanged. Checked in the first mission only;
   an effect of a later mission that is not known yet keeps the game's sound.
 - The flight display is as small as that of a modern flight game, about three quarters of its former size, and

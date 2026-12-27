@@ -65,6 +65,11 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_video.c
     runtime/src/ps2_texpack.c
     runtime/src/ps2_sea.c
+    runtime/src/ps2_land.c
+    runtime/src/ps2_flame.c
+    runtime/src/ps2_model.c
+    runtime/src/ps2_wreck.c
+    runtime/src/ps2_hle_wreck.c
     runtime/src/ps2_cloud.c
     runtime/src/ps2_craft.c
     runtime/src/ps2_camera.c
@@ -206,6 +211,7 @@ list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
                                 runtime/src/ps2_hook.c
                                 runtime/src/ps2_hle_camera.c
                                 runtime/src/ps2_hle_hud.c
+                                runtime/src/ps2_hle_wreck.c
                                 runtime/src/ps2_patch.c)
 list(APPEND REPLAY_SOURCES runtime/src/ps2_replay.c)
 
@@ -240,7 +246,7 @@ endif()
 set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
-foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag light.frag sea.frag cloud.frag cloud_mix.frag scene_depth.frag present.vert present.frag)
+foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag light.frag sea.frag land.vert land.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag scene_depth.frag present.vert present.frag)
   add_custom_command(
     OUTPUT "${SHADER_OUT}/${SH}.spv"
     COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
@@ -248,7 +254,12 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag light.frag sea.frag cloud.
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/sea.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/cloud.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/cloud_body.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/glass.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/lens.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/oil.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/wreck.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/contact.glsl"
     COMMENT "glslc ${SH}")
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")
 endforeach()

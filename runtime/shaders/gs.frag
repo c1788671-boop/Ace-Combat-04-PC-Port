@@ -29,7 +29,7 @@ layout(push_constant) uniform PC {
     uint  water;    // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
                     // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex;
                     // 5, 6: aircraft, with the shadow map in dsttex; 5: its alpha is how much it shines;
-                    // fogcol.w: 0 for its glass; 7: the sun's halo
+                    // fogcol.w: 0 for its glass; 7: the sun's halo; 8: an aircraft that was shot down
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
 
@@ -300,6 +300,8 @@ vec4 craft(vec4 c, vec3 paint) {
     return mix(c, vec4(col, cover), v_craft.w);
 }
 
+#include "wreck.glsl"
+
 void main() {
     out_blend = vec4(1.0);
     /* GS texels per pixel, taken here before anything can discard: a
@@ -319,8 +321,8 @@ void main() {
         tdx = gdx;
         tdy = gdy;
     }
-    if (pc.flags.w == 1u) { out_color = vec4(1.0, 0.0, 1.0, 1.0); return; }
-    if (pc.flags.w == 2u) { out_color = vec4(v_color.rgb, 1.0); return; }
+    if ((pc.flags.w & 3u) == 1u) { out_color = vec4(1.0, 0.0, 1.0, 1.0); return; }
+    if ((pc.flags.w & 3u) == 2u) { out_color = vec4(v_color.rgb, 1.0); return; }
     vec4 c = v_color;
     uint f = pc.flags.x;
     if ((f & (1u << 24)) != 0u) {
@@ -474,6 +476,7 @@ void main() {
         }
         c = vec4(rgb, a);
         if (pc.water == 5u || pc.water == 6u) c = craft(c, t.rgb);
+        else if (pc.water == 8u) c = wreck(c, t.rgb);
         else if (pc.water > 1u && pc.water < 5u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
     } else {
         c.rgb *= 128.0 / 255.0;
@@ -484,7 +487,14 @@ void main() {
         water = 1.0 - smoothstep(0.55, 0.92, c.a);
     }
 
-    if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
+    float solid = 1.0;      // less where the game's ground, and what stands on it, thins out before its end
+    if ((pc.flags.w & 4u) != 0u) {
+        float ahead = 1.0 / nearness(gl_FragCoord.z);
+        vec3 to = look(gl_FragCoord.xy / pc.scale);
+        c.rgb = mix(haze_along(normalize(to)), c.rgb, clear_after(ahead / 4.92 * length(to)));
+        solid = 1.0 - smoothstep(sea.reach.y, sea.reach.z, ahead);
+        if (solid <= 0.0) discard;
+    } else if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
     if (pc.water == 7u) {   // it fades in steps of one level, which are seen as rings; grain of half a level hides them
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
         c.rgb += grain / 255.0 * min(c.rgb * 255.0, 1.0);
@@ -504,7 +514,7 @@ void main() {
         if (afonly ? pass : (!pass && afkeep)) discard;
     }
 
-    out_blend = vec4(0.0, 0.0, 0.0, clamp(max(c.a, water), 0.0, 1.0));
+    out_blend = vec4(0.0, 0.0, 0.0, solid * ((pc.flags.w & 8u) != 0u ? 1.0 : clamp(max(c.a, water), 0.0, 1.0)));
     if (fba) c.a = max(c.a, 1.0);
     out_color = clamp(c, vec4(0.0), vec4(2.0));
 }

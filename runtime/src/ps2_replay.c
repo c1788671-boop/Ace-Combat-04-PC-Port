@@ -379,7 +379,7 @@ int main(int argc, char **argv) {
     ps2_settings_disable_file();
     ps2_settings_load();
     /* the game's own look, unless asked for: replays are compared with it */
-    ps2_cfg.scene_lighting = ps2_cfg.scene_effects = ps2_cfg.scene_aircraft = ps2_cfg.scene_flight = 0;
+    ps2_cfg.scene_lighting = ps2_cfg.scene_effects = ps2_cfg.scene_aircraft = ps2_cfg.scene_wrecks = ps2_cfg.scene_flight = 0;
     ps2_cfg.scene_clouds = 0;
     g_cap_disable = 1;
     ps2_wall_seconds();

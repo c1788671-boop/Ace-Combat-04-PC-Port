@@ -36,6 +36,28 @@ int ps2_cloud_game_camera(const float *m, float fx, float fy, float w, float h,
     return 1;
 }
 
+void ps2_cloud_camera_between(const ps2_cloud_camera *a, const ps2_cloud_camera *b, double t, ps2_cloud_camera *cam) {
+    ps2_cloud_camera c = *a;
+    double far, off;
+    int k;
+    c.ok = a->ok && b->ok;
+    c.fx += t * (b->fx - a->fx);
+    c.fy += t * (b->fy - a->fy);
+    for (k = 0; k < 3; k++) {
+        c.at[k] += t * (b->at[k] - a->at[k]);
+        c.ahead[k] += t * (b->ahead[k] - a->ahead[k]);
+        c.right[k] += t * (b->right[k] - a->right[k]);
+    }
+    far = sqrt(dot3(c.ahead, c.ahead));
+    off = dot3(c.right, c.ahead) / fmax(far * far, 1e-12);
+    for (k = 0; k < 3; k++) c.right[k] -= off * c.ahead[k];
+    off = sqrt(dot3(c.right, c.right));
+    if (!(far > 0.1) || !(off > 0.1)) c.ok = 0;         /* they look opposite ways */
+    for (k = 0; k < 3 && c.ok; k++) { c.ahead[k] /= far; c.right[k] /= off; }
+    for (k = 0; k < 3; k++) c.down[k] = c.ahead[(k + 1) % 3] * c.right[(k + 2) % 3] - c.ahead[(k + 2) % 3] * c.right[(k + 1) % 3];
+    *cam = c;
+}
+
 void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam) {
     int i;
     cam->ok = sea->ok;
@@ -52,39 +74,38 @@ void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam) {
     cam->cy = sea->cy;
 }
 
-u32 ps2_cloud_to_sea(const ps2_cloud_camera *cam, float w, float h, const double shift[2],
-                     const ps2_sea_point *p, u32 n, ps2_sea_camera *sea, ps2_sea_uniform *u) {
-    const double cx = 0.5 * w, cy = 0.5 * h, height = cam->at[2];
-    double slope;
-    u32 i, on = 0;
+void ps2_cloud_to_sea(const ps2_cloud_camera *cam, ps2_sea_camera *sea, ps2_sea_uniform *u) {
+    const double height = fmax(cam->at[2], 1.0);        /* never below the waves */
     int k;
     memset(sea, 0, sizeof *sea);
-    if (!cam->ok || !(height > 1.0)) return 0;
+    u->eye[3] = 0.0f;
+    if (!cam->ok) return;
     for (k = 0; k < 3; k++) {       /* metres east and north, times q, and q: 1 / distance in game units */
         float *row = k == 0 ? u->px : k == 1 ? u->py : u->pq;
         double by = k == 2 ? -1.0 / (UNITS * height) : 1.0 / UNITS;
         double a = by * cam->right[k] / cam->fx, b = by * cam->down[k] / cam->fy;
         row[0] = (float)a;
         row[1] = (float)b;
-        row[2] = (float)(by * cam->ahead[k] - a * cx - b * cy);
+        row[2] = (float)(by * cam->ahead[k] - a * cam->cx - b * cam->cy);
         sea->east[k] = k == 0 ? cam->right[0] : k == 1 ? cam->down[0] : cam->ahead[0];
         sea->north[k] = k == 0 ? cam->right[1] : k == 1 ? cam->down[1] : cam->ahead[1];
         sea->up[k] = k == 0 ? cam->right[2] : k == 1 ? cam->down[2] : cam->ahead[2];
-        sea->at[k] = cam->at[k] + (k < 2 ? shift[k] : 0.0);
+        sea->at[k] = k < 2 ? cam->at[k] : height;
         u->eye[k] = (float)sea->at[k];
+        u->rise[k] = (float)sea->up[k];
     }
     u->eye[3] = 1.0f;
+    u->ray[0] = (float)(1.0 / cam->fx);
+    u->ray[1] = (float)(1.0 / cam->fy);
+    u->ray[2] = (float)cam->cx;
+    u->ray[3] = (float)cam->cy;
     sea->ok = 1;
     sea->focal = cam->fy;
     sea->pixel_shape = cam->fy / cam->fx;
     sea->units = 131072.0;
     sea->height = height;
-    sea->cx = cx;
-    sea->cy = cy;
-    slope = hypot(u->pq[0], u->pq[1]);
-    for (i = 0; i < n; i++)
-        on += fabs(u->pq[0] * p[i].x + u->pq[1] * p[i].y + u->pq[2] - p[i].q) < 1.5 * slope + 0.02 * p[i].q;
-    return on;
+    sea->cx = cam->cx;
+    sea->cy = cam->cy;
 }
 
 double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b) {
@@ -315,7 +336,7 @@ static double sun_blocked(const ps2_cloud_sky *sky, const u8 *noise, const doubl
 
 void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *noise,
                    const double at[3], const float sun[3], double seconds) {
-    double dt = seconds - f->seconds, inside = 0.0, light, v[3], moved;
+    double dt = seconds - f->seconds, inside = 0.0, water, light, v[3], moved;
     int i, k, cut;
     for (k = 0; k < 3; k++) v[k] = at[k] - f->at[k];
     moved = sqrt(dot3(v, v));
@@ -329,8 +350,9 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
     }
     light = exp(-0.5 * sun_blocked(sky, noise, at, sun, seconds));
     f->inside = (float)inside;
+    water = f->snow ? 0.0 : inside;
     if (cut) {
-        if (!f->any || moved > 5000.0) f->wet = f->rain = 0.0f;
+        if (!f->any || moved > 5000.0) f->wet = f->rain = f->lens = 0.0f;
         f->light = (float)light;
     } else {
         double wind;
@@ -338,10 +360,14 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
         f->speed += (fmin(moved / dt, 800.0) - f->speed) * (1.0 - exp(-dt / 0.3));
         wind = fmin(f->speed / 250.0, 2.0);
         f->light += (float)((light - f->light) * (1.0 - exp(-dt / 0.2)));
-        f->wet += (float)(dt * (1.6 * inside * (1.0 - f->wet) - (inside > 0.05 ? 0.0 : 0.05 + 0.22 * wind)));
+        f->wet += (float)(dt * (1.6 * water * (1.0 - f->wet) - (water > 0.05 ? 0.0 : 0.05 + 0.22 * wind)));
         f->wet = f->wet < 0.0f ? 0.0f : f->wet > 1.0f ? 1.0f : f->wet;
         /* small drops are there at once in a cloud, and dry within a second or two behind it */
-        f->rain += (float)((fmin(4.0 * inside, 1.0) - f->rain) * (1.0 - exp(-dt / (4.0 * inside > f->rain ? 0.1 : 0.8))));
+        f->rain += (float)((fmin(4.0 * water, 1.0) - f->rain) * (1.0 - exp(-dt / (4.0 * water > f->rain ? 0.1 : 0.8))));
+        /* outside they all stay a little more than a second, and are gone within the next */
+        f->dry = water > 0.05 ? 0.0f : f->dry + (float)dt;
+        f->lens += water > 0.05 ? (float)((fmin(5.0 * water, 1.0) - f->lens) * (1.0 - exp(-dt / 0.12))) : f->dry > 1.2f ? (float)(-dt / 0.8) : 0.0f;
+        f->lens = f->lens < 0.0f ? 0.0f : f->lens;
         /* drops creep at one pace whatever the speed, unless there is hardly any wind */
         f->run = fmod(f->run + dt * fmin(f->speed / 120.0, 1.0), 512.0);
     }
