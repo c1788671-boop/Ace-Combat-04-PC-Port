@@ -3,6 +3,12 @@
 A work-in-progress native Windows port of **Ace Combat 04: Shattered Skies**
 (PlayStation 2, USA, SLUS-20152), built through static recompilation.
 
+This is a fork of
+[PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/PresidentRaptor/Ace-Combat-04-PC-Port).
+It gives the port a modern look, new sound effects and new cameras; see
+[what this fork adds](#what-this-fork-adds). The original project's installer has
+none of that, so for now you [build it yourself](#build-and-run).
+
 The priority is faithful gameplay with the original assets: correct rendering,
 audio, controls, saving and widescreen presentation. Higher rendering resolutions,
 edge smoothing and replacement textures are available; HD texture packs are optional.
@@ -23,7 +29,44 @@ You must supply the supported game executable and disc data. The recompiled
 game source and extracted game assets are not distributed; `generated/` is
 created locally from your copy of the game.
 
-Repository: [PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/PresidentRaptor/Ace-Combat-04-PC-Port).
+## What this fork adds
+
+All of it is on from the start. The game plays as before: flight, weapons, missions
+and points are the original's.
+
+| | What is new | Switch in the F4 menu |
+| --- | --- | --- |
+| **Light, sea and land** | Waves that move and mirror the sky, contact shadows, a soft glow around bright areas and thinner haze. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
+| **Clouds** | Thick clouds, lit by the mission's sun, that you can fly through. | Post-processing > Clouds |
+| **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the outside view. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
+| **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine. | Post-processing > Modern explosions and smoke |
+| **Aircraft** | Smooth light, reflections of the sky and the sun that follow the panel lines, and shadows of its own wings and tail. | Post-processing > Modern aircraft lighting |
+| **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
+| **Sound effects** | Recordings of real jets, guns, rockets and explosions, wind that grows with speed, and rain on the canopy. Music and radio are unchanged. | Quick > Modern sound effects, and Engine loudness for your own engine |
+| **Cameras** | The outside camera swings behind the aircraft, the pilot's head gives way in turns and under thrust, and the picture shakes only when something shakes the aircraft. | None |
+| **Flight display** | About three quarters of its former size, which leaves more of the picture free. | None |
+
+**Modern lighting** is the main switch for the picture: the five rows below it need it, and
+without it the picture is the original game's, apart from the cameras, the flight display and
+the [corrections](#what-was-fixed-for-ac4) below.
+
+The modern look takes more of the graphics card than the original picture. It was tested on
+one PC, with a fast card of 2020, and ran at full speed at 4x internal resolution with
+everything on. If the game slows down on yours, lower the internal resolution first, then set
+**Clouds** to Medium or Low.
+
+Known limits:
+
+- Only the first mission has been played with all of this. All 18 were looked at in short flights.
+- Split screen keeps the original's sea, clouds, distant land, light on aircraft and falling aircraft.
+- A wreck goes into the sea or the ground without a splash or an explosion.
+- In a replay, aircraft that were shot down before it begins fall in one piece.
+- The game's own smoke, missile trails and explosions still shine through clouds.
+- Aircraft have a pale rim in replays.
+- In widescreen, the word CANCEL is torn apart when the pause menu asks whether to quit.
+
+The [change history](CHANGELOG.md) describes each part in full, the
+[technical notes](docs/technical-notes.md) how it works.
 
 ## Current status
 
@@ -33,20 +76,17 @@ Repository: [PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/President
   title-screen demonstration flights provide only limited additional coverage.
 - **Audio and saving:** music, radio, voices and effects work in the tested
   sections; pre-mission SAVE and title-screen LOAD/CONTINUE have been verified.
-  The startup audio spike is fixed and confirmed in live play. Modern sound effects replace
-  the engines, guns, missiles and explosions with real recordings (on by default; F4 > Quick).
+  The startup audio spike is fixed and confirmed in live play. Movies and briefings keep in
+  step with their sound.
 - **Widescreen:** an AC4 camera correction widens the 3D view while menus and
-  movies retain their 4:3 layout. HUD placement is configurable, and the flight HUD is drawn as small
-  as that of a modern flight game. Target diamonds,
+  movies retain their 4:3 layout. HUD placement is configurable. Target diamonds,
   hangar selector guides, downward-view effects and the objectives screen's scan
   overlay have received separate fixes. Original 4:3 presentation remains available.
 - **Windows controls and display:** keyboard/controller rebinding, analog settings,
   vibration, fullscreen, an original 04 application icon and an F4 settings menu.
-- **Image quality:** up to 8x internal resolution, UI smoothing, FXAA and sharpening, and modern lighting, sea, clouds you can fly through, explosions and aircraft (on by default; each can be switched off in F4 > Post-processing).
+- **Image quality:** up to 8x internal resolution, UI smoothing, FXAA and sharpening.
   These smooth the original assets; they do not add missing texture detail.
   [Optional replacement texture packs](#hd-textures) can supply higher-resolution art.
-- **Cameras:** the outside view, the pilot's head in the cockpit, looking around and the shaking of the
-  picture follow a modern flight game instead of the original's fixed angles and random jitter.
 - **Mods:** F4 lists installed mods and selects which load at startup. Lua mods
   use `ac4`; native mods use `ac4mod.h`. Legacy API names remain compatible.
   See the [mod guide](mods/README.md).
@@ -60,10 +100,12 @@ For implementation details and test coverage, see the
 
 ### Windows installer
 
-The [2.2.5 Beta release](https://github.com/PresidentRaptor/Ace-Combat-04-PC-Port/releases/tag/v2.2.5-beta)
-includes a Windows setup executable. Select your unmodified USA ISO (SLUS-20152),
-choose an empty game folder, and leave the desktop-shortcut option enabled if
-wanted. Setup verifies the game executable, copies the ISO and creates the local
+The original project's
+[2.2.5 Beta release](https://github.com/PresidentRaptor/Ace-Combat-04-PC-Port/releases/tag/v2.2.5-beta)
+includes a Windows setup executable. It has nothing of [what this fork adds](#what-this-fork-adds),
+but you can [put that into the installed game](#add-this-fork-to-an-installed-game) afterwards.
+Select your unmodified USA ISO (SLUS-20152), choose an empty game folder, and leave the
+desktop-shortcut option enabled if wanted. Setup verifies the game executable, copies the ISO and creates the local
 memory image. The download contains no ISO or extracted memory image. About
 4 GB free space and Windows' .NET Framework 4.8 are needed in addition to a
 Vulkan 1.3-capable GPU/driver. No compiler or Python is required to install.
@@ -93,6 +135,11 @@ assembled game folder, launch `Ace Combat 04.exe` there.
 
   GCC must be 15 or newer: the generated code relies on guaranteed tail calls (`[[gnu::musttail]]`).
 - **CMake** 3.20+, **Ninja**, and **Python 3** (standard library only).
+- **The source of this branch.** The fork's `main` does not have the modern look yet:
+
+  ```
+  git clone -b modern-lighting https://github.com/c1788671-boop/Ace-Combat-04-PC-Port.git
+  ```
 
 ### Step 1: get the executable off the disc
 
@@ -122,6 +169,7 @@ initial compilation. You get:
 
 - `build/gcc/ac4.exe`: the game
 - `build/gcc/shaders/`: the compiled shaders (must stay next to the exe, or set `PS2_SHADER_DIR`)
+- `build/gcc/sounds/`: the recordings of the modern sound effects (next to the exe too, or set `PS2_SOUND_DIR`)
 - `build/gcc/gsreplay.exe`: a developer tool that replays graphics captures
 
 <details>
@@ -152,6 +200,9 @@ Quickest, from the repo root:
 .\build\gcc\ac4.exe --data generated --disc "C:\path\to\Ace Combat 04 - Shattered Skies (USA).iso" --watchdog 0
 ```
 
+The first start has the PS2's own resolution and 4:3. Press **F4**: on the **Quick** page,
+**Graphics quality** raises the resolution (Ultra is 4x) and **Widescreen (16:9)** widens the view.
+
 For a folder you can double-click, copy the scripts and player README from
 `packaging/ac4/` and arrange the local build as follows:
 
@@ -162,7 +213,7 @@ Ace Combat 04/
   MAKE_HD_TEXTURES.bat     <- optional, from packaging/ac4/
   your ISO
   runtime/
-    ac4.exe, shaders/, ps2_image.bin (from generated/),
+    ac4.exe, shaders/, sounds/ (from build/gcc/), ps2_image.bin (from generated/),
     SDL3.dll, libwinpthread-1.dll, libiconv-2.dll (from C:\msys64\ucrt64\bin)
 ```
 
@@ -183,6 +234,20 @@ The launcher finds the ISO in the folder, keeps saves in `saves/`, and writes th
 - **Saves** go to `saves/` (or `PS2_SAVE_DIR`). They use this runtime's own card format, not PCSX2's.
 - **Settings** are saved to `ac4_settings.ini` next to `ac4.exe`; compiled GPU pipelines are cached in `ac4_pipelines.*` (safe to delete).
 
+### Add this fork to an installed game
+
+If the installer has already set up the game, only three things in its `runtime` folder
+need to be replaced:
+
+1. Do steps 1 and 2 above and close the game.
+2. Keep a copy of `ac4.exe` and `shaders/` from the game's `runtime` folder.
+3. Copy `ac4.exe`, `shaders/` and `sounds/` from `build/gcc/` into it. They belong together, so
+   always replace all three.
+
+Saves and settings stay as they are, and everything that is new starts switched on. Controller
+bindings stay too: to get thrust and brakes on the triggers, use **F4 > Controller > Reset
+controller to defaults**.
+
 ### Controls and the settings menu
 
 Controllers go through SDL; buttons map by position (bottom face = Cross, right = Circle, left = Square, top = Triangle; triggers L1/R1, which are brakes and thrust in flight and work by degrees, bumpers L2/R2, the rudder). Keyboard defaults:
@@ -195,7 +260,7 @@ Controllers go through SDL; buttons map by position (bottom face = Cross, right 
 | Left stick | Numpad 8, 4, 2, 6 (W also works for up) |
 | Start, Select | Enter, Right Shift |
 
-- **F4** opens the settings menu: graphics presets and internal resolution (up to 8x), display and presentation, texture filtering and post-processing, master volume, vibration, keyboard and controller bindings, and PCSX2-style analog dead zones.
+- **F4** opens the settings menu: graphics presets and internal resolution (up to 8x), display and presentation, texture filtering, the [modern look](#what-this-fork-adds) and post-processing, master volume, modern sound effects, vibration, keyboard and controller bindings, and PCSX2-style analog dead zones.
 - **F11** or **Alt+Enter** toggles fullscreen.
 - **Esc** asks before quitting (or closes the menu).
 - F6 to F10 are capture and trace tools for development; they only work with `PS2_DEV_KEYS=1` (DIAGNOSTICS.bat sets it).
@@ -225,6 +290,16 @@ Implementation details and diagnostic switches are in the [technical notes](docs
 - **Streaming audio**: stale IOP staging reads are invalidated before playback, preventing the startup spike.
 - **Upscaled 2D**: sprites keep to the texels the PS2 samples at native resolution (thin lines around text boxes at higher resolutions).
 
+This fork also corrects:
+
+- **Movies and briefings**: their sound is read on the game's clock, and their pictures are held to 30 a second (sound skipped in the intro and story movies, and briefings ran ahead of their voice).
+- **Ground corners**, with modern lighting: the GS rounds them to a sixteenth of a pixel; they are put back on their places on the map (the sea flickered, and hair-thin gaps opened between tiles).
+- **Mirrored ground tiles** near the aircraft (the land was black in places).
+- **Pictures copied in strips** (a fine line down the middle of the picture at higher resolutions).
+- **The sun's halo** from outside and without the cockpit (hard rings and blots).
+- **The TGT sign** beside targets (its last letter was cut, so that it read TG1).
+- **The opening in widescreen**: its cloud layers cover the whole picture (a lighter box in the middle).
+
 ## Troubleshooting
 
 - **A crash at startup inside a `...Vulkan...` or `OSD` DLL.** Overlays inject themselves into every Vulkan program (GPU Tweak III OSD, ReShade, OBS, Steam, RTSS...). Try again with the overlay closed.
@@ -232,6 +307,9 @@ Implementation details and diagnostic switches are in the [technical notes](docs
 - **CMake warns there's no musttail attribute.** GCC is older than 15.
 - **`ac4.exe` complains about a missing DLL.** Copy `SDL3.dll`, `libwinpthread-1.dll` and `libiconv-2.dll` from `C:\msys64\ucrt64\bin` next to it.
 - **`vk: cannot open shader`.** The `shaders` folder isn't next to `ac4.exe`; move it back or set `PS2_SHADER_DIR`.
+- **The old sound effects play although Modern sound effects is on.** The `sounds` folder isn't next to `ac4.exe`, or one of its files is missing; `last-play.log` says which.
+- **Parts of the picture are wrong or missing after an update.** `ac4.exe`, `shaders/` and `sounds/` must come from the same build; replace all three.
+- **The game slows down with the modern look.** Lower the internal resolution (F4 > Rendering), then set Clouds to Medium or Low (F4 > Post-processing).
 - **The game quits by itself with a WATCHDOG message.** Add `--watchdog 0`.
 - For a bug report, run `DIAGNOSTICS.bat` and attach `diagnostics.log`.
 
@@ -241,6 +319,8 @@ Implementation details and diagnostic switches are in the [technical notes](docs
 - `tools/`: AC4 config builders (`find_entries.py`, `find_switches.py`, `port_symbols.py`), analysis tools (`listing.py`, `irx_dis.py`) and tests
 - `runtime/`: everything that stands in for the console, plus the settings menu; `runtime/src/ps2_hle_ac4.c` is AC4's sound system
 - `runtime/shaders/`: the GLSL shaders, compiled at build time
+- `runtime/sounds/`: the recordings of the modern sound effects; `tools/make_sounds.py` cuts them
+- The modern look in `runtime/src/`: `ps2_sea.c`, `ps2_land.c`, `ps2_cloud.c`, `ps2_craft.c` (light on aircraft), `ps2_flame.c` (afterburners), `ps2_model.c` and `ps2_wreck.c` (shot-down aircraft); with `ps2_camera.c`, `ps2_hud.c` and `ps2_sfx.c` for cameras, flight display and sound
 - `config/ac4/`: AC4's function entries, jump tables, symbols, overrides and hooks
 - `packaging/ac4/`: the launcher source, `DIAGNOSTICS.bat`, `MAKE_HD_TEXTURES.bat` and the player README
 - `docs/`: technical notes, validation evidence and optional texture-work checkpoints
@@ -261,6 +341,12 @@ python tools/test_settings.py
 python tools/test_sfx.py
 python tools/test_camera.py
 python tools/test_hud.py
+python tools/test_sea.py
+python tools/test_land.py
+python tools/test_cloud.py
+python tools/test_craft.py
+python tools/test_flame.py
+python tools/test_wreck.py
 python tools/check_gs_sampling.py
 ```
 
@@ -277,6 +363,11 @@ game data out of public source commits.
 
 ## Contributing and support
 
+This fork has no issue tracker of its own. Before you report something to the
+[original project](https://github.com/PresidentRaptor/Ace-Combat-04-PC-Port/issues), please check
+that it happens there too, without [what this fork adds](#what-this-fork-adds). The rest of this
+section is the original project's.
+
 See the [contribution guide](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md),
 [support guide](SUPPORT.md), [security policy](SECURITY.md) and
 [compatibility checklist](docs/compatibility.md). Use the repository's issue forms
@@ -292,6 +383,7 @@ for release practices and current repository limitations.
 
 - **sal063**: original Ace Combat 5 static recompilation, including the shared recompiler, runtime, renderer, settings menu and tooling.
 - **AC4 port contributors and testers**: AC4 configuration, sound services, renderer corrections, widescreen integration, Windows packaging and playtesting; see the repository commit history.
+- **USC School of Cinematic Arts and Sunset Editorial**: the sound effects libraries that the modern sound effects are cut from, digitised and provided by Craig Smith of USC; public domain ([list](runtime/sounds/README.md)).
 - PCSX2's game database was the reference for which GS behaviours AC04 depends on.
 - Dear ImGui and Lua, under their own licenses.
 

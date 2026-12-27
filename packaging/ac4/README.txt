@@ -22,9 +22,26 @@ Z = Square, A = Triangle, numpad 8/2/4/6 = left stick, Q/E = L1/R1,
 settings menu (F4), which also has the master volume and vibration.
 F11 or Alt+Enter toggles fullscreen; Esc asks before quitting.
 
+On a controller the triggers are brakes and thrust and the bumpers the
+rudder; settings from an older version keep their own bindings.
+
 For a bug, send last-play.log (replaced on each launch) with the mission,
 what happened and how to reproduce it. DIAGNOSTICS.bat writes a more
 detailed diagnostics.log.
+
+Modern look and sound
+---------------------
+On from the start: new light and sea, land up to the horizon, clouds you
+can fly through, new explosions and afterburners, aircraft that break
+apart when they are shot down, recordings of real jets, guns and
+explosions, new cameras and a smaller flight display. The game plays as
+before.
+
+Each part of the picture has a switch in F4 > Post-processing. Without
+"Modern lighting" there it is the original game's. F4 > Quick has "Modern
+sound effects" and "Engine loudness". The cameras and the flight display
+have no switch. If the game slows down, lower the internal resolution
+first, then set "Clouds" to Medium or Low.
 
 HD textures
 -----------
