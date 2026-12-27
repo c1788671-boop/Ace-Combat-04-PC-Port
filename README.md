@@ -105,7 +105,6 @@ Known limits:
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 - The game's own smoke, missile trails and explosions still shine through clouds.
 - Aircraft have a pale rim in replays.
-- In widescreen, the word CANCEL is torn apart when the pause menu asks whether to quit.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.
@@ -341,6 +340,7 @@ This fork also corrects:
 - **The half pixel before the game's view** (at higher resolutions what lies behind the cockpit or the ground close by showed as a line at the left and at the top edge, and between the two pictures of a split screen).
 - **The sun's halo** from outside and without the cockpit (hard rings and blots).
 - **The TGT sign** beside targets (its last letter was cut, so that it read TG1).
+- **The pause menu in widescreen** (three letters of CANCEL, the borders of the small boxes and the red bar at Captions stood apart from the rest).
 - **The opening in widescreen**: its cloud layers cover the whole picture (a lighter box in the middle).
 
 ## Troubleshooting

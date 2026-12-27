@@ -28,6 +28,10 @@ typedef struct {
     int placed;         /* it is already where it belongs, whatever else is said here */
 } ps2_hud_note;
 
+/* In place of a note, around the windows in the middle: the pause menu, what opens from it, and the like.  They stay
+   as large as the game draws them, and nothing in them is taken for a part of the display or a mark at a target. */
+#define PS2_HUD_WINDOW (0xBull << 60)
+
 u64 ps2_hud_write(const ps2_hud_note *n);
 int ps2_hud_read(u64 v, ps2_hud_note *n);           /* 0: this is no note, the game draws as it likes */
 

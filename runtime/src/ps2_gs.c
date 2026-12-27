@@ -3916,6 +3916,7 @@ static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
         || (st->tme && (psm == PSM_T8H || psm == PSM_T4HL || psm == PSM_T4HH))) return;
     aspect = ps2_vk_game_aspect();
     if (!(aspect > 1.34f)) return;
+    const int window = gs_reg[GS_HUD] == PS2_HUD_WINDOW;    /* a menu in the middle: nothing below has to guess what it is */
     {   int realz = 0;
         for (k = 0; k < n; k++) {
             if (v[k].z < 0.99999f && v[k].z != 0.0f) realz = 1;
@@ -3977,17 +3978,17 @@ static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
        text (captions, speaker names, the WARNING sign) is drawn with sprites. */
     {   float sx = 512.0f / (float)st->fb_w, cyn = (y0 + y1) * 0.5f, cxn = (x0 + x1) * 0.5f * sx;
         int warning = n == 6 && cxn > 192.0f && cxn < 320.0f && cyn > 136.0f && cyn < 180.0f;
-        if (ws_seeker_sprite(st, v, n)
+        if (!window && (ws_seeker_sprite(st, v, n)
             || (v[0].z != 0.0f && !(n == 2 && (x1 - x0 < 0.5f || y1 - y0 < 0.5f))
             && st->scissor[0] == 0 && v[0].r > 1.5f * v[0].g + 8.0f
-            && x1 - x0 <= 96.0f && y1 - y0 <= 96.0f && !(n == 6 && cyn < 104.0f) && !warning)) {
+            && x1 - x0 <= 96.0f && y1 - y0 <= 96.0f && !(n == 6 && cyn < 104.0f) && !warning))) {
             gs_stat_ws_cue++;
             return;
         }
     }
     /* the arrow: small untextured shapes touching a target box of this frame
        or the last (the boxes come later in the frame) */
-    if (v[0].z != 0.0f && !st->tme && n != 6 && x1 - x0 <= 64.0f && y1 - y0 <= 64.0f && st->scissor[0] == 0
+    if (!window && v[0].z != 0.0f && !st->tme && n != 6 && x1 - x0 <= 64.0f && y1 - y0 <= 64.0f && st->scissor[0] == 0
         && !(n == 2 && (x1 - x0 < 0.5f || y1 - y0 < 0.5f)))   /* not tape ticks */
         for (u32 b = 0; b < 2u; b++)
             for (u32 m = 0; m < ws_nmarker[b]; m++) {
@@ -4026,7 +4027,7 @@ static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
        tapes count.  The pitch ladder turns but stays within ~150 pixels of
        the centre, short of every block. */
     edge = 0;
-    if (ps2_cfg.hud_layout == PS2_HUD_EDGES && v[0].z != 0.0f) {
+    if (!window && ps2_cfg.hud_layout == PS2_HUD_EDGES && v[0].z != 0.0f) {
         float sx = 512.0f / (float)st->fb_w;
         float nx = (x0 + x1) * 0.5f * sx, ny = (y0 + y1) * 0.5f, w = (x1 - x0) * sx;
         /* The radar and the enlarged radar map (Square) draw their contents

@@ -198,12 +198,42 @@ int main(void) {
         ws_hud(&st,v,2); assert(v[0].x==20.5f);
         gs_reg[GS_HUD]=0;
     }
+    /* The pause menu and what opens from it are marked as a window: one thing in the middle, though the last letters
+       of CANCEL stand where the weapons do, the border of their box as well, and the red bar at ON or OFF is as
+       large as a mark at a target.  Recorded places. */
+    ps2_cfg.widescreen=1; ps2_cfg.hud_layout=PS2_HUD_EDGES;
+    {
+        const struct { float x0,x1,y0,y1; int n,textured,red; } part[]={
+            {348,359,345.5f,353.5f,6,1,0}, {381,392,345.5f,353.5f,6,1,0}, {403,414,345.5f,353.5f,6,1,0},
+            {434.5f,434.5f,337.5f,360.5f,2,0,0}, {328.5f,434.5f,360.5f,360.5f,2,0,0},
+            {328,402,337.5f,360.5f,6,0,1}, {328,402,361.5f,384.5f,6,0,1}, {402.5f,402.5f,385.5f,408.5f,2,0,0} };
+        gs_reg[GS_HUD]=PS2_HUD_WINDOW;
+        for(unsigned i=0;i<sizeof part/sizeof *part;i++) {
+            ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448; st.tme=st.fst=part[i].textured;
+            st.scissor[1]=511; st.scissor[3]=447;
+            ps2_vk_vertex v[6]={{0}};
+            for(int k=0;k<part[i].n;k++) {
+                v[k].x=k?part[i].x1:part[i].x0; v[k].y=k?part[i].y1:part[i].y0; v[k].z=1;
+                v[k].r=part[i].red?236:0; v[k].g=part[i].red?107:0; }
+            ws_hud(&st,v,part[i].n);
+            assert(fabsf(v[0].x-(256.5f+(part[i].x0-256.5f)*0.75f))<0.001f);
+            assert(fabsf(v[1].x-(256.5f+(part[i].x1-256.5f)*0.75f))<0.001f);
+            assert(v[0].y==part[i].y0 && v[1].y==part[i].y1);
+        }
+        gs_reg[GS_HUD]=0;
+        /* the picture of the aircraft in front of that menu stays at the right edge */
+        ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448; st.tme=st.fst=1; st.scissor[1]=511; st.scissor[3]=447;
+        ps2_vk_vertex v[6]={{0}};
+        for(int k=0;k<6;k++) { v[k].x=k?460:412; v[k].y=k?420.5f:372.5f; v[k].z=1; v[k].g=128; }
+        ws_hud(&st,v,6);
+        assert(fabsf(v[0].x-437)<0.001f && fabsf(v[1].x-473)<0.001f);
+    }
     ps2_cfg.hud_layout=PS2_HUD_EDGES;
     ps2_cfg.widescreen=0;
     ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448;
     ps2_vk_vertex v[2]={{0}}; v[0].x=120; v[1].x=140;
     ws_hud(&st,v,2); assert(v[0].x==120 && v[1].x==140);
-    puts("PASS: menu highlights/cells/guides agree; objectives scan stays centered; clears/copies unchanged; opening clouds cover the screen; 512-column flight cannot pillarbox without HUD; menu/fade expiry; seeker follows target across caption/warning/corner rows; captions stay distinct; flight HUD parts shrink around their own points; widescreen-off unchanged");
+    puts("PASS: menu highlights/cells/guides agree; objectives scan stays centered; clears/copies unchanged; opening clouds cover the screen; 512-column flight cannot pillarbox without HUD; menu/fade expiry; seeker follows target across caption/warning/corner rows; captions stay distinct; flight HUD parts shrink around their own points; pause menu whole; widescreen-off unchanged");
 }
 '''
 compiler, env = compiler_environment()

@@ -67,9 +67,9 @@ static u32 add(u32 which, u32 n, u32 caller) {
 }
 
 /* Which note holds for the packets of a list, in order; NULL-size entries are packets without one. */
-typedef struct { u32 at; int noted; ps2_hud_note n; } drawn;
+typedef struct { u32 at; int noted, window; ps2_hud_note n; } drawn;
 static int walk(u32 which, drawn *d, int *open) {
-    int count = 0, steps = 0;
+    int count = 0, steps = 0, window = 0;
     ps2_hud_note n;
     *open = 0;
     for (u32 at = ps2_r32(HEADS + 16 * which + 4); (at >> 4 != 0xE0D) && steps < 200; at = ps2_r32(at + 4), steps++) {
@@ -77,9 +77,11 @@ static int walk(u32 which, drawn *d, int *open) {
         if ((ps2_r32(at) & 0xFFFF) == 2 && ps2_r64(at + 40) == PS2_HUD_NOTE) {
             CHECK(ps2_r32(at + 12) == 0x50000002 && ps2_r64(at + 16) == 0x1000000000008001ull && ps2_r64(at + 24) == 0xE, "a note is one write to a register");
             *open = ps2_hud_read(ps2_r64(at + 32), &n);
-        } else { d[count].at = at + 16; d[count].noted = *open; if (*open) d[count].n = n; count++; }
+            window = ps2_r64(at + 32) == PS2_HUD_WINDOW;
+        } else { d[count].at = at + 16; d[count].noted = *open; d[count].window = window; if (*open) d[count].n = n; count++; }
     }
     CHECK(steps < 200, "the list goes round in circles");
+    CHECK(!window, "a window is not closed");
     return count;
 }
 
@@ -141,6 +143,14 @@ static void lists(void) {
     call(0x00163C08, 0); add(0, 3, 0); call(0x00104338, 0); add(0, 6, 0); call(0x00163C08, 1);
     n = walk(0, d, &open);
     CHECK(n == 2 && !open && d[0].noted && !d[1].noted, "the picture of the aircraft keeps its size");
+
+    fresh();                            /* the pause menu is a window: marked from its first piece to its last, and otherwise as the game draws it */
+    add(1, 3, 0); call(0x0017EA08, 0); add(1, 6, 0); add(1, 2, 0); add(2, 2, 0); call(0x0017EA08, 1); add(1, 4, 0);
+    n = walk(1, d, &open);
+    CHECK(n == 4 && !d[0].window && d[1].window && d[2].window && !d[3].window, "the pause menu is not marked, or something beside it is");
+    CHECK(!d[1].noted && !d[2].noted, "the pause menu is taken for a part of the flight display");
+    n = walk(2, d, &open);
+    CHECK(n == 1 && d[0].window, "the pause menu is not marked in each list it draws into");
 
     fresh();                            /* two targets, one after the other, and the dashes of the bomb sight */
     call(0x00165AB8, 0);

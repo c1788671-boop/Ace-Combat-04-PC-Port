@@ -86,7 +86,8 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
   (`hud_layout = 2`, AC4's default, "corners at the screen edges") anchors the flight HUD's
   corner blocks to the sides instead of the centre: PTS/TGT and the radar (and the enlarged
   map, everything clipped to the radar's scissor at the left) left, TIME and the
-  weapon/damage block right, recognised by position on the 512 x 448 layout (`ws_hud`);
+  weapon/damage block right, recognised by position on the 512 x 448 layout (`ws_hud`; since the display's parts
+  have notes, see below, that is left for the radar, the map and the picture of the aircraft);
   the speed/altitude tape numbers scroll into the radar's and weapon list's rows, so there
   only pieces the tapes never have count. The pitch ladder turns within ~150 px of the
   centre and never reaches a block. Captions, tapes, ladder and menus stay centred. `PS2_TRACE_VSM=1`
@@ -137,6 +138,13 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
   it used 390 KB at most in the flights measured. `tools/test_hud.py` checks the sums and the notes in made-up lists.
   The game takes one sign from the wrong place in the HUD's font, the red TGT beside a target: from column 104 on
   instead of 107, which cut off an arm of its last letter. `sign` puts that right; all the others fit.
+- **Windows in the middle** (`PS2_HUD_WINDOW`): `func_0017EA08` draws the pause menu of every kind of flight with
+  what opens from it, the menu after a lost mission, and that of the base. In a wide picture its pieces were sorted by
+  where they stand: CEL of CANCEL and the right borders of the small boxes went to the edge with the weapons, and the
+  red bar at Captions or HUD, 74 columns wide, was taken for a mark at a target and not drawn narrower at all. With all
+  rows shown, the last box stands beside the picture of the aircraft, so no rule about places can tell them apart. In
+  front of the menu there is now a mark in place of a note; until it ends, `ws_hud` draws everything towards the middle
+  and guesses nothing. Size and 4:3 are as before. `tools/test_ac4_widescreen.py` has the recorded places.
 - High and Ultra use bilinear sampling for enlarged screen-space UI art, which smooths map and HUD icons; original PS2 texture data remains native resolution unless a replacement-texture pack is enabled. For internal resolution that follows the window, pick Ultra and set Internal resolution to Auto (the smallest factor that covers the window, up to 8x).
 - `sceSifSetDma` writes to IOP RAM; the first `sceMcGetInfo` reports a newly inserted card;
   the graphics machine stays on the EE thread by default (`PS2_ASYNC_GFX=1` brings the

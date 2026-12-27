@@ -108,6 +108,10 @@
   the marks beside targets, the sights and the radio's captions. Each part keeps its place at the edge, in
   the middle or at its target. The radar, the map, the picture of the aircraft and all menus are as large as
   before. Its lines are equally thick in all directions and at all internal resolutions.
+- In widescreen the pause menu is whole. When it asks whether to quit, the letters CEL of CANCEL stood at the edge of
+  the picture among the weapons, as did the right border of every box that opens from it, and the red bar at
+  Captions and HUD was too wide for its box and beside it. At the base, a piece of the border was missing at the
+  third weapon. This was so since widescreen came with 2.2.0-beta; in 4:3 nothing changes.
 - The red TGT beside a target is whole. The original takes it three columns too far to the left out of
   its font, so that the last letter lost an arm and it read TG1.
 - The cameras move like those of a modern flight game. Outside, the aircraft sinks and shows its back in a

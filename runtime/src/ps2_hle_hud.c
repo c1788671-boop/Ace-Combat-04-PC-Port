@@ -21,7 +21,7 @@
 #define GAME_PIXEL (GAME_POINTERS - 0x7138u)    /* how high a pixel is against its width; 4 bytes before it, for the split screen */
 #define GAME_HUD 0x420670u                      /* what the parts share, see corner() */
 
-enum { NONE, LEFT_TOP, RIGHT_TOP, LEFT_LOW, RIGHT_LOW, TOP, MIDDLE, NOSE, LADDER, COURSE, TARGET };
+enum { NONE, LEFT_TOP, RIGHT_TOP, LEFT_LOW, RIGHT_LOW, TOP, MIDDLE, NOSE, LADDER, COURSE, TARGET, WINDOW };
 
 static const struct { u32 fn; u8 where, duel; } parts[] = {     /* in a duel some of them are somewhere else */
     { 0x001633C8u, RIGHT_TOP, LEFT_TOP },       /* TIME */
@@ -38,6 +38,7 @@ static const struct { u32 fn; u8 where, duel; } parts[] = {     /* in a duel som
     { 0x00166588u, MIDDLE, MIDDLE }, { 0x00166A10u, MIDDLE, MIDDLE },       /* the arrow to a target out of sight */
     { 0x0016D348u, MIDDLE, MIDDLE }, { 0x0016D778u, MIDDLE, MIDDLE },       /* CAUTION, STALL and the like */
     { 0x0016DC08u, MIDDLE, MIDDLE },            /* HIT, DESTROYED and the like */
+    { 0x0017EA08u, WINDOW, WINDOW },            /* the pause menu with what opens from it, and the menus after a lost mission and at the base */
     { 0x00162030u, LADDER, LADDER },
     { 0x00161BB0u, NOSE, NOSE }, { 0x001609D8u, NOSE, NOSE }, { 0x00161250u, NOSE, NOSE },      /* course, speed, altitude */
     { 0x00160FF8u, NOSE, NOSE }, { 0x00161890u, NOSE, NOSE }, { 0x00160698u, NOSE, NOSE },      /* thrust, climb, the nose itself */
@@ -155,7 +156,7 @@ static int packet(ps2_ctx *ctx, void *user) {
     }
     if (now.noted[i].turn == now.turn) return 0;
     now.noted[i].turn = now.turn;
-    leave_note(list, which, ps2_hud_write(&now.note));
+    leave_note(list, which, now.where == WINDOW ? PS2_HUD_WINDOW : ps2_hud_write(&now.note));
     return 0;
 }
 
