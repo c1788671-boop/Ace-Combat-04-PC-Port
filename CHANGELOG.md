@@ -53,6 +53,7 @@
 - With modern lighting, sea, land, clouds and light no longer fall back to the original's picture in the last half
   second above the ground, when hardly any of the map is in view.
 - With clouds drawn as volumes, they no longer get lighter or darker all at once when you turn towards the sun or away from it.
+- With modern lighting, the sky and the sea no longer have a pale band beside dark cockpit frames, nor a rim around aircraft.
 - The modern look is there in every mission. In missions 5, 6, 9, 10, 12 and 15 to 18 the map, and the sky with
   it, ends nearer than in the others, and there the picture stayed that of the original game. The sea and the land
   beyond the edge of the map were missing in missions 9, 10 and 11 even then. In missions 14 and 18, where something

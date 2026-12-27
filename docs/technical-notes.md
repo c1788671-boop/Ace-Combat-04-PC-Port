@@ -314,7 +314,7 @@ General fixes that AC4 exposed:
   mission's: 4 to 9 are missions 5 to 10, 10 is 12, 11 is 13, 12 to 15 are 15 to 18, 16 is 4, 17 is 11, 18 is 14.)
   A unit is 1 / 4.92 metre. In split screen both views share one picture and
   one depth buffer, and the second follows the first without a clear of its own: its first solid draw right of the
-  middle starts another pass (`light_half`), and each pass samples its own half only (`left`, `margin`), as the
+  middle starts another pass (`light_half`), and each pass samples its own half only (`left`), as the
   blurs of the glow otherwise carry the brighter view across the line. Each view has its own camera there, so all
   that needs one stays as the game draws it (`scene_halves`): sea, land, clouds, flames, the light on aircraft, and
   those that are shot down.
@@ -323,10 +323,19 @@ General fixes that AC4 exposed:
   last, `light.frag` adds them. They look at 12 pairs of places around each pixel. Turned at random from pixel
   to pixel, these left a fine hatching on sunlit slopes; now a block of four pixels shares 48 pairs that lie
   evenly (`one_of_48`), and each pixel takes the mean of the block (`of_four`).
-  What is brighter or darker than its surroundings is made to stand out a little more (`LOCAL`). A dark
-  aircraft before a bright sky got a light seam from that, so the sky is left alone where something much
-  nearer covers a part of its surroundings (`in_front`). Each block of four pixels looks at 48 places, and at 160
-  where there is something: with 48 that were turned at random, a grain lay on the sky around dark torn parts.
+  What is brighter or darker than its surroundings is made to stand out a little more (`LOCAL`). What is near must
+  not count as surroundings of what lies far behind it: the sky beside a dark cockpit frame became 13 % brighter, in
+  a band that was gone only after 6 % of the picture's height, and the sea beside a sunlit wing darker. So
+  `around.frag` first sums up the brightness in squares of 8 of the game's pixels, eight times: without what is
+  nearer than 2 km, 750 m, 280 m and so on to 5 m, and with all. Beside each sum stands how much of the square it is.
+  A pixel takes the one that leaves out what is at less than a third of its own distance; the sky takes the first.
+  What is hidden passes for as bright as the pixel itself, so nothing is ever divided by a small rest, and the effect
+  fades out along the edge. The squares are read like the blurs of the glow, from two smaller sizes and with four
+  taps, so where nothing is near the picture is the same as without all this. Looking at 48 to 160 places of the
+  depth around each pixel instead, as before, cost as much, had to leave the cockpit out, and left smudges at wing
+  tips, which so few places hit or miss. The four taps stay a whole pixel of their level away from the edges of what
+  a player sees: at three quarters the next smaller level brought in what lies unused beside the picture, and its
+  last 5 % on the right were a little too bright.
   The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees. The game's own is in its memory
   (below). That is read when a picture is shown, and by then the game has gone on by a step or two, or by none when
   it is slow and its last picture is shown once more. So the last five states that differ are kept (`game_state`:

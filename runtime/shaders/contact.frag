@@ -7,7 +7,7 @@ layout(location = 0) out vec4 out_color;        // the scene is multiplied by it
 layout(set = 1, binding = 0) uniform sampler2D depth;
 layout(push_constant) uniform PC {
     vec4 area;      // as in light.frag
-    float clouded, left, margin, shaded;
+    float clouded, left, shaded;
 } pc;
 #include "sea.glsl"
 #include "contact.glsl"

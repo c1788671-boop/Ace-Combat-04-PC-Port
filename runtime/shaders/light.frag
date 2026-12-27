@@ -8,11 +8,11 @@ layout(location = 0) out vec4 out_color;
 layout(set = 0, binding = 0) uniform sampler2D scene;   // with smaller and smaller copies as its levels
 layout(set = 1, binding = 0) uniform sampler2D depth;
 layout(set = 3, binding = 0) uniform sampler2D cover;   // the clouds' own light; alpha: how much of the scene they leave
+layout(set = 4, binding = 0) uniform sampler2D squares; // how bright it is around each place (around.frag)
 layout(push_constant) uniform PC {
     vec4 area;      // used part of the images (uv), width of a pixel over its height, glow level of a 448-line picture
     float clouded;  // 1: `cover` holds clouds
     float left;     // where this player's half of a split screen begins (uv), otherwise 0
-    float margin;   // how far the blurs stay away from the edges, in pixels of their level
     float shaded;   // 1: contact.frag was here, but not in the cockpit, which is drawn later
 } pc;
 #include "sea.glsl"
@@ -22,29 +22,32 @@ const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 #include "contact.glsl"
 
-vec3 blurred(vec2 uv, float level) {    // four taps hide the squares of the small levels
-    level = min(pc.area.w + level, float(textureQueryLevels(scene) - 1));
-    vec2 texel = 1.0 / vec2(textureSize(scene, int(level))), t = 0.75 * texel, edge = pc.margin * texel;
-    vec2 lo = vec2(pc.left, 0.0) + edge, hi = pc.area.xy - edge;
-    return 0.25 * (textureLod(scene, min(uv + t, hi), level).rgb + textureLod(scene, max(uv - t, lo), level).rgb
-                 + textureLod(scene, clamp(uv + vec2(t.x, -t.y), lo, hi), level).rgb
-                 + textureLod(scene, clamp(uv + vec2(-t.x, t.y), lo, hi), level).rgb);
+// Four taps hide the squares of the small levels.  They keep a whole one away from the edges of what this
+// player sees: the next smaller level is read too, and half a square of that must not lie outside.
+vec4 four(sampler2D from, vec2 uv, float level, vec2 lo, vec2 hi) {
+    vec2 texel = 1.0 / vec2(textureSize(from, int(level))), t = 0.75 * texel;
+    lo += texel;
+    hi -= texel;
+    return 0.25 * (textureLod(from, clamp(uv + t, lo, hi), level) + textureLod(from, clamp(uv - t, lo, hi), level)
+                 + textureLod(from, clamp(uv + vec2(t.x, -t.y), lo, hi), level)
+                 + textureLod(from, clamp(uv + vec2(-t.x, t.y), lo, hi), level));
 }
 
-// How much of what is around this place belongs to an aircraft or the like, much nearer than it: a dark
-// one would leave a light seam around itself.  A block of four pixels looks at four times many places, and
-// each block at the same ones: chosen anew for each, they would leave a grain on the sky.
-float in_front(vec2 uv, float q, int many) {
-    float sum = 0.0;
-    ivec2 p = ivec2(gl_FragCoord.xy) & 1;
-    vec2 size = vec2(textureSize(depth, 0)), round = vec2(size.y / size.x / pc.area.z, 1.0) * 0.09 * pc.area.y;
-    for (int i = 0; i < many; i++) {
-        float n = float(4 * i + p.x + 2 * p.y), out_ = (n + 0.5) / float(4 * many), a = n * 2.3999632;
-        vec2 to = uv + vec2(cos(a), sin(a)) * sqrt(out_) * round;
-        float there = nearness(textureLod(depth, clamp(to, vec2(pc.left, 0.0), pc.area.xy), 0.0).r);
-        sum += there < 0.04 && there > 3.0 * q + 1e-4 ? 1.0 - out_ : 0.0;       // further out it counts less
-    }
-    return sum / (0.5 * float(many));
+vec3 blurred(vec2 uv, float level) {
+    level = min(pc.area.w + level, float(textureQueryLevels(scene) - 1));
+    return four(scene, uv, level, vec2(pc.left, 0.0), pc.area.xy).rgb;
+}
+
+// How bright it is around a place that is y bright itself.  What is much nearer than it does not count: a dark
+// frame would leave a pale band along itself, a bright wing a dark one.  What is hidden there passes for as bright
+// as this place.  Much nearer: at less than a third of the distance, and than 2 km for the sky.
+const float STEPS = 7.0;        // as in around.frag and ps2_video.c
+float around(vec2 uv, float q, float y) {
+    float step_ = min(log(1.0 + 3e4 * max(q, 0.0)), STEPS - 0.001), n = floor(step_);
+    vec2 fit = vec2(textureSize(depth, 0)) / (8.0 * sea.view.z * vec2(textureSize(squares, 0))), from = vec2(n / STEPS, 0.0);
+    vec4 two = four(squares, uv * fit + from, 1.5, vec2(pc.left, 0.0) * fit + from, pc.area.xy * fit + from);
+    vec2 s = mix(two.xy, two.zw, min(1.2 * (step_ - n), 1.0));      // soon all of the next: a thing must not leave out itself
+    return s.x + (1.0 - s.y) * y;
 }
 
 #include "glass.glsl"
@@ -73,12 +76,8 @@ void main() {
     if (sea.g_rain.w > 0.0) c = max(c + rain_air(uv, here.rgb), 0.0);
     c = min(c * (1.0 - water.x) + water.yzw, 1.0);
     // clouds, waves and folds in the ground stand out from what is around them
-    float around = dot(blurred(uv, 4.5), LUMA), y = dot(here.rgb, LUMA);
-    float apart = clamp((y - around) / max(around, 0.15), -0.15, 0.4);
-    float near = of_four(apart > 0.02 ? in_front(uv, nearness(z), 12) : 0.0);
-    near = of_four(near > 0.0 && apart > 0.02 ? in_front(uv, nearness(z), 40) : 0.0);      // where there is something, a closer look
-    if (apart > 0.0) apart *= 1.0 - smoothstep(0.0, 0.3, near);
-    c *= 1.0 + LOCAL * apart;
+    float y = dot(here.rgb, LUMA), about = around(uv, nearness(z), y);
+    c *= 1.0 + LOCAL * clamp((y - about) / max(about, 0.15), -0.15, 0.4);
     vec3 halo = vec3(0.0);
     for (int i = 1; i <= 5; i++) {
         vec3 b = blurred(uv, float(i));

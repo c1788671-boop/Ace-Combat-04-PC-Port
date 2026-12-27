@@ -109,7 +109,6 @@ Known limits:
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 - The game's own smoke, missile trails and explosions still shine through clouds.
-- Aircraft have a pale rim in replays.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.

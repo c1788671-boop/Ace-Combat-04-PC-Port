@@ -401,11 +401,11 @@ static u32 choose_scale(u32 need_w, u32 need_h);
 static VkDescriptorPool despool;
 static VkDescriptorSetLayout deslayout, sealayout, pufflayout;
 static VkDescriptorPool seapool, puffpool;
-static VkPipelineLayout gs_layout, puff_layout, present_layout;
+static VkPipelineLayout gs_layout, puff_layout, light_layout, present_layout;
 static VkShaderModule gs_vs, gs_fs, present_vs, present_fs;
 static VkPipeline present_pipe;
-static VkShaderModule gs_zfs, colclip_fs, contact_fs, light_fs, sea_fs, land_vs, land_fs, flame_vs, flame_fs, puff_vs, puff_fs, cloud_fs, cloud_mix_fs, zscene_fs;
-static VkPipeline colclip_pipe, contact_pipe, light_pipe, sea_pipe, land_pipe[2], flame_pipe, puff_pipe, cloud_pipe, cloud_mix_pipe, zscene_pipe;
+static VkShaderModule gs_zfs, colclip_fs, contact_fs, light_fs, sea_fs, land_vs, land_fs, flame_vs, flame_fs, puff_vs, puff_fs, cloud_fs, cloud_mix_fs, zscene_fs, around_fs;
+static VkPipeline colclip_pipe, contact_pipe, light_pipe, sea_pipe, land_pipe[2], flame_pipe, puff_pipe, cloud_pipe, cloud_mix_pipe, zscene_pipe, around_pipe;
 static int zcopy_ok, colclip_ok, light_ok, land_ok, cloud_ok, effects_ok;
 static vk_target *cur_zt;
 static VkSampler sampler;
@@ -1896,6 +1896,8 @@ static int vk_init(void) {
         plc.setLayoutCount = 5;
         plc.pSetLayouts = sl;
         VKCHK(vkCreatePipelineLayout(dev, &plc, NULL, &puff_layout));
+        sl[4] = deslayout;   /* how bright it is around each place (around.frag) */
+        VKCHK(vkCreatePipelineLayout(dev, &plc, NULL, &light_layout));
     }
     plc.setLayoutCount = 1;
     plc.pSetLayouts = &deslayout;
@@ -1958,6 +1960,8 @@ static int vk_init(void) {
     colclip_fs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/light.frag.spv", base);
     light_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/around.frag.spv", base);
+    around_fs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/contact.frag.spv", base);
     contact_fs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/sea.frag.spv", base);
@@ -2189,16 +2193,22 @@ static int vk_init(void) {
                 ps2_log("vk: wrapping blends will clamp -- resolve pipeline failed");
             }
         }
-        if (light_fs && sea_fs) {
+        if (light_fs && around_fs && sea_fs) {
             VkPipelineDepthStencilStateCreateInfo ds;
-            VkFormat rgba8 = VK_FORMAT_R8G8B8A8_UNORM;
+            VkFormat rgba8 = VK_FORMAT_R8G8B8A8_UNORM, half = VK_FORMAT_R16G16B16A16_SFLOAT;
             st[1].module = light_fs;
             rci.pColorAttachmentFormats = &rgba8;
             rci.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
             gp.pDepthStencilState = NULL;
-            gp.layout = gs_layout;
+            gp.layout = light_layout;
             light_ok = vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
                                                  &light_pipe) == VK_SUCCESS;
+            gp.layout = gs_layout;
+            st[1].module = around_fs;
+            rci.pColorAttachmentFormats = &half;
+            if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                          &around_pipe) != VK_SUCCESS) light_ok = 0;
+            rci.pColorAttachmentFormats = &rgba8;
             memset(&ds, 0, sizeof(ds));
             ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
             ds.maxDepthBounds = 1.0f;
@@ -2287,7 +2297,6 @@ static int vk_init(void) {
                 if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL, &contact_pipe) != VK_SUCCESS) contact_pipe = VK_NULL_HANDLE;
             }
             if (light_ok && cloud_fs && cloud_mix_fs) {
-                VkFormat half = VK_FORMAT_R16G16B16A16_SFLOAT;
                 rci.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
                 gp.pDepthStencilState = NULL;
                 /* light, and in alpha what still shows through */
@@ -2490,6 +2499,48 @@ static void barrier_levels(VkCommandBuffer cmd, VkImage img, u32 base, u32 count
     barrier_flush(cmd, &b, 1);
 }
 
+/* Fills the smaller levels of an image, each from the one before it.  All can be copied into, and the first is
+   filled.  Leaves them readable. */
+static void smaller_levels(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, u32 levels) {
+    s32 mw = (s32)w, mh = (s32)h;
+    for (u32 lv = 1; lv < levels; lv++) {
+        VkImageBlit bl;
+        barrier_levels(cmd, img, lv - 1u, 1,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        memset(&bl, 0, sizeof(bl));
+        bl.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        bl.srcSubresource.mipLevel = lv - 1u;
+        bl.srcSubresource.layerCount = 1;
+        bl.srcOffsets[1].x = mw;
+        bl.srcOffsets[1].y = mh;
+        bl.srcOffsets[1].z = 1;
+        mw = mw > 1 ? mw / 2 : 1;
+        mh = mh > 1 ? mh / 2 : 1;
+        bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        bl.dstSubresource.mipLevel = lv;
+        bl.dstSubresource.layerCount = 1;
+        bl.dstOffsets[1].x = mw;
+        bl.dstOffsets[1].y = mh;
+        bl.dstOffsets[1].z = 1;
+        vkCmdBlitImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
+                       VK_FILTER_LINEAR);
+        barrier_levels(cmd, img, lv - 1u, 1,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    }
+    barrier_levels(cmd, img, levels - 1u, 1,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+}
+
 static void upload_texture_mips(VkCommandBuffer cmd, vk_frame *fr, vk_texture *t) {
     size_t bytes = (size_t)t->w * t->h * 4u;
     u32 gen = __atomic_load_n(&t->generation, __ATOMIC_ACQUIRE);
@@ -2520,45 +2571,7 @@ static void upload_texture_mips(VkCommandBuffer cmd, vk_frame *fr, vk_texture *t
     vkCmdCopyBufferToImage(cmd, fr->sbuf, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            1, &region);
     fr->soff += (bytes + 255u) & ~(size_t)255u;
-    {
-        s32 mw = (s32)t->w, mh = (s32)t->h;
-        for (u32 lv = 1; lv < t->levels; lv++) {
-            VkImageBlit bl;
-            barrier_levels(cmd, t->image, lv - 1u, 1,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-            memset(&bl, 0, sizeof(bl));
-            bl.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            bl.srcSubresource.mipLevel = lv - 1u;
-            bl.srcSubresource.layerCount = 1;
-            bl.srcOffsets[1].x = mw;
-            bl.srcOffsets[1].y = mh;
-            bl.srcOffsets[1].z = 1;
-            mw = mw > 1 ? mw / 2 : 1;
-            mh = mh > 1 ? mh / 2 : 1;
-            bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            bl.dstSubresource.mipLevel = lv;
-            bl.dstSubresource.layerCount = 1;
-            bl.dstOffsets[1].x = mw;
-            bl.dstOffsets[1].y = mh;
-            bl.dstOffsets[1].z = 1;
-            vkCmdBlitImage(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
-                           VK_FILTER_LINEAR);
-            barrier_levels(cmd, t->image, lv - 1u, 1,
-                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-                           VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-        }
-        barrier_levels(cmd, t->image, t->levels - 1u, 1,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-    }
+    smaller_levels(cmd, t->image, t->w, t->h, t->levels);
     if (__atomic_load_n(&t->generation, __ATOMIC_ACQUIRE) == gen)
         t->uploaded_gen = (int)gen;
     stat_texuploads++;
@@ -2964,6 +2977,62 @@ static void reserve_texture_staging(vk_frame *fr) {
     ps2_log("vk: texture staging grew to %zu MB", capacity >> 20);
 }
 
+/* Draws over all of a picture: from the pictures a and b and the block of the scene. */
+static void fill_picture(VkCommandBuffer cmd, VkImageView into, u32 w, u32 h, u32 used_w, u32 used_h,
+                         VkPipeline pipe, VkDescriptorSet a, VkDescriptorSet b, VkDescriptorSet block, int keep) {
+    VkRenderingAttachmentInfo col;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    VkRect2D sc;
+    VkDescriptorSet sets[3];
+    float push[4] = {0};
+    memset(&col, 0, sizeof col);
+    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    col.imageView = into;
+    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    col.loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    col.clearValue.color.float32[3] = 1.0f;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = w;
+    ri.renderArea.extent.height = h;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &col;
+    memset(&vp, 0, sizeof vp);
+    vp.width = (float)w;
+    vp.height = (float)h;
+    vp.maxDepth = 1.0f;
+    memset(&sc, 0, sizeof sc);
+    sc.extent.width = used_w < w ? used_w : w;
+    sc.extent.height = used_h < h ? used_h : h;
+    sets[0] = a;
+    sets[1] = b;
+    sets[2] = block;
+    push[0] = (float)rt_w;
+    push[1] = (float)rt_h;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
+    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof push, push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+}
+
+static void scene_depth_readable(VkCommandBuffer cmd, vk_target *zt) {
+    if (zt->dlayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return;
+    barrier(cmd, zt->depth, VK_IMAGE_ASPECT_DEPTH_BIT,
+            zt->dlayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    zt->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
 /* Modern lighting (light.frag): once the game has drawn its 3D scene and is
    about to draw the HUD, the scene is copied with a chain of half-size copies
    for the glow, and drawn back over itself with contact shadows from the depth
@@ -2974,35 +3043,70 @@ static VkDeviceMemory light_mem;
 static VkImageView light_view;
 static VkDescriptorSet light_set;
 static u32 light_w, light_h;
+/* how bright it is around each place, without what is near (around.frag): a pixel for each 8 of the game's, and again for
+   each 16 and 32; one beside the other for seven distances */
+#define AROUND_LEVELS 3u
+#define AROUND_STEPS 7u
+static VkImage around_img;
+static VkDeviceMemory around_mem;
+static VkImageView around_view, around_first;   /* around_first: only the largest level, to draw into */
+static VkDescriptorSet around_set;
+static u32 around_w, around_h;
 
 static int light_prepare(void) {
-    u32 w = rt_w * rt_scale, h = rt_h * rt_scale;
-    if (light_img && light_w == w && light_h == h) return 0;
-    if (light_img) {
+    u32 w = rt_w * rt_scale, h = rt_h * rt_scale, aw = (rt_w + 31u) / 32u * 4u * AROUND_STEPS, ah = (rt_h + 31u) / 32u * 4u;
+    VkImageViewCreateInfo vi;
+    if (light_img && around_img && light_w == w && light_h == h && around_w == aw && around_h == ah) return 0;
+    if (light_img || around_img) {
         vkDeviceWaitIdle(dev);
         vkDestroyImageView(dev, light_view, NULL);
         vkDestroyImage(dev, light_img, NULL);
         vkFreeMemory(dev, light_mem, NULL);
-        light_img = VK_NULL_HANDLE;
+        vkDestroyImageView(dev, around_first, NULL);
+        vkDestroyImageView(dev, around_view, NULL);
+        vkDestroyImage(dev, around_img, NULL);
+        vkFreeMemory(dev, around_mem, NULL);
+        light_img = around_img = VK_NULL_HANDLE;
+        around_first = VK_NULL_HANDLE;
     }
     if (make_image_levels(w, h, LIGHT_LEVELS, VK_FORMAT_R8G8B8A8_UNORM,
                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                           | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT,
-                          &light_img, &light_mem, &light_view) != 0) {
+                          &light_img, &light_mem, &light_view) != 0
+        || make_image_levels(aw, ah, AROUND_LEVELS, VK_FORMAT_R16G16B16A16_SFLOAT,
+                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                             | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                             VK_IMAGE_ASPECT_COLOR_BIT,
+                             &around_img, &around_mem, &around_view) != 0) {
         light_ok = 0;
         return -1;
     }
+    memset(&vi, 0, sizeof vi);
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = around_img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(dev, &vi, NULL, &around_first) != VK_SUCCESS) {
+        light_ok = 0;
+        return -1;
+    }
+    around_w = aw;
+    around_h = ah;
     light_w = w;
     light_h = h;
     if (light_set) rebind_set_s(light_set, light_view, light_sampler);
     else light_set = alloc_set_s(light_view, light_sampler);
-    return light_set ? 0 : -1;
+    if (around_set) rebind_set_s(around_set, around_view, light_sampler);
+    else around_set = alloc_set_s(around_view, light_sampler);
+    return light_set && around_set ? 0 : -1;
 }
 
 static VkDescriptorSet cloud_cover;     /* what the clouds leave to be seen of this scene; 0 without clouds */
 
-typedef struct { float area[4], clouded, left, margin, shaded; } light_push;
+typedef struct { float area[4], clouded, left, shaded; } light_push;
 static int scene_shaded;                /* the contact shadows of this scene are drawn */
 
 /* The part of the target that one player sees. */
@@ -3021,14 +3125,27 @@ static void light_part(u32 used_w, u32 used_h, u32 from_x, u32 to_x, VkViewport 
     /* the used part fills a screen of the game's shape */
     lp->area[2] = ps2_vk_game_aspect() * (float)sc->extent.height / (float)sc->extent.width;
     lp->area[3] = log2f((float)rt_scale);
-    lp->margin = 0.75f;
     if (to_x - from_x < used_w && to_x <= rt_w) {   /* nothing of the other player's half may shine over */
         sc->offset.x = (s32)(from_x * rt_scale);
         sc->extent.width = (to_x - from_x) * rt_scale;
         lp->area[0] = (float)(to_x * rt_scale) / (float)w;
         lp->left = (float)(from_x * rt_scale) / (float)w;
-        lp->margin = 1.0f;
     }
+}
+
+/* How bright it is around each place of the copied scene.  zt: its depth, readable. */
+static void around_scene(VkCommandBuffer cmd, vk_target *zt, VkDescriptorSet block) {
+    barrier_levels(cmd, around_img, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    fill_picture(cmd, around_first, around_w, around_h, around_w, around_h, around_pipe, light_set, zt->dset, block, 0);
+    barrier_levels(cmd, around_img, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    barrier_levels(cmd, around_img, 1, AROUND_LEVELS - 1u, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    smaller_levels(cmd, around_img, around_w, around_h, AROUND_LEVELS);
 }
 
 /* t: the scene; zt: its depth, not yet written to by the HUD.  from, to: the columns of this
@@ -3040,9 +3157,9 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     VkRenderingInfo ri;
     VkViewport vp;
     VkRect2D sc;
-    VkDescriptorSet sets[4];
+    VkDescriptorSet sets[5];
+    VkImageBlit r;
     light_push lp;
-    u32 k;
     if (light_prepare() != 0) return -1;
     if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
     barrier_fill(&b[0], t->color, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -3056,51 +3173,23 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
                  VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     b[1].subresourceRange.levelCount = LIGHT_LEVELS;
     barrier_flush(cmd, b, 2);
-    for (k = 0; k < LIGHT_LEVELS; k++) {
-        VkImageBlit r;
-        u32 from = k ? k - 1u : 0u;
-        memset(&r, 0, sizeof r);
-        r.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        r.srcSubresource.mipLevel = from;
-        r.srcSubresource.layerCount = 1;
-        r.dstSubresource = r.srcSubresource;
-        r.dstSubresource.mipLevel = k;
-        r.srcOffsets[1].x = light_w >> from ? (s32)(light_w >> from) : 1;
-        r.srcOffsets[1].y = light_h >> from ? (s32)(light_h >> from) : 1;
-        r.srcOffsets[1].z = 1;
-        r.dstOffsets[1].x = light_w >> k ? (s32)(light_w >> k) : 1;
-        r.dstOffsets[1].y = light_h >> k ? (s32)(light_h >> k) : 1;
-        r.dstOffsets[1].z = 1;
-        vkCmdBlitImage(cmd, k ? light_img : t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       light_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r,
-                       k ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-        barrier_fill(&b[0], light_img, VK_IMAGE_ASPECT_COLOR_BIT,
-                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                     VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        b[0].subresourceRange.baseMipLevel = k;
-        barrier_flush(cmd, b, 1);
-    }
-    barrier_fill(&b[0], light_img, VK_IMAGE_ASPECT_COLOR_BIT,
-                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-    b[0].subresourceRange.levelCount = LIGHT_LEVELS;
-    barrier_fill(&b[1], t->color, VK_IMAGE_ASPECT_COLOR_BIT,
-                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    barrier_flush(cmd, b, 2);
+    memset(&r, 0, sizeof r);
+    r.srcSubresource.aspectMask = r.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    r.srcSubresource.layerCount = r.dstSubresource.layerCount = 1;
+    r.srcOffsets[1].x = r.dstOffsets[1].x = (s32)light_w;
+    r.srcOffsets[1].y = r.dstOffsets[1].y = (s32)light_h;
+    r.srcOffsets[1].z = r.dstOffsets[1].z = 1;
+    vkCmdBlitImage(cmd, t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   light_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_NEAREST);
+    smaller_levels(cmd, light_img, light_w, light_h, LIGHT_LEVELS);
+    scene_depth_readable(cmd, zt);
+    around_scene(cmd, zt, sea_set);
+    barrier(cmd, t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     t->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    if (zt->dlayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-        barrier(cmd, zt->depth, VK_IMAGE_ASPECT_DEPTH_BIT,
-                zt->dlayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-        zt->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
 
     light_part(used_w, used_h, from_x, to_x, &vp, &sc, &lp);
     lp.clouded = cloud_cover ? 1.0f : 0.0f;
@@ -3127,8 +3216,9 @@ static int light_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt,
     sets[1] = zt->dset;
     sets[2] = sea_set;
     sets[3] = cloud_cover ? cloud_cover : light_set;    /* not read without clouds */
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 4, sets, 0, NULL);
-    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    sets[4] = around_set;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, light_layout, 0, 5, sets, 0, NULL);
+    vkCmdPushConstants(cmd, light_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof lp, &lp);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
@@ -4012,61 +4102,6 @@ static int cloud_images(void) {
     return cloud_img_set ? 0 : -1;
 }
 
-static void cloud_pass(VkCommandBuffer cmd, VkImageView into, u32 w, u32 h, u32 used_w, u32 used_h,
-                       VkPipeline pipe, VkDescriptorSet a, VkDescriptorSet b, VkDescriptorSet block, int keep) {
-    VkRenderingAttachmentInfo col;
-    VkRenderingInfo ri;
-    VkViewport vp;
-    VkRect2D sc;
-    VkDescriptorSet sets[3];
-    float push[4] = {0};
-    memset(&col, 0, sizeof col);
-    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    col.imageView = into;
-    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    col.loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    col.clearValue.color.float32[3] = 1.0f;
-    memset(&ri, 0, sizeof ri);
-    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    ri.renderArea.extent.width = w;
-    ri.renderArea.extent.height = h;
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &col;
-    memset(&vp, 0, sizeof vp);
-    vp.width = (float)w;
-    vp.height = (float)h;
-    vp.maxDepth = 1.0f;
-    memset(&sc, 0, sizeof sc);
-    sc.extent.width = used_w < w ? used_w : w;
-    sc.extent.height = used_h < h ? used_h : h;
-    sets[0] = a;
-    sets[1] = b;
-    sets[2] = block;
-    push[0] = (float)rt_w;
-    push[1] = (float)rt_h;
-    vkCmdBeginRendering(cmd, &ri);
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &sc);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
-    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof push, push);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRendering(cmd);
-}
-
-static void scene_depth_readable(VkCommandBuffer cmd, vk_target *zt) {
-    if (zt->dlayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return;
-    barrier(cmd, zt->depth, VK_IMAGE_ASPECT_DEPTH_BIT,
-            zt->dlayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-    zt->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-}
-
 /* Contact shadows on all that is solid, before anything is drawn over it.  Leaves no target selected. */
 static void contact_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt, u32 used_w, u32 used_h, u32 from_x,
                           VkDescriptorSet block) {
@@ -4138,8 +4173,8 @@ static int cloud_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt, u32 use
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    cloud_pass(cmd, cloud_view, cloud_w, cloud_h, used_w * (cloud_w / rt_w), used_h * (cloud_h / rt_h),
-               cloud_pipe, zt->dset, noise_set, block, 0);
+    fill_picture(cmd, cloud_view, cloud_w, cloud_h, used_w * (cloud_w / rt_w), used_h * (cloud_h / rt_h),
+                 cloud_pipe, zt->dset, noise_set, block, 0);
     barrier_fill(&b[0], cloud_img, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -4151,8 +4186,8 @@ static int cloud_scene(VkCommandBuffer cmd, vk_target *t, vk_target *zt, u32 use
                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     barrier_flush(cmd, b, 2);
     t->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    cloud_pass(cmd, t->cview, rt_w * rt_scale, rt_h * rt_scale, used_w * rt_scale, used_h * rt_scale,
-               cloud_mix_pipe, cloud_img_set, zt->dset, block, 1);
+    fill_picture(cmd, t->cview, rt_w * rt_scale, rt_h * rt_scale, used_w * rt_scale, used_h * rt_scale,
+                 cloud_mix_pipe, cloud_img_set, zt->dset, block, 1);
     barrier(cmd, t->color, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -4199,8 +4234,8 @@ static int effects_scene(VkCommandBuffer cmd, vk_target *zt, u32 used_w, u32 use
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    cloud_pass(cmd, zscene_view, w, h, used_w * rt_scale, used_h * rt_scale, zscene_pipe,
-               zt->dset, zt->dset, block, 0);
+    fill_picture(cmd, zscene_view, w, h, used_w * rt_scale, used_h * rt_scale, zscene_pipe,
+                 zt->dset, zt->dset, block, 0);
     barrier(cmd, zscene_img, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,

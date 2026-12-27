@@ -249,7 +249,7 @@ endif()
 set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
-foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag light.frag sea.frag land.vert land.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag scene_depth.frag present.vert present.frag)
+foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag light.frag sea.frag land.vert land.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag scene_depth.frag present.vert present.frag)
   add_custom_command(
     OUTPUT "${SHADER_OUT}/${SH}.spv"
     COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
