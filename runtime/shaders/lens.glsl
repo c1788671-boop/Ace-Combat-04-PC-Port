@@ -7,6 +7,8 @@
 // are large, break the light into colours, and after a moment many of those are blown outwards.
 const float LENS_LINES = 1432.0;
 float lens_wide;            // width of the picture in those pixels
+float lens_rain;            // how many of the drops are rain, not the spray of a cloud
+vec3 lens_in, lens_own;     // of a drop: the place in it, how much of its edge has two sides; numbers of its own
 
 vec2 lens_uv(vec2 at) { return clamp(vec2(pc.left, 0.0) + at / vec2(lens_wide, LENS_LINES) * (pc.area.xy - vec2(pc.left, 0.0)),
                                      vec2(pc.left, 0.0) + 0.002, pc.area.xy - 0.002); }
@@ -19,6 +21,49 @@ float lens_edge(vec2 q, vec2 at, float turn) {
     return -0.17 * smoothstep(0.1, 0.9, d) + 0.03 * smoothstep(0.1, 0.9, -d);
 }
 
+// In rain a gush of water runs over it now and then and is gone after a quarter of a second or a little more: two to
+// four lumps in a row that winds along the way outwards.  It bends what is behind it towards where it is thicker, so
+// one sees the picture upside down in it, a dark stripe above a bright one under a bright sky, and its edge is soft.
+// Returns where to look instead.  `soft`: how much of it is there.
+vec2 lens_film(vec2 at, out float soft) {
+    soft = 0.0;
+    for (int i = 0; i < 2; i++) {
+        float often = 0.9 + 0.5 * float(i), age = lives(often) + 0.4 * float(i), life = floor(age), done = (age - life) / (0.30 * often);
+        ivec3 c = ivec3(int(life), i, 471);
+        vec3 h = glass_hash(c), g = glass_hash(c + ivec3(0, 0, 1));
+        if (done >= 1.0 || h.z > 0.85 * sea.g_rain.w) continue;
+        vec2 out_ = vec2(cos(6.2831853 * h.x), sin(6.2831853 * h.x)), over = vec2(-out_.y, out_.x);
+        vec2 p = at - 0.5 * vec2(lens_wide, LENS_LINES) - out_ * (vec2(1.5, 1.0) * LENS_LINES * (0.20 + 0.25 * h.y) + 70.0 * done);
+        p = vec2(dot(p, out_), dot(p, over));
+        if (abs(p.x) > 260.0 || abs(p.y) > 110.0) continue;
+        p.y += 13.0 * sin(p.x / 47.0 + 6.0 * g.z) + 5.0 * sin(p.x / 17.0 + 30.0 * g.z);
+        p.x += 7.0 * sin(p.y / 13.0 + 20.0 * g.x);
+        vec2 slope = vec2(0.0);
+        float thick = 0.0, lumps = 2.0 + floor(2.99 * g.x);
+        for (float k = 0.0; k < lumps; k++) {
+            vec3 own = glass_hash(c + ivec3(0, 0, 2 + int(k)));
+            vec2 r = vec2(52.0 + 36.0 * own.z, 27.0 + 20.0 * own.x), q = (p - vec2((k - 0.5 * lumps + 0.5) * 66.0 + 34.0 * (own.x - 0.5), 26.0 * (own.y - 0.5))) / r;
+            float e = max(1.0 - dot(q, q), 0.0);
+            thick += e * e;
+            slope -= 4.0 * e * q / r;
+        }
+        float fades = smoothstep(0.0, 0.15, done) * smoothstep(1.0, 0.5, done);
+        soft = max(soft, smoothstep(0.0, 0.12, thick) * fades);
+        at += (2400.0 + 1800.0 * g.y) * fades * (slope.x * out_ + slope.y * over);
+    }
+    return at;
+}
+
+// A drop of rain catches the light of all that is around it: one side of it is pale, the other dark, and there is
+// a rim of colours between them.  `there`: what is seen through it.
+vec3 lens_two_sides(vec3 there, vec3 bright) {
+    vec2 q = lens_in.xy;
+    float n = sea_noise(q * 1.5 + 60.0 * lens_own.xy).x - 0.5;
+    vec3 side = q.y * (lens_own.x < 0.6 ? 0.8 : -0.8) + (lens_own.y - 0.5) * q.x + 1.7 * n + vec3(0.13, 0.0, -0.13);
+    vec3 dark = there * (1.0 - lens_in.z * (0.25 + 0.30 * lens_own.y) * smoothstep(0.0, 0.6, -side));
+    return mix(dark, max(there, bright), lens_in.z * (0.15 + 0.70 * lens_own.z) * smoothstep(0.10, 0.55, side));
+}
+
 // Drops that stay where they are.  `size`: smallest and largest radius, `share` of the cells have one.
 // best: how far away the piece is that it shows, how bright or dark that side of it is, how solid it is.
 void lens_resting(vec2 at, float cell, vec2 size, float share, int salt, float pixel, inout vec4 best) {
@@ -26,7 +71,7 @@ void lens_resting(vec2 at, float cell, vec2 size, float share, int salt, float p
     vec3 own = glass_hash(ivec3(ivec2(c), salt));
     float often = pow(3.3, own.y), age = lives(often) + 7.0 * own.x, life = floor(age), done = age - life;
     vec3 h = glass_hash(ivec3(ivec2(c) + ivec2(int(life) * 57, 0), salt + 1)), g = glass_hash(ivec3(ivec2(c) + ivec2(int(life) * 57, 0), salt + 2));
-    if (h.z > share * sea.g_area.w) return;
+    if (h.z > share) return;
     float r = mix(size.x, size.y, pow(h.x, 2.6)), turn = 6.2831853 * h.y;
     vec2 p = at - (c + 0.5) * cell - (g.xy - 0.5) * (cell - 2.6 * r);
     if (dot(p, p) > 1.7 * r * r) return;
@@ -56,6 +101,8 @@ void lens_resting(vec2 at, float cell, vec2 size, float share, int salt, float p
         shade = 0.7 * lens_edge(p, at, 0.0);
         there = 0.75 * smoothstep(0.55, 0.85, d);
     } else there = mix(0.75 * smoothstep(0.55, 0.85, d), 1.0, 1.0 - smoothstep(1.0 - soft, 1.0, e));
+    lens_in = vec3(q, e < 1.0 ? 1.0 : 0.4);
+    lens_own = k;
     best = vec4(look, shade, there * (1.0 - smoothstep(1.0 - soft, 1.0, d)) * smoothstep(1.0, 1.0 - 0.17 * often, done) * min(r / (1.2 * pixel), 1.0));
 }
 
@@ -106,6 +153,8 @@ vec4 lens_large(vec2 at, float room, vec2 size, float far, float share, int salt
          blue = lens_piece(p * 1.07 + 0.03, r, seed, turn);
     vec3 col = vec3(textureLod(scene, lens_uv(at + red.xy), 0.0).r, textureLod(scene, lens_uv(at + green.xy), 0.0).g, textureLod(scene, lens_uv(at + blue.xy), 0.0).b);
     col *= 1.0 + 0.42 * lens_edge(p, at, 0.0) + green.z;
+    lens_in = vec3(1.4 * p, 0.8 * smoothstep(0.15, 0.7, d));
+    lens_own = vec3(seed, fract(h.x * 31.0));
     return vec4(col, (1.0 - smoothstep(1.0 - clamp(2.4 * pixel / r, 0.10, 0.5), 1.0, d)) * ends);
 }
 
@@ -141,27 +190,40 @@ vec3 lens_light(vec2 at, float strength, float pixel) {
 }
 
 // How much of the picture the water hides there, in x, and what is seen in it, in yzw.
-vec4 lens_water(vec2 uv) {
+vec4 lens_water(inout vec2 uv) {
     vec2 size = vec2(textureSize(scene, 0)) * (pc.area.xy - vec2(pc.left, 0.0));
     lens_wide = LENS_LINES * pc.area.z * size.x / size.y;
     vec2 at = (uv - vec2(pc.left, 0.0)) / (pc.area.xy - vec2(pc.left, 0.0)) * vec2(lens_wide, LENS_LINES);
     float pixel = LENS_LINES / size.y;
+    lens_rain = sea.g_rain.w > 0.0 ? clamp(1.0 - sea.g_air.y / max(sea.g_area.w, 0.01), 0.0, 1.0) : 0.0;
     vec4 best = vec4(0.0), result = vec4(0.0);
+    float film = 0.0;
+    if (sea.g_rain.w > 0.0) {
+        vec2 seen = lens_film(at, film);
+        if (film > 0.0) uv = lens_uv(seen);
+    }
     if (sea.g_sun.z > -0.2 && sea.g_sun.w > 0.0) result.yzw = lens_light(at, sea.g_area.w * sqrt(sea.g_sun.w), pixel);
     vec4 large = lens_large(at, 470.0, vec2(22.0, 48.0), 230.0, 0.20, 411, pixel);
     if (large.w == 0.0) large = lens_large(at + 90.0, 255.0, vec2(12.0, 26.0), 110.0, 0.36, 451, pixel);
+    // the brightest that is near, and the light of the whole picture
+    vec3 bright = vec3(0.0);
+    if (lens_rain > 0.0) bright = 1.10 * max(max(blurred(lens_uv(at + vec2(260.0, -220.0)), 5.0), blurred(lens_uv(at - vec2(260.0, 220.0)), 5.0)), blurred(0.5 * pc.area.xy, 8.0));
     if (large.w > 0.0) {
+        large.rgb = mix(large.rgb, lens_two_sides(large.rgb, bright), lens_rain);
         result.x = large.w;
         result.yzw += large.w * large.rgb;
         return result;
     }
-    lens_resting(at, 36.0, vec2(2.9, 6.4), 0.80, 401, pixel, best);
-    if (best.w == 0.0) lens_resting(at + 19.0, 66.0, vec2(4.4, 10.0), 0.60, 404, pixel, best);
-    if (best.w == 0.0) lens_resting(at + 61.0, 190.0, vec2(9.0, 18.0), 0.42, 407, pixel, best);
-    result.x = best.w;
-    if (best.w > 0.0) {         // in front of the deep sky they are hardly seen
-        vec3 there = textureLod(scene, lens_uv(at + best.xy), 0.0).rgb;
-        result.yzw += best.w * there * (1.0 + best.z * mix(0.35, 1.0, smoothstep(0.35, 0.60, dot(there, LUMA))));
+    // the spray of a cloud is fine; rain leaves few drops, and hardly any small ones
+    float mist = sea.g_air.y, rain = sea.g_area.w;
+    lens_resting(at, 36.0, vec2(2.9, 6.4), max(0.80 * mist, 0.010 * rain), 401, pixel, best);
+    if (best.w == 0.0) lens_resting(at + 19.0, 66.0, vec2(4.4, 10.0), max(0.60 * mist, 0.055 * rain), 404, pixel, best);
+    if (best.w == 0.0) lens_resting(at + 61.0, 190.0, vec2(9.0, 18.0), max(0.42 * mist, 0.32 * rain), 407, pixel, best);
+    result.x = max(best.w, film);
+    result.yzw += (result.x - best.w) * blurred(uv, 1.5);
+    if (best.w > 0.0) {         // in front of the deep sky they are hardly seen, unless it is rain:
+        vec3 there = textureLod(scene, lens_uv(at + best.xy), 0.0).rgb;             // that has two sides
+        result.yzw += best.w * mix(there * (1.0 + best.z * mix(0.35, 1.0, smoothstep(0.35, 0.60, dot(there, LUMA)))), lens_two_sides(there, bright), lens_rain);
     }
     return result;
 }

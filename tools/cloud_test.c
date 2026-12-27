@@ -327,6 +327,123 @@ int main(void) {
         CHECK(fabsf(dark[0] * 255 - 1) < 0.01f && fabsf(dark[1] * 255 - 16) < 0.01f && fabsf(dark[2] * 255 - 62) < 0.01f, "their shadow is %.0f %.0f %.0f", dark[0] * 255, dark[1] * 255, dark[2] * 255);
         free(ram);
     }
+    {   /* where it rains, by the game's own rule: made-up weather in its memory */
+        u8 *ram = calloc(1, 32u << 20);
+        const u32 clouds = 0x20F33100u, cover = 0x01200000u, drift = 0x00E00000u, bad = 0x01FFFF00u;
+        const float high = 2000.0f * 4.92f, none = 0.0f, moved[2] = { 4096.0f, -2048.0f };
+        const double cell = 2048.0 / 4.92, wide = 256 * cell;
+        double p[3] = { 700, -900, 500 }, q[3];
+        if (!ram) return 1;
+        CHECK(ps2_cloud_game_rain(NULL, p) == 0, "rain without a game");
+        memset(ram + 64, 255, 65536);           /* what lies where no pointer should lead */
+        for (int map = 0; map < 36; map++) {
+            const int patches = map == 1 || map == 31, everywhere = map == 8 || map == 28;
+            memset(ram + 0x4104D0, 0, 0x20);
+            ram[0x29F377] = (u8)map;
+            CHECK(ps2_cloud_game_rain(ram, p) == 0, "map %d: rain without clouds", map);
+            memcpy(ram + 0x4104D4, &bad, 4);
+            CHECK(ps2_cloud_game_rain(ram, p) == 0, "map %d: rain from beyond the memory", map);
+            memcpy(ram + 0x4104D4, &clouds, 4);
+            memcpy(ram + 0xF33100 + 0xC4, &none, 4);
+            CHECK(ps2_cloud_game_rain(ram, p) == 0, "map %d: rain from clouds on the ground", map);
+            memcpy(ram + 0xF33100 + 0xC4, &high, 4);
+            CHECK(ps2_cloud_game_rain(ram, p) == everywhere, "map %d: it rains %.2f without a map of the clouds", map, ps2_cloud_game_rain(ram, p));
+            memcpy(ram + 0x4104EC, &cover, 4);
+            memcpy(ram + 0x4104D0, &drift, 4);
+            memset(ram + drift + 0x20, 0, 12);
+            memset(ram + cover, 255, 65536);
+            for (int k = 0; k <= 24; k++) {                             /* it ends a little below the clouds */
+                double want = fmin(fmax((1.0 - k / 20.0) / (everywhere ? 0.2 : 0.1), 0), 1);
+                p[2] = 100.0 * k;
+                CHECK(fabs(ps2_cloud_game_rain(ram, p) - (patches || everywhere ? want : 0)) < 1e-6, "map %d: at %.0f m it rains %.2f", map, p[2], ps2_cloud_game_rain(ram, p));
+            }
+            p[2] = 500;
+            if (!patches) continue;
+            memset(ram + cover, 0, 65536);                              /* one thick cloud, 2 fields east and 8 north */
+            ram[cover + 120 * 256 + 130] = 255;
+            for (int k = 0; k < 3; k++) {                               /* it drifts, and the map repeats */
+                const double x = 2 * cell - (k == 1 ? 2 * cell : 0) + (k == 2 ? wide : 0), y = 8 * cell + (k == 1 ? cell : 0) - (k == 2 ? wide : 0);
+                static const double off[6][3] = { { 0, 0, 1 }, { 0.5, 0, 0.5 }, { 0, -0.25, 0.75 }, { -0.5, 0.5, 0.25 }, { 1, 0, 0 }, { 0, 1, 0 } };
+                if (k == 1) { memcpy(ram + drift + 0x20, &moved[0], 4); memcpy(ram + drift + 0x28, &moved[1], 4); }
+                else memset(ram + drift + 0x20, 0, 12);
+                for (int i = 0; i < 6; i++) {
+                    q[0] = x + off[i][0] * cell; q[1] = y + off[i][1] * cell; q[2] = 500;
+                    CHECK(fabs(ps2_cloud_game_rain(ram, q) - off[i][2]) < 1e-3, "map %d: %.0f, %.0f m east and north it rains %.2f, not %.2f", map, q[0], q[1], ps2_cloud_game_rain(ram, q), off[i][2]);
+                }
+            }
+            q[0] = NAN;
+            CHECK(ps2_cloud_game_rain(ram, q) == 0, "rain nowhere");
+        }
+        free(ram);
+    }
+    {   /* from dry air into rain, up into the cloud above, down again and out; 60 pictures a second */
+        static u8 noise[4 * PS2_CLOUD_NOISE * PS2_CLOUD_NOISE * PS2_CLOUD_NOISE];
+        static const float sun[3] = { 0, 0, 1 };
+        static const double craft[3][3] = { { 1, 0, 0 }, { 0, 0, -1 }, { 0, 1, 0 } };
+        ps2_cloud_flight fly = {0}, snow = { .snow = 1 }, far = {0};
+        ps2_glass_uniform g;
+        double p[3] = { 0, 0, 1000 }, was[3] = {0}, through = 0, spray = 0;
+        ps2_cloud_noise(noise);
+        memset(&sky, 0, sizeof sky);
+        sky.cloud[0].used = 1;
+        sky.cloud[0].at[1] = 4000; sky.cloud[0].at[2] = 3000;
+        sky.cloud[0].radius[0] = 2800; sky.cloud[0].radius[1] = 2100;
+        sky.cloud[0].solid = sky.cloud[0].shown = 0.8f;
+        for (int f = 0; f <= 60 * 40; f++) {
+            const double t = f / 60.0;
+            const float wet = fly.wet, lens = fly.lens, shower = fly.shower;
+            if (f) p[1] += 200.0 / 60;
+            p[2] = t > 15 && t < 25 ? 3000 : 1000;                      /* a jump this small is still the same flight */
+            if (t > 15 && t < 25) p[1] = 4000 + 200.0 * (t - 20);
+            snow.falls = fly.falls = t > 5 && t < 30 && p[2] < 2000;
+            fly.held = t > 12 && t < 13;
+            if (f && fabs(p[2] - was[2]) > 1) { fly.at[1] = p[1] - 200.0 / 60; fly.at[2] = snow.at[2] = p[2]; snow.at[1] = fly.at[1]; }
+            ps2_cloud_fly(&fly, &sky, noise, p, sun, 100 + t);
+            ps2_cloud_fly(&snow, &sky, noise, p, sun, 100 + t);
+            memcpy(was, p, sizeof was);
+            CHECK(snow.shower == 0 && snow.wet == 0 && snow.rain == 0 && snow.lens == 0, "snow wets after %.1f s", t);
+            CHECK(fly.wet >= 0 && fly.wet <= 1 && fly.lens >= 0 && fly.lens <= 1 && fly.shower >= 0 && fly.shower <= 1 && fly.mist >= 0 && fly.mist <= 1, "out of range after %.1f s", t);
+            CHECK(fabs(fly.wet - wet) < 0.05 && fabs(fly.lens - lens) < 0.2 && fabs(fly.shower - shower) < 0.05, "water jumped after %.1f s", t);
+            if (t <= 5) CHECK(fly.shower == 0 && fly.wet == 0 && fly.lens == 0, "wet before the rain");
+            if (t > 6 && t < 15) CHECK(fly.shower > 0.8f && fly.lens > 0.8f && fly.mist < 0.01f && fly.rain < 0.01f, "after %.1f s of rain: %.2f, lens %.2f, spray %.2f %.2f", t - 5, fly.shower, fly.lens, fly.mist, fly.rain);
+            if (t > 8 && t < 15) CHECK(fly.wet > 0.9f, "the canopy is hardly wet in the rain: %.2f", fly.wet);
+            if (t > 18 && t < 22) { CHECK(fly.shower < 0.01f && fly.lens > 0.9f && fly.mist == fly.lens && fly.wet > 0.9f, "the rain goes on in the cloud: %.2f", fly.shower); spray = fmax(spray, fly.rain); }
+            if (t > 28 && t < 30) CHECK(fly.shower > 0.9f && fly.mist < 0.06f && fly.rain < 0.1f && fly.wet > 0.9f, "spray out of the cloud, at %.1f s: %.2f %.2f", t, fly.mist, fly.rain);
+            if (t > 38) CHECK(fly.shower < 0.001f && fly.wet == 0 && fly.lens == 0 && fly.mist == 0, "still wet %.1f s behind the rain", t - 30);
+            /* the drops come from ahead and a little from above, and hang in the air during a pause */
+            if (t > 1) CHECK(fabs(fly.toward[1] - 0.99899) < 1e-3 && fabs(fly.toward[2] - 0.04495) < 1e-3 && fabs(fly.toward[0]) < 1e-6, "the rain comes from %.3f %.3f %.3f", fly.toward[0], fly.toward[1], fly.toward[2]);
+            if (f > 1) CHECK(fabs(fmod(fly.through - through + 4096, 4096) - (fly.held ? 0 : 200.202 / 60)) < 1e-3, "after %.1f s the rain has come %.3f m nearer", t, fly.through - through);
+            through = fly.through;
+        }
+        CHECK(spray > 0.9, "no spray in the cloud: %.2f", spray);
+        fly.shower = 0.7f; fly.inside = 0.3f; fly.mist = 0.2f;
+        for (int i = 0; i < 40; i++) {                                  /* whichever way the camera looks, and the aircraft flies */
+            const double yaw = 0.4 * i, pitch = 0.07 * (i % 13 - 6), steep = 1.57 * (i % 9 - 4) / 4;
+            double back[2] = {0}, up = 0, one = 0, across = 0;
+            fly.toward[0] = cos(steep) * sin(1.1 * i); fly.toward[1] = cos(steep) * cos(1.1 * i); fly.toward[2] = sin(steep);
+            matrix(m, p, yaw, pitch, 0.3 * i);
+            ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
+            ps2_cloud_glass(&fly, &cam, craft, sun, &g);
+            for (int k = 0; k < 3; k++) {
+                const double *axis = k == 0 ? cam.right : k == 1 ? cam.down : cam.ahead;
+                back[0] += g.rain[k] * axis[0]; back[1] += g.rain[k] * axis[1];
+                up += g.fall[k] * axis[2];
+                one += g.fall[k] * g.fall[k];
+                across += g.fall[k] * g.rain[k];
+            }
+            CHECK(fabs(back[0] - fly.toward[0]) < 1e-3 && fabs(back[1] - fly.toward[1]) < 1e-3, "look %d: the rain comes from elsewhere", i);
+            CHECK(fabs(one - 1) < 1e-3 && fabs(across) < 1e-3 && (fabs(up) < 1e-3 || cos(steep) < 0.06), "look %d: its other axis is %.3f long, %.3f along the first and rises %.3f", i, sqrt(one), across, up);
+            CHECK(g.rain[3] == 0.7f && g.air[0] == 0.3f && g.air[1] == 0.2f && g.fall[3] == (float)fly.through, "look %d: other rain than there is", i);
+        }
+        far.falls = 1;                                                  /* a mission that begins in the rain, and a jump far away */
+        ps2_cloud_fly(&far, &sky, noise, p, sun, 0);
+        CHECK(far.shower == 1 && far.wet == 1 && far.lens == 1 && far.mist == 0 && far.rain == 0, "dry at the start in the rain: %.2f %.2f %.2f", far.shower, far.wet, far.lens);
+        ps2_cloud_glass(&far, &cam, craft, sun, &g);
+        CHECK(g.rain[3] == 0, "rain from nowhere");
+        p[0] += 60000; far.falls = 0;
+        ps2_cloud_fly(&far, &sky, noise, p, sun, 0.1);
+        CHECK(far.shower == 0 && far.wet == 0 && far.lens == 0, "wet from the rain 60 km away");
+    }
     if (wrong) { printf("%d things wrong\n", wrong); return 1; }
     printf("clouds: %d followed over 3600 frames, %d of them inside one; noise repeats without a seam\n", known, inside);
     return 0;

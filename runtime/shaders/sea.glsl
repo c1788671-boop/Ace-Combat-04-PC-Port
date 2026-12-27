@@ -30,6 +30,8 @@ layout(set = 2, binding = 0) uniform Sea {
                             // the lens of a camera outside is
     vec4 g_up;              // upwards in the world
     vec4 g_oil;             // oil on it: how much, for how many seconds, a number of its own; w: 1 on the canopy
+    vec4 g_rain, g_fall;    // where the rain in the air comes from, w: how hard it rains; across that, w: how far it has come
+    vec4 g_air;             // x: how dense the cloud around the aircraft is; y: how much of the water on the lens is from one
     // aircraft that were shot down (ps2_wreck.h): room for eight, each with eight pieces, seven cuts and twelve holes
     vec4 w_lens;            // 1 / focal lengths, middle of the picture
     vec4 w_piece[192];      // three for each piece: from the picture's axes in game units to the aircraft's in metres

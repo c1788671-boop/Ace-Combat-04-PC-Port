@@ -258,6 +258,7 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag light.frag se
             "${CMAKE_SOURCE_DIR}/runtime/shaders/glass.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/lens.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/oil.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/rain.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/wreck.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/contact.glsl"
     COMMENT "glslc ${SH}")

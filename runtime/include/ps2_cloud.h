@@ -59,6 +59,9 @@ int ps2_cloud_game_camera(const float *m, float fx, float fy, float w, float h,
    the way you look asks for.  What would not be seen it leaves out: the picture does not tell which of the two it is.
    Returns 0, and leaves them alone, if there are none. */
 int ps2_cloud_game_light(const u8 *ram, float lit[3], float dark[3]);
+/* How hard it rains at a place, 0..1, by the game's own rule for the map that is flown: everywhere over Crowne Beach, and
+   in the first mission wherever its clouds are thick.  It ends a little below the height of the clouds. */
+double ps2_cloud_game_rain(const u8 *ram, const double at[3]);
 /* The same from the camera solved over the sea. */
 void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam);
 /* The other way round: what is needed to draw the sea, from the game's own camera. */
@@ -83,11 +86,17 @@ typedef struct {
     float rain;                 /* 0..1, whether more is landing on it now */
     double run;                 /* for how many seconds the wind has pushed the water, up to 512 */
     double speed;               /* metres a second */
-    float lens, dry;            /* 0..1, drops on a camera that flies along outside; seconds since the last cloud */
+    float lens, dry;            /* 0..1, drops on a camera without a canopy; seconds since the last cloud or rain */
+    float mist;                 /* 0..1, how many of those have come out of a cloud: they are small */
     double at[3], seconds;
     double way[3];              /* where it is going; length 1, or 0 when it hardly moves */
     int any;
     int snow;                   /* set by the caller: these clouds hold snow, which leaves everything dry */
+    float falls;                /* set by the caller: how hard it rains here outside of the clouds, 0..1 */
+    int held;                   /* set by the caller: the scene stands still, as in a pause, and the rain with it */
+    float shower;               /* `falls`, followed within a second */
+    double toward[3];           /* where the rain comes from, seen from the aircraft; length 1 */
+    double through;             /* metres that it has come nearer, up to 4096 */
 } ps2_cloud_flight;
 
 /* Light on the canopy glass, the end of the block in sea.glsl.  Directions are in the
@@ -103,6 +112,9 @@ typedef struct {
     float up[4];                /* upwards in the world */
     float oil[4];               /* of an aircraft that was shot down (ps2_wreck.h): how much of it, for how many seconds,
                                    a number of its own; w: 1 on the canopy, 0 on the lens of a camera outside */
+    float rain[4];              /* where the rain in the air comes from; w: how hard it rains */
+    float fall[4];              /* across that; w: how far it has come, in metres */
+    float air[4];               /* x: how dense the cloud around it is; y: how much of the water on the lens is from one */
 } ps2_glass_uniform;
 
 /* `noise`: the values of ps2_cloud_noise.  Moves the flight on to this frame. */

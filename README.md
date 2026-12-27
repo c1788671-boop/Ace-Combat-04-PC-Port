@@ -80,7 +80,8 @@ flight display is hidden in them.
 | --- | --- | --- |
 | **Light, sea and land** | Waves that move and mirror the sky, contact shadows, a soft glow around bright areas and thinner haze. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
 | **Clouds** | Thick clouds, lit by the mission's sun, that you can fly through. | Post-processing > Clouds |
-| **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the outside view. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
+| **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
+| **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
 | **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
 | **Aircraft** | Smooth light, reflections of the sky and the sun that follow the panel lines, and shadows of its own wings and tail. | Post-processing > Modern aircraft lighting |
 | **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. In the sea it ends in a burst of fire and sparks, a column of water and a ring of foam; on land in an explosion and a cloud of dust, and burns on there. If it is your own, the camera stays close, in the replay too. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
@@ -88,7 +89,7 @@ flight display is hidden in them.
 | **Cameras** | The outside camera swings behind the aircraft, the pilot's head gives way in turns and under thrust, and the picture shakes only when something shakes the aircraft. | None |
 | **Flight display** | About three quarters of its former size, which leaves more of the picture free. | None |
 
-**Modern lighting** is the main switch for the picture: the five rows below it need it, and
+**Modern lighting** is the main switch for the picture: the six rows below it need it, and
 without it the picture is the original game's, apart from the cameras, the flight display and
 the [corrections](#what-was-fixed-for-ac4) below.
 

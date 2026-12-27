@@ -35,7 +35,7 @@ static float heard[SFX_SEAT + 1];       /* how loud the engine's loops are, as t
 static const char *const role_name[SFX_ROLES] = {
     "", "loop-idle", "loop-body", "loop-roar", "loop-burner", "loop-seat",
     "loop-near", "loop-whine", "loop-far", "loop-distant", "loop-prop", "loop-prop-near",
-    "loop-gun", "loop-wind", "loop-cloud", "loop-rain", "loop-snow",
+    "loop-gun", "loop-wind", "loop-cloud", "loop-rain", "loop-patter", "loop-shower", "loop-snow",
     "blast-", "blast-far-", "launch-", "pass-", "gun-start-", "gun-end", "burner-on", "boom", "hit-",
     "special-", "drop-", "bomb-", "bomb-sea-", "bomb-far-",
 };
@@ -144,7 +144,7 @@ static int own_engine(int role) { return role >= SFX_IDLE && role <= SFX_SEAT; }
 
 /* ---- what is going on, set by other threads -------------------------------------- */
 
-static volatile float scene_speed, scene_load, scene_inside;
+static volatile float scene_speed, scene_load, scene_inside, scene_rain;
 static volatile u32 scene_bangs;        /* times the speed of sound was passed */
 static volatile int cloud_age, scene_snow, scene_pilot;
 static struct { double at[3], v[3], seconds; float speed, load; int any, fast; } fly;
@@ -152,7 +152,7 @@ static struct { double at[3], v[3], seconds; float speed, load; int any, fast; }
 void ps2_sfx_fly(const double at[3], double seconds) {
     double dt = seconds - fly.seconds, v[3], speed = 0.0, load = 0.0, k;
     int i;
-    if (++cloud_age > 30) scene_inside = 0.0f;
+    if (++cloud_age > 30) scene_inside = scene_rain = 0.0f;
     if (fly.any && dt <= 0.0) return;
     for (i = 0; i < 3; i++) { v[i] = fly.any ? (at[i] - fly.at[i]) / dt : 0.0; speed += v[i] * v[i]; }
     speed = sqrt(speed);
@@ -173,8 +173,9 @@ void ps2_sfx_fly(const double at[3], double seconds) {
     scene_load = fly.load;
 }
 
-void ps2_sfx_cloud(float inside, int snow, int pilot) {
+void ps2_sfx_cloud(float inside, float rain, int snow, int pilot) {
     scene_inside = clamp(inside, 0.0f, 1.0f);
+    scene_rain = clamp(rain, 0.0f, 1.0f);
     scene_snow = snow;
     scene_pilot = pilot;
     cloud_age = 0;
@@ -266,9 +267,9 @@ static struct {
     float loud[SFX_SEAT + 1];   /* of the own engine's parts in this stretch */
     float limit;                /* what the limiter takes off now */
     float aside;                /* and what the engine leaves to the cannon */
-    float power, burn, on, seat, own, speed, load, cloud, duck, sway;
-    float wind[2], rush[2], rain[2], snow[2];
-    double air_at, cloud_at, rain_at, snow_at;
+    float power, burn, on, seat, own, speed, load, cloud, falls, duck, sway;
+    float wind[2], rush[2], rain[2], patter[2], shower[2], snow[2];
+    double air_at, cloud_at, rain_at, patter_at, shower_at, snow_at;
     filter damp[2], gust[2], breech[2];
     float damp_g, gust_g;
     int lit;
@@ -600,7 +601,7 @@ void ps2_sfx_end(const float *rest, s16 *out) {
     float want_on = fmaxf(m.loud[SFX_IDLE], fmaxf(m.loud[SFX_BODY], m.loud[SFX_ROAR])) > 0.004f ? 1.0f : 0.0f;
     float want_burn = clamp(m.loud[SFX_BURNER] / 0.231f, 0.0f, 1.0f);
     float want_power = clamp(0.30f * m.loud[SFX_BODY] / 0.157f + 0.70f * m.loud[SFX_ROAR] / 0.259f, 0.0f, 1.0f);
-    float slow = pace(0.35f, count), quick = pace(0.08f, count), engine, wind, pull, g[2], to[2];
+    float slow = pace(0.35f, count), quick = pace(0.08f, count), engine, wind, pull, falls, g[2], to[2];
     /* the thrust, whatever the view: with it these two take over from the others */
     float high = m.loud[SFX_ROAR] + m.loud[SFX_BURNER], low = m.loud[SFX_IDLE] + m.loud[SFX_BODY];
     float thrust = clamp(high / (high + low + 1e-6f) / 0.757f, 0.0f, 1.0f), have = 0.0f, aside = 0.0f;
@@ -616,6 +617,7 @@ void ps2_sfx_end(const float *rest, s16 *out) {
     m.speed += (scene_speed - m.speed) * slow;
     m.load += (scene_load - m.load) * slow;
     m.cloud += (scene_inside - m.cloud) * quick;
+    m.falls += (scene_rain - m.falls) * quick;
     for (i = SFX_IDLE; i <= SFX_SEAT; i++) have += m.loud[i] * m.loud[i] * heard[i] * heard[i];
     engine = engine_volume * fminf((COAST + THRUST * thrust * thrust) / sqrtf(have + 1e-8f), ENGINE_MOST);
     engine = m.own == 0.0f ? engine : m.own + (engine - m.own) * slow;
@@ -651,6 +653,17 @@ void ps2_sfx_end(const float *rest, s16 *out) {
         to[0] = to[1] = scene_snow ? 0.0f : m.on * (0.12f + 0.16f * m.seat) * m.cloud * clamp(m.speed / 200.0f, 0.3f, 1.4f);
         if (to[0] + m.rain[0] > 1e-5f) loop(&book[SFX_RAIN].take[0], &m.rain_at, 1.0f, 1, m.rain, to, others);
         memcpy(m.rain, to, sizeof to);
+        /* Rain below the clouds: in the cockpit a dull patter of single drops, about 2 dB below that spray at
+           200 m/s; in all other views a steady bright rush, 6 dB below that.  The speed changes neither.  Half
+           the drops, half the power; but what falls counts for more than it is, or music and radio would
+           cover light rain. */
+        falls = m.on * sqrtf(clamp(1.6f * m.falls, 0.0f, 1.0f)) * (1.0f - m.cloud);
+        to[0] = to[1] = 0.23f * falls * m.seat;
+        if (to[0] + m.patter[0] > 1e-5f) loop(&book[SFX_PATTER].take[0], &m.patter_at, 1.0f, 1, m.patter, to, others);
+        memcpy(m.patter, to, sizeof to);
+        to[0] = to[1] = 0.107f * falls * (1.0f - m.seat);
+        if (to[0] + m.shower[0] > 1e-5f) loop(&book[SFX_SHOWER].take[0], &m.shower_at, 1.0f, 1, m.shower, to, others);
+        memcpy(m.shower, to, sizeof to);
         /* Snow does not patter.  The pilot hears a soft rush of air in slight gusts instead, as loud as
            the spray in the cockpit; from outside there is nothing. */
         to[0] = to[1] = scene_snow && scene_pilot ? m.on * 0.28f * m.cloud * clamp(m.speed / 200.0f, 0.3f, 1.4f) * (1.0f + 0.6f * m.sway) : 0.0f;

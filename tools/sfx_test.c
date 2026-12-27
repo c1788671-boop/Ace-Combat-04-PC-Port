@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
         { "loop-idle", 300 }, { "loop-body", 500 }, { "loop-roar", 700 }, { "loop-burner", 1100 }, { "loop-seat", 1300 },
         { "loop-near", 1700 }, { "loop-whine", 1900 }, { "loop-far", 2300 }, { "loop-distant", 2900 }, { "loop-prop", 3100 },
         { "loop-prop-near", 3700 }, { "loop-gun", 4100 }, { "loop-wind", 250 }, { "loop-cloud", 350 }, { "loop-rain", 4300 },
-        { "loop-snow", 4900 },
+        { "loop-snow", 4900 }, { "loop-patter", 4550 }, { "loop-shower", 5050 },
         { "blast-1", 900 }, { "blast-2", 900 }, { "blast-3", 900 }, { "blast-far-1", 200 }, { "launch-1", 1500 }, { "launch-2", 1500 },
         { "pass-1", 2100 }, { "gun-start-1", 3500 }, { "gun-start-2", 3500 }, { "gun-end", 2500 }, { "burner-on", 2700 }, { "hit-1", 3300 },
         { "special-1", 5200 }, { "drop-1", 5600 }, { "bomb-1", 400 },
@@ -327,24 +327,46 @@ int main(int argc, char **argv) {
     fresh();                            /* a cloud hardly changes the engine, it adds spray on the canopy */
     engine(1.0f, 1.0f); play(4 * RATE); clear = about(3 * RATE, 9600, 1150);
     fresh(); engine(1.0f, 1.0f);
-    for (i = 0; i < 4; i++) { ps2_sfx_cloud(1.0f, 0, 1); play(RATE); }
+    for (i = 0; i < 4; i++) { ps2_sfx_cloud(1.0f, 0.0f, 0, 1); play(RATE); }
     quiet = about(3 * RATE, 9600, 1150);
     CHECK(quiet > 0.85 * clear && quiet < 1.1 * clear, "a cloud leaves the engine as it is");
     CHECK(tone(3 * RATE, RATE, 4300) > 0.01, "spray rattles on the canopy");
     CHECK(tone(3 * RATE, RATE, 4900) < 0.0005, "and there is no snow in it");
+    CHECK(tone(3 * RATE, RATE, 4550) < 0.0005 && tone(3 * RATE, RATE, 5050) < 0.0005, "nor the rain below it");
+    for (i = 0; i < 6; i++) {           /* rain below the clouds: what it sounds like depends on the view, not on the speed */
+        static const struct { float inside, rain; int cockpit; double fast; } way[] = {
+            { 0, 1, 1, 120 }, { 0, 1, 1, 480 }, { 0, 0.25f, 1, 120 }, { 0, 1, 0, 120 }, { 0, 1, 0, 480 }, { 1, 1, 1, 120 } };
+        static double patter[6], shower[6];
+        int k, n;
+        fresh(); engine(0.6f, 0.0f);
+        if (way[i].cockpit) key(4, SEAT, 1881, 0.2f, 0.2f);
+        for (n = 0; n < 4; n++) {
+            for (k = 0; k < 60; k++) { t += 1.0 / 59.94; at[0] += way[i].fast / 59.94; ps2_sfx_fly(at, t); }
+            ps2_sfx_cloud(way[i].inside, way[i].rain, 0, 1);
+            play(RATE);
+        }
+        patter[i] = tone(3 * RATE, RATE, 4550); shower[i] = tone(3 * RATE, RATE, 5050);
+        if (i < 5) continue;
+        CHECK(patter[0] > 0.01 && shower[0] < 0.0005, "in the cockpit rain patters on the canopy: %.4f %.4f", patter[0], shower[0]);
+        CHECK(shower[3] > 0.004 && patter[3] < 0.0005, "without one, and from outside, it rushes: %.4f %.4f", shower[3], patter[3]);
+        CHECK(fabs(patter[1] / patter[0] - 1.0) < 0.03 && fabs(shower[4] / shower[3] - 1.0) < 0.03, "at any speed alike");
+        CHECK(fabs(patter[2] / patter[0] - 0.63) < 0.03, "a quarter of the drops is still heard, two thirds as strong: %.2f", patter[2] / patter[0]);
+        CHECK(patter[5] < 0.0005 && shower[5] < 0.0005 && tone(3 * RATE, RATE, 4300) > 0.01, "in a cloud there is its spray instead");
+    }
+    ps2_sfx_cloud(0.0f, 0.0f, 0, 1);
     for (i = 0; i < 2; i++) {           /* snow does not: it rushes past, and faster is louder */
         int k, n;
         fresh(); engine(1.0f, 1.0f);
         for (n = 0; n < 4; n++) {
             for (k = 0; k < 60; k++) { t += 1.0 / 59.94; at[0] += (i ? 240.0 : 120.0) / 59.94; ps2_sfx_fly(at, t); }
-            ps2_sfx_cloud(1.0f, 1, 1);
+            ps2_sfx_cloud(1.0f, 0.0f, 1, 1);
             play(RATE);
         }
         CHECK(tone(3 * RATE, RATE, 4300) < 0.0005, "snow does not patter");
         if (i) clear = tone(3 * RATE, RATE, 4900); else quiet = tone(3 * RATE, RATE, 4900);
     }
     CHECK(quiet > 0.01 && fabs(clear / quiet - 2.0) < 0.2, "a cloud of snow rushes past the pilot, twice as loud at twice the speed");
-    ps2_sfx_cloud(1.0f, 1, 0); play(RATE);
+    ps2_sfx_cloud(1.0f, 0.0f, 1, 0); play(RATE);
     CHECK(tone(4 * RATE + 4800, RATE - 4800, 4900) < 0.0005, "and is silent from outside");
 
     fresh();                            /* the air grows with speed; a bang at the speed of sound */
@@ -407,7 +429,7 @@ int main(int argc, char **argv) {
     CHECK(peak(0, RATE) == 0, "none that is left from the last flight");
 
     fresh();
-    ps2_sfx_cloud(1.0f, 0, 1);
+    ps2_sfx_cloud(0.5f, 1.0f, 0, 1);
     engine(1.0f, 1.0f);
     for (i = 6; i < 20; i++) key(i, FAR, 900 + i, 0.1f, 0.1f);
     for (i = 24; i < 36; i++) key(i, BLAST, 750, 0.15f, 0.15f);

@@ -15,9 +15,7 @@
   it, and far away all of it sinks into one haze that has the colours of the sky.
 - With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
   ground to a sixteenth of a pixel, which showed at higher resolutions as flickering patterns on the sea and
-  as hair-thin gaps between tiles. They are now put where they belong. With clouds drawn as volumes, the
-  flakes that the original lets fall near clouds are left out too, up to 200 pale dots around the camera:
-  over a dark sea they looked like flashes on the water. Where it snows they stay (Safe Return).
+  as hair-thin gaps between tiles. They are now put where they belong.
 - With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as
   volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
   to fly into and out of. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
@@ -72,18 +70,26 @@
   lies behind the cockpit or the ground close by showed through.
 - In split screen, sea, clouds, distant land and the light on aircraft stay those of the original game, as there are
   two cameras in one picture.
-- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud
-  the view whites out and wisps rush past; seen from the pilot's seat, with or without the cockpit, rain
-  comes in gusts and water gathers on the canopy: it patters, the many small drops sit trembling, the
-  larger ones creep away from a point below the nose, faster the farther out they are, soak away or gather
-  water until they let go, a few shoot across with a thin line behind them, and at the sides the wind
-  tears them off as threads. Towards the sun they glow as soft discs; the glass clears soon after the
-  cloud; and a cloud before the sun darkens the aircraft and its cockpit. Seen from outside, the water is on
-  the lens of the camera: many small drops, each with a tiny wide picture of what is around it, and a few
-  large ones that break the light into colours and are blown outwards, and towards the sun soft eight-sided
-  patches of light. It is gone two seconds after the cloud. Where it snows (Safe Return, and the two-player
-  game on its map) canopy and lens stay dry: snowflakes fall past, and the pilot hears a soft rush of air
-  instead of the patter.
+- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud the
+  view whites out and wisps rush past; in the cockpit, rain comes in gusts and water gathers on the canopy: it
+  patters, the many small drops sit trembling, the larger ones creep away from a point below the nose, faster
+  the farther out they are, soak away or gather water until they let go, a few shoot across with a thin line
+  behind them, and at the sides the wind tears them off as threads. Towards the sun they glow as soft discs; the
+  glass clears soon after the cloud; and a cloud before the sun darkens the aircraft and its cockpit. Seen from
+  outside, or without the cockpit, the water is on the lens of the camera: many small drops, each with a tiny
+  wide picture of what is around it, and a few large ones that break the light into colours and are blown
+  outwards, and towards the sun soft eight-sided patches of light. It is gone two seconds after the cloud. Where
+  it snows (Safe Return, and the two-player game on its map) canopy and lens stay dry: snowflakes fall past, and
+  the pilot hears a soft rush of air instead of the patter.
+- With it, rain looks and sounds like rain. It falls where the original lets it fall: over Crowne Beach (mission
+  9) everywhere below the clouds, in the first mission below the thick ones, and wherever else these two maps
+  are flown. The original draws thin lines there, and in the first mission small dots, which over the dark sea
+  looked like flashing specks. Now threads of water fly past, pale before the sea and dark before a bright
+  cloud, a little brighter on one side than on the other. In the cockpit, hundreds of small dark drops creep
+  outwards over the windscreen; above and beside the seat they are larger and as clear as glass, with a dark
+  lower edge, half of them rest, and now and then one shoots back and leaves a band of water. In the other views
+  there are a few large drops on the lens of the camera, and once or twice a second a gush of water runs over
+  it. In the cockpit it patters; everywhere else there is a steady rush.
 - New option **F4 > Quick > Modern sound effects** (`[audio] modern_sound`, on by default). The game's own
   effects are recorded at 8 to 22 kHz, and its engines are loops of one or two seconds. Recordings of real
   jets, propeller aircraft, explosions, rockets and guns now take their place one for one; the game still

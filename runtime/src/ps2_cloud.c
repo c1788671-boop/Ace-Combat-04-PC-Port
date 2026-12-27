@@ -6,6 +6,11 @@
 #define UNITS 4.92              /* game units in a metre */
 #define RAM (32u << 20)
 #define COLOURS 0x4104D4u       /* holds where the clouds' settings are; at 0x120 of them: middle, shadow and light, RGB and a zero */
+#define HEIGHT 0xC4u            /* and there: how high they are, in game units */
+#define MAP 0x29F377u           /* one byte: the number of the map with its mission */
+#define COVER 0x4104ECu         /* holds where the map of the clouds is: 256 by 256 bytes, how thick they are; a field is 2048 units */
+#define DRIFT 0x4104D0u         /* holds where it is kept how far they have drifted: at 0x20 to the east, at 0x28 to the north */
+#define FALLS 9.0               /* metres a second at which large drops fall */
 
 static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -48,6 +53,48 @@ int ps2_cloud_game_light(const u8 *ram, float lit[3], float dark[3]) {
         dark[k] = ram[at + 0x124u + k] / 255.0f;
     }
     return 1;
+}
+
+static u32 behind(const u8 *ram, u32 pointer, u32 size) {     /* where it leads, 0 if nowhere */
+    u32 at;
+    memcpy(&at, ram + pointer, 4);
+    at &= 0x1FFFFFFFu;
+    return at < 0x100000u || at + size > RAM || (at & 3u) ? 0u : at;
+}
+
+/* As func_0019FFF0 of SLUS-20152 decides how many drops it draws: 280 lines over Crowne Beach (maps 8 and 28), which get
+   fewer from 0.8 of the clouds' height on; up to 90 puffs in the first mission (1 and 31), as many as the cloud above is
+   thick, from 0.9 on.  In all other missions it is dry, or it snows. */
+double ps2_cloud_game_rain(const u8 *ram, const double at[3]) {
+    const u32 map = ram ? ram[MAP] : 0u;
+    const int everywhere = map == 8u || map == 28u;
+    u32 clouds, cover, drift;
+    float height, moved[2];
+    double much = 1.0, x, y, a, b;
+    int i, k;
+    if (!everywhere && map != 1u && map != 31u) return 0.0;
+    clouds = behind(ram, COLOURS, 0x130u);
+    if (!clouds) return 0.0;
+    memcpy(&height, ram + clouds + HEIGHT, 4);
+    if (!(height > 1000.0f && height < 100000.0f)) return 0.0;
+    if (!everywhere) {
+        cover = behind(ram, COVER, 65536u);
+        drift = behind(ram, DRIFT, 0x30u);
+        if (!cover || !drift) return 0.0;
+        memcpy(&moved[0], ram + drift + 0x20u, 4);
+        memcpy(&moved[1], ram + drift + 0x28u, 4);
+        x = (at[0] * UNITS + moved[0]) / 2048.0 + 128.0;
+        y = -(at[1] * UNITS + moved[1]) / 2048.0 + 128.0;        /* its rows run from north to south */
+        if (!(fabs(x) < 1e6 && fabs(y) < 1e6)) return 0.0;
+        a = x - floor(x);
+        b = y - floor(y);
+        i = (int)floor(x);
+        k = (int)floor(y);
+#define THICK(i, k) ((double)ram[cover + ((u32)(k) & 255u) * 256u + ((u32)(i) & 255u)] / 255.0)
+        much = (1.0 - b) * ((1.0 - a) * THICK(i, k) + a * THICK(i + 1, k)) + b * ((1.0 - a) * THICK(i, k + 1) + a * THICK(i + 1, k + 1));
+#undef THICK
+    }
+    return much * fmin(fmax((1.0 - at[2] * UNITS / height) / (everywhere ? 0.2 : 0.1), 0.0), 1.0);
 }
 
 void ps2_cloud_camera_between(const ps2_cloud_camera *a, const ps2_cloud_camera *b, double t, ps2_cloud_camera *cam) {
@@ -350,7 +397,7 @@ static double sun_blocked(const ps2_cloud_sky *sky, const u8 *noise, const doubl
 
 void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *noise,
                    const double at[3], const float sun[3], double seconds) {
-    double dt = seconds - f->seconds, inside = 0.0, water, light, v[3], moved;
+    double dt = seconds - f->seconds, inside = 0.0, water, falls, light, v[3], moved, past;
     int i, k, cut;
     for (k = 0; k < 3; k++) v[k] = at[k] - f->at[k];
     moved = sqrt(dot3(v, v));
@@ -365,25 +412,46 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
     light = exp(-0.5 * sun_blocked(sky, noise, at, sun, seconds));
     f->inside = (float)inside;
     water = f->snow ? 0.0 : inside;
+    falls = f->snow ? 0.0 : fmin(fmax(f->falls, 0.0), 1.0);
     if (cut) {
-        if (!f->any || moved > 5000.0) f->wet = f->rain = f->lens = 0.0f;
+        f->shower = (float)falls;
+        if (!f->any || moved > 5000.0) {
+            f->wet = f->lens = f->shower;
+            f->rain = f->mist = 0.0f;
+        }
         f->light = (float)light;
+        memset(f->toward, 0, sizeof f->toward);
     } else {
-        double wind;
+        double wind, land, much;
         for (k = 0; k < 3; k++) f->way[k] = moved > 0.2 ? (at[k] - f->at[k]) / moved : 0.0;
         f->speed += (fmin(moved / dt, 800.0) - f->speed) * (1.0 - exp(-dt / 0.3));
         wind = fmin(f->speed / 250.0, 2.0);
         f->light += (float)((light - f->light) * (1.0 - exp(-dt / 0.2)));
-        f->wet += (float)(dt * (1.6 * water * (1.0 - f->wet) - (water > 0.05 ? 0.0 : 0.05 + 0.22 * wind)));
+        /* rain wets like a cloud; in a light one the glass is half dry again before the next drops land */
+        f->shower += (float)((falls - f->shower) * (1.0 - exp(-dt / 0.5)));
+        land = fmax(water, f->shower);
+        f->wet += (float)(dt * (1.6 * land * (1.0 - f->wet) - (water > 0.05 ? 0.0 : (0.05 + 0.22 * wind) * fmax(1.0 - 2.0 * f->shower, 0.0))));
         f->wet = f->wet < 0.0f ? 0.0f : f->wet > 1.0f ? 1.0f : f->wet;
         /* small drops are there at once in a cloud, and dry within a second or two behind it */
         f->rain += (float)((fmin(4.0 * water, 1.0) - f->rain) * (1.0 - exp(-dt / (4.0 * water > f->rain ? 0.1 : 0.8))));
         /* outside they all stay a little more than a second, and are gone within the next */
-        f->dry = water > 0.05 ? 0.0f : f->dry + (float)dt;
-        f->lens += water > 0.05 ? (float)((fmin(5.0 * water, 1.0) - f->lens) * (1.0 - exp(-dt / 0.12))) : f->dry > 1.2f ? (float)(-dt / 0.8) : 0.0f;
+        much = fmax(water > 0.05 ? fmin(5.0 * water, 1.0) : 0.0, f->shower > 0.02f ? f->shower : 0.0);
+        f->dry = much > 0.0 ? 0.0f : f->dry + (float)dt;
+        f->lens += much > 0.0 ? (float)((much - f->lens) * (1.0 - exp(-dt / (water > 0.05 || much > f->lens ? 0.12 : 0.8)))) : f->dry > 1.2f ? (float)(-dt / 0.8) : 0.0f;
         f->lens = f->lens < 0.0f ? 0.0f : f->lens;
+        f->mist = water > 0.05 ? f->lens : fminf(f->mist, f->lens) * (f->shower > 0.02f ? (float)exp(-dt / 0.8) : 1.0f);
         /* drops creep at one pace whatever the speed, unless there is hardly any wind */
         f->run = fmod(f->run + dt * fmin(f->speed / 120.0, 1.0), 512.0);
+        /* the air is full of drops that sink slowly while the aircraft rushes through */
+        if (!f->held) {
+            const int fresh = dot3(f->toward, f->toward) < 0.5;
+            for (k = 0; k < 3; k++) v[k] = (at[k] - f->at[k]) / dt + (k == 2 ? FALLS : 0.0);
+            past = fmax(sqrt(dot3(v, v)), 0.1);
+            f->through = fmod(f->through + past * dt, 4096.0);
+            for (k = 0; k < 3; k++) f->toward[k] += (v[k] / past - f->toward[k]) * (fresh ? 1.0 : 1.0 - exp(-dt / 0.08));
+            past = sqrt(dot3(f->toward, f->toward));
+            for (k = 0; k < 3; k++) f->toward[k] = past > 0.1 ? f->toward[k] / past : 0.0;
+        }
     }
     memcpy(f->at, at, sizeof f->at);
     f->seconds = seconds;
@@ -395,7 +463,7 @@ void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
     /* the wind flows up the windscreen and back over the canopy, as if it came from below the nose */
     const double low = 0.39;            /* its cosine and sine are LOW in glass.glsl */
     const double *axis[3];
-    double wind[3], over[3], toward[3];
+    double wind[3], over[3], toward[3], across[3], level = hypot(f->toward[0], f->toward[1]);
     int k;
     for (k = 0; k < 3; k++) {
         wind[k] = cos(low) * craft[2][k] + sin(low) * craft[1][k];
@@ -410,6 +478,21 @@ void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
         u->light[k] = (float)dot3(toward, axis[k]);
     }
     for (k = 0; k < 3; k++) u->up[k] = (float)axis[k][2];
+    /* level, and across the way the rain comes; anything when it falls straight down */
+    across[0] = level > 0.05 ? f->toward[1] / level : 1.0;
+    across[1] = level > 0.05 ? -f->toward[0] / level : 0.0;
+    across[2] = 0.0;
+    level = dot3(across, f->toward);
+    for (k = 0; k < 3; k++) across[k] -= level * f->toward[k];
+    level = fmax(sqrt(dot3(across, across)), 0.1);
+    for (k = 0; k < 3; k++) {
+        u->rain[k] = (float)dot3(f->toward, axis[k]);
+        u->fall[k] = (float)(dot3(across, axis[k]) / level);
+    }
+    u->rain[3] = dot3(f->toward, f->toward) > 0.5 ? f->shower : 0.0f;
+    u->fall[3] = (float)f->through;
+    u->air[0] = f->inside;
+    u->air[1] = f->mist;
     u->wind[3] = f->wet;
     u->side[3] = (float)f->run;
     u->over[3] = f->rain;

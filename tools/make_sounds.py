@@ -83,12 +83,22 @@ def speed(x, by):
     return np.interp(np.arange(0, len(x) - 1, by), np.arange(len(x)), x)
 
 
-def steady(x, part=0.7):
+def steady(x, part=0.7, seconds=0.6):
     """Evens out slow swells, which would be heard each time a loop comes round."""
-    n = int(0.6 * RATE)
+    n = int(seconds * RATE)
     c = np.concatenate([[0], np.cumsum(np.pad(x ** 2, n // 2, mode="reflect"))])
     e = np.sqrt((c[n:] - c[:-n]) / n)[:len(x)]
     return x * (np.sqrt((x ** 2).mean()) / np.maximum(e, 1e-6)) ** part
+
+
+def even(x):
+    """The same for each half octave from 700 Hz on by itself: on old tapes the treble of steady rain comes and goes."""
+    where, whole, out = 2 * np.log2(np.maximum(np.fft.rfftfreq(len(x), 1 / RATE), 1) / 500), np.fft.rfft(x), 0.0
+    for k in range(11):
+        share = np.clip(1 - abs(np.clip(where, 0, 10) - k), 0, 1)
+        band = np.fft.irfft(whole * share, len(x))
+        out = out + (steady(band, 1.0, 0.1) if k else band)
+    return out
 
 
 def loop(x, seconds, fade=1.5):
@@ -176,6 +186,8 @@ LIGHTS = [(42, -1.5), (85, 0), (170, -9), (350, -10), (700, -10), (1400, -9.5), 
 RACK = [(42, -1.5), (85, 0), (170, -2), (350, -2), (700, 0), (1400, -3), (2800, -10.5), (5600, -13), (11000, -24)]
 GUN = [(42, -5), (85, 0), (170, -9), (350, -12), (700, -12), (1400, -15), (2800, -18), (5600, -15), (11000, -17)]
 RUSH = [(42, -7), (85, 0), (170, 1), (350, -1), (700, -1), (1400, -4), (2800, -6), (5600, -15), (11000, -27)]
+PATTER = [(62, -16), (125, -5), (250, -3), (500, -3), (1000, 0), (2000, -6), (4000, -21), (8000, -30), (16000, -45)]
+SHOWER = [(62, -16), (125, -4), (250, -1), (500, -1), (1000, 0), (2000, 0), (4000, -1), (8000, -3), (16000, -9)]
 
 # ---- engines, as loops -----------------------------------------------------------------------
 deep = low(high(load("AERORckt_Titan", 6, 40), 28), 95)             # real ground rumble
@@ -215,12 +227,36 @@ save("loop-prop-near", loop(norm(steady(hum(load("G07-17", 26, 78)))), 12), orig
 # ---- the air, a cloud, rain, snow ----------------------------------------------------------------
 save("loop-wind", loop(steady(hum(load("G10-06", 24, 78))), 12), 0.10)
 save("loop-cloud", loop(shape(steady(hum(load("G56-18", 8, 74)), 0.4), [(300, 0), (2500, -4), (9000, -10)]), 14), 0.10)
-save("loop-rain", loop(high(load("R23-33", 0.4, 11.5), 200), 9), 0.10)
+save("loop-rain", loop(high(load("R23-33", 0.4, 11.5), 200), 9), 0.62)
 # a cloud of snow does not patter: a storm rushes past, another stretch of it on the sides than in the middle
 storm = load("G56-18", 8, 76)
 middle, sides = (loop(balance(storm[t * RATE:(t + 13) * RATE], RUSH, 24), 10) for t in (18, 50))
 sides *= 0.7 * loud(middle) / loud(sides)
-save("loop-snow", np.stack([middle + sides, middle - sides], 1), 0.115)
+save("loop-snow", np.stack([middle + sides, middle - sides], 1), 0.38)
+
+
+def stand_out(x, part, wide=121):       # single drops from the rest; below zero: they sink into it
+    short = np.convolve(x ** 2, np.hanning(wide) / np.hanning(wide).sum(), "same")
+    long_ = np.convolve(short, np.ones(4801) / 4801, "same")
+    return x * np.clip(np.sqrt(short / (long_ + 1e-18)), 0.05, 4.0) ** part
+
+
+def drops(x):                   # they knock around 1 kHz, but neither boom below nor tick above
+    deep = low(x, 800)
+    middle = low(x - deep, 5000)
+    return stand_out(deep, -0.3, 769) + stand_out(middle, 0.45) + stand_out(x - deep - middle, -0.6)
+
+
+def rain(name, a, points, apart, single):       # left and right are two stretches of it
+    middle, sides = (balance(steady(load(name, t, t + 12)), points, 26) for t in (a, a + 13))
+    middle, sides = (loop(balance(drops(x), points) if single else even(x), 10) for x in (middle, sides))
+    sides *= apart * loud(middle) / loud(sides)
+    return np.stack([middle + sides, middle - sides], 1)
+
+
+# rain below the clouds: a dull patter of single drops in the cockpit, a steady bright rush everywhere else
+save("loop-patter", rain("R23-32", 3.5, PATTER, 0.8, True), 0.32)
+save("loop-shower", rain("R30-25a", 0.3, SHOWER, 1.0, False), 0.32)
 
 # ---- explosions: a crisp one on top of a deep one -------------------------------------------------
 crisp = [("R30-06", 3.05, 4.2), ("R30-07", 4.2, 2.1), ("R30-06", 9.9, 4.2), ("R30-07", 19.6, 4.2),

@@ -50,6 +50,7 @@ float in_front(vec2 uv, float q, int many) {
 #include "glass.glsl"
 #include "lens.glsl"
 #include "oil.glsl"
+#include "rain.glsl"
 
 void main() {
     vec2 uv = v_uv;
@@ -69,6 +70,7 @@ void main() {
         vec3 behind = max(here.rgb - cloud.rgb - cloud.a * sea.fog.rgb, -cloud.a * sea.fog.rgb);
         c = max(here.rgb - cloud.a * sea.fog.rgb - behind + (cloud.a * sea.fog.rgb + behind * gain) * shade, 0.0);
     }
+    if (sea.g_rain.w > 0.0) c = max(c + rain_air(uv, here.rgb), 0.0);
     c = min(c * (1.0 - water.x) + water.yzw, 1.0);
     // clouds, waves and folds in the ground stand out from what is around them
     float around = dot(blurred(uv, 4.5), LUMA), y = dot(here.rgb, LUMA);

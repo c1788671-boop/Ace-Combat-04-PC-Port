@@ -3387,10 +3387,9 @@ static int cloud_card(const vk_draw *d) {
         && (d->frag_flags & 0x10004u) == 4u && d->fb_w >= 480u && d->topology == PS2_VK_TRIANGLES && d->count >= 6u;
 }
 
-/* The original's flakes: some 200 small puffs, one picture of its sheet of particles, 20 to 250 m ahead, which
-   all sink straight down.  Over Gnome Ravine they are everywhere: it snows.  In the first mission there are
-   patches of them below the clouds, where they show as flashing dots over the dark sea; the clouds drawn here
-   leave rain on the glass instead. */
+/* The original's weather (func_0019FFF0), all of which sinks straight down.  Some 200 small puffs, one picture of
+   its sheet of particles, 20 to 250 m ahead: over Gnome Ravine they are everywhere, and it snows; in the first
+   mission they are the rain under the thick clouds, which over the dark sea looks like flashing dots. */
 static int falling_flakes(const vk_draw *d) {
     u32 k;
     if (d->blend != 0x144u || (d->depth & 0xFFu) != 0x1Bu || d->wrap != 5u || d->topology != PS2_VK_TRIANGLES || d->fb_w < 480u
@@ -3399,6 +3398,23 @@ static int falling_flakes(const vk_draw *d) {
     for (k = d->first; k < d->first + d->count; k++) {
         const ps2_vk_vertex *v = &rep_verts[k];         /* the second picture of the second row, a little wider */
         if (v->q != 1.0f || v->s < 0.09f || v->s > 0.285f || v->t < 0.12f || v->t > 0.255f) return 0;
+    }
+    return 1;
+}
+
+/* Over Crowne Beach the rain is one draw of thin lines, all of them in the colour of the weather. */
+#define GAME_WEATHER 0x2B854Cu          /* holds where that is: red, green, blue, strength */
+static int falling_rain(const vk_draw *d) {
+    u32 k, at = 0;
+    if (d->blend != 0x144u || (d->depth & 0xFFu) != 0x1Bu || d->wrap != 5u || d->topology != PS2_VK_LINES || d->fb_w < 480u
+        || d->tex != 0xFFFF || d->tex_rt || d->tex_self || !ps2_ram
+        || !d->count || d->first > rep_nverts || d->count > rep_nverts - d->first) return 0;
+    memcpy(&at, ps2_ram + GAME_WEATHER, 4);
+    at &= 0x1FFFFFFFu;
+    if (at < 0x100000u || at > 0x1FFFFFCu) return 0;
+    for (k = d->first; k < d->first + d->count; k++) {
+        const ps2_vk_vertex *v = &rep_verts[k];
+        if (v->r != ps2_ram[at] || v->g != ps2_ram[at + 1u] || v->b != ps2_ram[at + 2u]) return 0;
     }
     return 1;
 }
@@ -3655,7 +3671,7 @@ static float scene_sun[4];              /* direction to the sun, east, north, up
 static ps2_cloud_sky sky;
 static ps2_cloud_flight flight;
 static int flight_on;                   /* the clouds act on the aircraft flown */
-static int scene_snow;                  /* they hold snow: nothing gets wet, and the game's flakes stay */
+static int scene_snow;                  /* they hold snow: nothing gets wet, and the game's own flakes fall */
 static u8 *noise_kept;                  /* the values of noise_img */
 
 /* It snows over Gnome Ravine (11: Safe Return, 20: for two players).  Snow and ice cover the ground of The
@@ -4654,7 +4670,7 @@ static u32 snorm2(float a, float b) {
 }
 
 static int scene_seat;                  /* the picture is seen from the pilot's seat, with the cockpit */
-static int scene_glass;                 /* the same, or without it: seen through the canopy */
+static int scene_glass;                 /* the same, or without it */
 
 /* ---- aircraft that are shot down (ps2_wreck.c, wreck.glsl, puff.frag) ----
    Their pieces become draws of this picture, right after the last solid thing outside of the cockpit; the
@@ -4931,16 +4947,31 @@ static void wreck_smoke(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d, vk_
     t->snap_valid = 0;
 }
 
-/* Water on the canopy, and the clouds' shadow on it. */
+/* The picture shows the same step of the scene as the one before it: a pause, or the game is slow. */
+static int scene_stands(double seconds) {
+    static double before;
+    static u32 last;
+    static int stands;
+    if (seconds != before) {
+        stands = ps2_ram && game[game_at].clock == last;
+        last = game[game_at].clock;
+        before = seconds;
+    }
+    return stands;
+}
+
+/* The rain in the air, water on the canopy, or on the lens where there is none, and the clouds' shadow. */
 static void flight_prepare(vk_frame *fr) {
     ps2_glass_uniform u;
     if (!fr->sea_set) return;
     memset(&u, 0, sizeof u);
     if (flight_on && noise_kept) {
-        double craft[3][3];
+        double craft[3][3], seconds = (double)ps2_kernel_vblank_count() / 59.94;
         int k, c;
         flight.snow = scene_snow;
-        ps2_cloud_fly(&flight, &sky, noise_kept, scene_cam.at, scene_sun, (double)ps2_kernel_vblank_count() / 59.94);
+        flight.falls = (float)ps2_cloud_game_rain(ps2_ram, scene_cam.at);
+        flight.held = scene_stands(seconds);
+        ps2_cloud_fly(&flight, &sky, noise_kept, scene_cam.at, scene_sun, seconds);
         for (k = 0; k < 3; k++) for (c = 0; c < 3; c++)
             craft[k][c] = scene_lean[k][0] * scene_cam.right[c] + scene_lean[k][1] * scene_cam.down[c]
                         + scene_lean[k][2] * scene_cam.ahead[c];
@@ -4948,18 +4979,18 @@ static void flight_prepare(vk_frame *fr) {
         if (ps2_ram) {      /* by day the sun's colours are about 1; a moon hardly glows in water, least of all on a lens */
             const float *shine = (const float *)(ps2_ram + GAME_LIGHT);
             float bright = (shine[0] + shine[1] + shine[2]) / 2.7f;
-            if (bright >= 0.0f && bright < 1.0f) u.light[3] *= powf(bright, scene_glass ? 2.0f : 4.0f);
+            if (bright >= 0.0f && bright < 1.0f) u.light[3] *= powf(bright, scene_seat ? 2.0f : 4.0f);
         }
-        ps2_sfx_cloud(flight.inside, scene_snow, scene_glass);
+        ps2_sfx_cloud(flight.inside, flight.shower, scene_snow, scene_glass);
         ps2_hle_camera_cloud(flight.inside);
-        if (!scene_glass) u.wind[3] = 0.0f;       /* no glass in this view */
+        if (!scene_seat) u.wind[3] = 0.0f;        /* no glass in this view */
         u.area[0] = 2.0f * (float)scene_cam.cx;
         u.area[1] = 2.0f * (float)scene_cam.cy;
         u.area[2] = 0.06f;
-        u.area[3] = scene_glass ? 0.0f : flight.lens;
+        u.area[3] = scene_seat ? 0.0f : flight.lens;
         if (trace_frame && stat_frames == trace_frame)
-            ps2_log("flight: cloud %.2f sun %.2f wet %.2f run %.2f, %.0f m/s, seat %d, glass %d, eye %.1f %.1f %.1f", flight.inside,
-                    flight.light, flight.wet, flight.run, flight.speed, scene_seat, scene_glass, craft_eye[0], craft_eye[1], craft_eye[2]);
+            ps2_log("flight: cloud %.2f rain %.2f sun %.2f wet %.2f run %.2f, %.0f m/s, seat %d, glass %d, eye %.1f %.1f %.1f", flight.inside,
+                    flight.shower, flight.light, flight.wet, flight.run, flight.speed, scene_seat, scene_glass, craft_eye[0], craft_eye[1], craft_eye[2]);
     }
     if (wreck_done == rep_number && (flight_on || !scene_glass)) ps2_wreck_oil(u.oil);
     u.oil[3] = scene_glass ? 1.0f : 0.0f;
@@ -5352,7 +5383,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         if (cloud_step == 2 && cloud_card(d)) continue;
         if (craft_ready && craft_mark[i] == CRAFT_SKIP) continue;
         if (effect_sun[3] > 0.0f && hot_air(d)) continue;
-        if (cloud_ready && !scene_snow && falling_flakes(d)) continue;
+        if (flight_on && !scene_snow && (falling_flakes(d) || falling_rain(d))) continue;       /* rain.glsl has its own */
         VkDescriptorSet set = white_set;
         VkRect2D sc;
         gs_push pc;

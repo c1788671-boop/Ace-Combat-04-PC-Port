@@ -20,7 +20,9 @@ The cut files are under CC0 as well.
 | `loop-near`, `loop-whine`, `loop-far`, `loop-distant` | G08-22 Constant Jet Noise; G10-04 F-105 Jet Constant Whine; G08-20; R02-46 Large Jet Soaring Through Air |
 | `loop-prop`, `loop-prop-near` | G07-06 B-17 Ambience; G07-17 DC-4 Starts and Takes Off |
 | `loop-cloud`, `loop-snow` (what the pilot hears in a cloud of snow) | G56-18 Hurricane Wind |
-| `loop-rain` | R23-33 Raining from Inside |
+| `loop-rain` (the spray of a cloud on the canopy) | R23-33 Raining from Inside |
+| `loop-patter` (rain on the canopy) | R23-32 Rain Downpour |
+| `loop-shower` (rain, in all other views) | R30-25a Steady Heavy Rain |
 | `gun-start-*`, `loop-gun`, `gun-end` | R30-43 Rapid-Fire Machine Gun, single shots set to a dense roar with a sharp round 27 times a second; R29-59; the click and knocks at the start are made by `tools/make_sounds.py` |
 | `blast-*` | R30-06 Big Crisp Explosions; R30-07 Big Explosions Some Debris; G43-14 25 Distant Explosions |
 | `blast-far-*` | G33-32 Distant Bomb Explosion |
@@ -35,6 +37,6 @@ The cut files are under CC0 as well.
 
 `tools/make_sounds.py` cuts them: it filters out hum, evens out the loops, sets the balance between low and
 high, and sets each to a loudness that follows from the sound it replaces. To use your own, put a file with the same name here: WAV, 48 kHz, one channel
-for `loop-*` (two for `loop-snow`) and two for the rest, at a quarter of full loudness. `blast-`, `blast-far-`, `launch-`, `special-`, `drop-`,
+for `loop-*` (two for `loop-patter`, `loop-shower` and `loop-snow`) and two for the rest, at a quarter of full loudness. `blast-`, `blast-far-`, `launch-`, `special-`, `drop-`,
 `bomb-`, `bomb-far-`, `bomb-sea-`, `gun-start-`, `hit-` and `pass-` may have up to six numbered takes, of which the game picks one at random. All of the names must be
 there, or the game's own effects stay.

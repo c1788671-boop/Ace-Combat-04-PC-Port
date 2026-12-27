@@ -398,16 +398,21 @@ General fixes that AC4 exposed:
   following and the noise. The colours are the mission's own, middle, shadow and light, three bytes each at +0x120 of
   what `0x4104D4` points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is
   behind you, and paints light and shadow over it as the way you look asks for; what would not be seen it leaves out.
-  Taken from that picture, as at first, the colour of the lit side jumped when one of the two was left out. Near and
-  below clouds the game also lets up to about 200 flakes fall around the
-  camera, 20 to 250 m ahead, all in one command and with one picture of its sheet of particles
-  (`falling_flakes`): with the camera held still, all of them sink straight down by 0.84 m in each of the
-  game's frames. In flight each is in another place in every picture, by 50 pixels and more: lined up on the
-  water, 11 of 10,000 pixels of the sea flashed by more than 10 levels with them, none without. They are left
-  out with the cards, except where it snows (`snow_map`). That goes by the number of the map, the byte at
-  `0x29F377`: 11 is Safe Return and 20 the two-player game on its map, the only ones with clouds where flakes
-  fall everywhere. The three maps with snow on the ground (3 The Northern Eye, 18 Breaking Arrows, 23 Goose
-  Hunt) have no clouds at all.
+  Taken from that picture, as at first, the colour of the lit side jumped when one of the two was left out.
+- **The weather** is one function of the game (`func_0019FFF0`) and goes by the number of the map, the byte at
+  `0x29F377`. On 8 (Crowne Beach, mission 9) and 28 it draws 280 lines of rain around the camera, all in one
+  command (`falling_rain`); they fade out between 0.8 and 1.0 times the height of the clouds, which is at +0xC4
+  of what `0x4104D4` points to. On 1 (the first mission) and 31 it is rain as well, but drawn as up to 90 small
+  puffs, 20 to 250 m ahead (`falling_flakes`): as many as the clouds are thick there, by a map of 256 x 256
+  bytes (`0x4104EC`) with one for every 2048 units, rows from north to south. It drifts with the wind (+0x20 and
+  +0x28 of what `0x4104D0` points to), and the puffs fade out between 0.9 and 1.0 times the clouds' height. On
+  11 (Safe Return) and 20 the same puffs are snow and fall everywhere. All other maps are dry; the three with
+  snow on the ground (3 The Northern Eye, 18 Breaking Arrows, 23 Goose Hunt) have no clouds at all. With the
+  camera held still, the puffs sink straight down by 0.84 m in each of the game's frames. In flight each is in
+  another place in every picture, by 50 pixels and more: lined up on the water, 11 of 10,000 pixels of the sea
+  flashed by more than 10 levels with the puffs, none without. With `scene_flight` both kinds of rain are left
+  out, `ps2_cloud_game_rain` says by the same rule how hard it rains, and what is seen of it is drawn as below.
+  The snow stays the game's (`snow_map`).
 - **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the same
   clouds as the shader, without their finest billows, where the camera is and on 12 steps through each
   towards the sun. That gives how wet the glass is, how far the wind has pushed the water, and how much sun
@@ -431,9 +436,9 @@ General fixes that AC4 exposed:
   a cloud a drop is a grey flake with darker strokes, dark on one side and running out on the other (a small
   one has a dark spot), and some of the large ones are even, with a dark rim; in the sun it shows the
   picture upside down inside a dark edge, darkest away from the light. Drops need at least three parts of a
-  cockpit in the picture, or the game's camera at the pilot's head (`craft_ahead`). `cloud.frag` adds wisps
-  in the nearest 420 m. The game lights a cockpit at its corners, so `flight_shade` scales those colours.
-  Outside, the water is on the lens of the camera (`lens.glsl`): it lies on the picture and hardly moves. This
+  cockpit in the picture (`scene_seat`). `cloud.frag` adds wisps in the nearest 420 m. The game lights a cockpit
+  at its corners, so `flight_shade` scales those colours. In all other views the water is on the lens of the
+  camera (`lens.glsl`): it lies on the picture and hardly moves. This
   too was measured in a player's recording. A small drop is there at once, stays for a third of a second to a
   second, and fades. Inside it is a small, wide, upright view of the picture around it, wider towards its
   edge, with a dark crescent along its lower side and nothing else: so it hardly shows in an even cloud, and
@@ -441,6 +446,25 @@ General fixes that AC4 exposed:
   jumbles of a few pieces with coloured edges; about half of them are blown outwards after 0.36 s. The lens is
   wet at once in a cloud, stays so for 1.2 s after it, and is dry 0.8 s later (`flight.lens`). A cloud of
   snow (`flight.snow`) wets neither the glass nor the lens.
+  **Rain** below the clouds (`flight.shower`) was measured in the same way in another of the player's
+  recordings. There are 250 to 300 threads in a picture, as many and as long at 400 km/h as at 1800, half of
+  them a little paler and half a little darker than what is behind them. `rain_air` (`rain.glsl`, in
+  `light.frag`) looks for them in rings around the way the drops come from, which is that of the flight and a
+  little from above, as they fall at 9 m/s (`flight.toward`): up to 11 m away, 1.7 in a cubic metre, each 0.4 to
+  1 m long. A thread shows what is behind it from a little nearer to that way, with the light of the whole
+  picture mixed in. In a pause they hang in the air (`flight.held`). On the canopy rain leaves far fewer drops
+  than spray, but up to six times as large (`plump`), with a sharp outline: through each there is a wide view of
+  what is around it, the right way up, with a dark crescent along its lower side (`clear_drop`). On the
+  windscreen, up to some 0.7 rad off that point below the nose (`ahead_`), they are three times as dense, 700 in
+  a million pixels, but small, as the glass leans far back there 2.5 times as wide as high, and most are dark
+  all over; nearly all of them creep, and are gone after half a second. Beside the seat half of them rest
+  (`landed`), and a few shoot back at 1.1 rad a second, with a trail as wide as they are. From 0.9 rad off that
+  point below the nose on, drops keep their pace instead of growing faster still (`EVEN`): so it is in that
+  recording, and now for the spray too. On the lens there are some 20 drops in a million pixels, mostly 12 to 25
+  pixels wide, each with a pale and a dark side and a rim of colours (`lens_two_sides`), and once or twice a
+  second a gush of water of two to four lumps runs outwards for a quarter of a second: it bends what is behind
+  it towards where it is thicker, so that it is seen upside down, out of focus and without a hard edge
+  (`lens_film`). `tools/test_cloud.py` checks where it rains, and how glass and lens get wet and dry again.
   Towards the sun there are patches of light as well (`lens_light`), 52 to 88 pixels wide in a picture with
   1432 lines: eight-sided, always at the same places, none in the middle of the picture, a third of them with
   the colours of a thin film, and half as bright 23 degrees away from the sun. How strong they are follows the
@@ -526,10 +550,15 @@ General fixes that AC4 exposed:
   launch. The spray in a cloud follows how dense it is there, and lies mostly in the difference between left
   and right. In a cloud of snow the pilot alone hears `loop-snow` instead, as loud as the spray: in a player's
   recording of a modern flight game such clouds sound like a rush of air in the cockpit, with the colour of
-  the spray but none of its knocks, and like nothing from outside. Two things are not the game's: the
-  player's engine is brought to a
-  loudness that depends on the thrust alone (`COAST`, `THRUST`; `loudness` weighs the recordings as the ear
-  does, so that any set of them comes out alike, and `[audio] engine_volume` scales it), and the engines of
+  the spray but none of its knocks, and like nothing from outside. Rain below the clouds has two sounds, as in such
+  a recording: in the cockpit `loop-patter`, dull single drops with little above 2 kHz, about 2 dB below the
+  spray, and in all other views `loop-shower`, an even rush with much more above it. The drops knock around
+  1 kHz; below and above that `make_sounds.py` holds them back (`drops`), or they sound hollow or crackle.
+  The speed changes neither sound. Rain is as loud as it gets from five eighths of the most on, and a quarter of
+  it two thirds as loud, or music and radio would cover the light rain of the first mission. Two things are not
+  the game's: the player's engine is brought to a loudness that depends on the thrust alone (`COAST`, `THRUST`;
+  `loudness` weighs the recordings as the ear does, so that any set of them comes out alike, and
+  `[audio] engine_volume` scales it), and the engines of
   other aircraft are turned down (`BESIDE`), as the game plays ten of them at once in formation. Several
   explosions at once are turned down together by a limiter that knows the whole stretch (`limit`), instead
   of bending their bass. The cannon is three recordings joined on one beat (`cannon`): one of its starts, a
