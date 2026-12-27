@@ -72,7 +72,7 @@ Rain in mission 1, seen from the cockpit.
     <td width="50%"><img src="docs/images/out-of-a-cloud.jpg" alt="An F-22 comes out of a cloud; drops of water lie on the picture"><br>Out of a cloud, with water on the lens.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from the front, with two flat pink flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
+    <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from above, with two flat pink flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
     <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire over a cloud of dust in a forest, with sparks flying off on all sides"><br>A crash on land.</td>
   </tr>
 </table>
