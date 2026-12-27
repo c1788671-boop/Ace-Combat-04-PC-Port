@@ -3,6 +3,8 @@
 A work-in-progress native Windows port of **Ace Combat 04: Shattered Skies**
 (PlayStation 2, USA, SLUS-20152), built through static recompilation.
 
+![An F-22 on afterburner banks above sunlit clouds, with bombers ahead of it and islands in the sea below](docs/images/f22-over-the-clouds.jpg)
+
 This is a fork of
 [PresidentRaptor/Ace-Combat-04-PC-Port](https://github.com/PresidentRaptor/Ace-Combat-04-PC-Port).
 It gives the port a modern look, new sound effects and new cameras; see
@@ -34,14 +36,54 @@ created locally from your copy of the game.
 All of it is on from the start. The game plays as before: flight, weapons, missions
 and points are the original's.
 
+<table>
+  <tr><th width="50%">Original look</th><th width="50%">This fork</th></tr>
+  <tr>
+    <td><img src="docs/images/mission-8-original.jpg" alt="Mission 8 in the original look: a veil of haze over the islands"></td>
+    <td><img src="docs/images/mission-8-fork.jpg" alt="Mission 8 in this fork: thick white clouds, and islands in a clear sea"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/mission-11-original.jpg" alt="Mission 11 in the original look: grey hills that end in haze"></td>
+    <td><img src="docs/images/mission-11-fork.jpg" alt="Mission 11 in this fork: heavy clouds over hills that go on to the horizon"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/mission-3-original.jpg" alt="Mission 3 in the original look: snowy mountains, and the map ends behind them"></td>
+    <td><img src="docs/images/mission-3-fork.jpg" alt="Mission 3 in this fork: snowy mountains up to the horizon"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/mission-17-original.jpg" alt="Mission 17 in the original look: a flat brown sea at sunset"></td>
+    <td><img src="docs/images/mission-17-fork.jpg" alt="Mission 17 in this fork: waves that mirror the evening sky"></td>
+  </tr>
+</table>
+
+Missions 8, 11, 3 and 17: the same moment with **Modern lighting** off and on.
+
+![An F-22 is hit, breaks apart in a burst of fire, falls burning into the sea and throws up a column of water](docs/images/crash-at-sea.webp)
+
+Shot down over the sea. The camera stays close when the aircraft is your own.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/missile-launch.jpg" alt="The flight display, with a missile that leaves the aircraft and another one close to its target"><br>A missile on its way.</td>
+    <td width="50%"><img src="docs/images/out-of-a-cloud.jpg" alt="An F-22 comes out of a cloud; drops of water lie on the picture"><br>Out of a cloud, with water on the lens.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from the front, with two flat pink flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
+    <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire and smoke over a cloud of dust in a forest"><br>A crash on land.</td>
+  </tr>
+</table>
+
+All pictures are taken from this port, with the original textures. Except for the missile, the
+flight display is hidden in them.
+
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
 | **Light, sea and land** | Waves that move and mirror the sky, contact shadows, a soft glow around bright areas and thinner haze. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
 | **Clouds** | Thick clouds, lit by the mission's sun, that you can fly through. | Post-processing > Clouds |
 | **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the outside view. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
-| **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine. | Post-processing > Modern explosions and smoke |
+| **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
 | **Aircraft** | Smooth light, reflections of the sky and the sun that follow the panel lines, and shadows of its own wings and tail. | Post-processing > Modern aircraft lighting |
-| **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
+| **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. In the sea it ends in a burst of fire, a column of water and a ring of foam; on land in an explosion and a cloud of dust, and burns on there. If it is your own, the camera stays close, in the replay too. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
 | **Sound effects** | Recordings of real jets, guns, rockets and explosions, wind that grows with speed, and rain on the canopy. Music and radio are unchanged. | Quick > Modern sound effects, and Engine loudness for your own engine |
 | **Cameras** | The outside camera swings behind the aircraft, the pilot's head gives way in turns and under thrust, and the picture shakes only when something shakes the aircraft. | None |
 | **Flight display** | About three quarters of its former size, which leaves more of the picture free. | None |
@@ -59,7 +101,8 @@ Known limits:
 
 - Only the first mission has been played with all of this. All 18 were looked at in short flights.
 - Split screen keeps the original's sea, clouds, distant land, light on aircraft and falling aircraft.
-- A wreck goes into the sea or the ground without a splash or an explosion.
+- If you are shot down high up, the picture fades to the replay before the wreck is down.
+- Seen from close above, the white crests on the sea look like flat patches.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 - The game's own smoke, missile trails and explosions still shine through clouds.
 - Aircraft have a pale rim in replays.
@@ -323,7 +366,7 @@ This fork also corrects:
 - The modern look in `runtime/src/`: `ps2_sea.c`, `ps2_land.c`, `ps2_cloud.c`, `ps2_craft.c` (light on aircraft), `ps2_flame.c` (afterburners), `ps2_model.c` and `ps2_wreck.c` (shot-down aircraft); with `ps2_camera.c`, `ps2_hud.c` and `ps2_sfx.c` for cameras, flight display and sound
 - `config/ac4/`: AC4's function entries, jump tables, symbols, overrides and hooks
 - `packaging/ac4/`: the launcher source, `DIAGNOSTICS.bat`, `MAKE_HD_TEXTURES.bat` and the player README
-- `docs/`: technical notes, validation evidence and optional texture-work checkpoints
+- `docs/`: technical notes, validation evidence, optional texture-work checkpoints and, in `docs/images/`, the pictures on this page
 - `third_party/`: Dear ImGui (settings menu) and Lua 5.4 (mod scripts; see `mods/README.md`)
 - `generated/`: the recompiler's output, created in step 2
 
@@ -389,6 +432,6 @@ for release practices and current repository limitations.
 
 ## Legal
 
-Ace Combat is a trademark of Bandai Namco Entertainment. This project isn't affiliated with or endorsed by them. No game files are included or will be shared.
+Ace Combat is a trademark of Bandai Namco Entertainment. This project isn't affiliated with or endorsed by them. No game files are included or will be shared. The pictures on this page show the port running; the game's own art in them belongs to its owners.
 
 The code is released under the Apache License 2.0 (see `LICENSE`), as is the project it is based on. Dear ImGui is MIT licensed (`third_party/imgui/LICENSE.txt`), and so is Lua (`third_party/lua/LICENSE.html`). The recordings in `runtime/sounds` are public domain (CC0); its `README.md` names their source.
