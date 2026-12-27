@@ -135,10 +135,10 @@ assembled game folder, launch `Ace Combat 04.exe` there.
 
   GCC must be 15 or newer: the generated code relies on guaranteed tail calls (`[[gnu::musttail]]`).
 - **CMake** 3.20+, **Ninja**, and **Python 3** (standard library only).
-- **The source of this branch.** The fork's `main` does not have the modern look yet:
+- **The source of this fork**, with the modern look:
 
   ```
-  git clone -b modern-lighting https://github.com/c1788671-boop/Ace-Combat-04-PC-Port.git
+  git clone https://github.com/c1788671-boop/Ace-Combat-04-PC-Port.git
   ```
 
 ### Step 1: get the executable off the disc
