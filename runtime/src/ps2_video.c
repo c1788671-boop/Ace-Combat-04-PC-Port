@@ -2898,6 +2898,36 @@ static void snap_sprite_rows(ps2_vk_vertex *out) {
     }
 }
 
+/* The PS2 takes a pixel at its middle, and there the game ends its view.  Of the finer pixels, those in the half
+   before that show what lies behind the cockpit and the near ground: a line down the left of the picture, one along
+   the top, and one where the second view of a split screen begins.  So where a whole picture is copied to the
+   screen, the first column and the first row that are covered stand for those before them. */
+static void cover_first_half(ps2_vk_vertex *out) {
+    const s32 first = (s32)((16u * (rt_scale / 2u) + 8u + rt_scale - 1u) / rt_scale);     /* the middle of the first covered one, in sixteenths */
+    s32 second = -1;            /* where the second view begins */
+    for (u32 i = 0; i < rep_ndraws && second < 0; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if ((d->depth >> 2 & 1u) && d->fb_w >= 480u && (u32)d->scissor[0] * 2u == d->fb_w && (u32)d->scissor[1] + 1u == d->fb_w) second = d->scissor[0];
+    }
+    for (u32 i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if (!d->tex_rt || d->tex_self || d->tex_depth || d->topology != PS2_VK_TRIANGLES || d->fb_w < 480u
+            || d->first > rep_nverts || d->count > rep_nverts - d->first) continue;
+        for (u32 k = d->first; k + 6u <= d->first + d->count; k += 6u) {        /* a strip: its first and third corner lie across */
+            const ps2_vk_vertex *a = &rep_verts[k], *b = a + 2;
+            s32 u = (s16)a->clamp_u, v = (s16)a->clamp_v, from = (s32)a->x;
+            if (!(a->round_uv & PS2_VK_RUV_CLAMP) || b->y - a->y < 0.95f * (float)(d->scissor[3] + 1)
+                || fabsf(a->s - a->x) > 1.0f || fabsf(b->s - b->x) > 1.0f || fabsf(a->t - a->y) > 1.0f || fabsf(b->t - b->y) > 1.0f) continue;
+            if ((from == 0 || from == second) && u < 16 * from + first) u = 16 * from + first;
+            if (v < first) v = first;
+            for (u32 j = k; j < k + 6u; j++) {
+                out[j].clamp_u = (a->clamp_u & 0xFFFF0000u) | (u32)u;
+                out[j].clamp_v = (a->clamp_v & 0xFFFF0000u) | (u32)v;
+            }
+        }
+    }
+}
+
 /* Called after this frame's fence, before any upload uses its staging buffer.
    A fixed 16 MB arena loses textures on AC4's movie/menu transitions. */
 static void reserve_texture_staging(vk_frame *fr) {
@@ -5209,7 +5239,10 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
 
     if (rep_nverts) {
         memcpy(fr->vptr, rep_verts, vbytes);
-        if (rt_scale > 1u) snap_sprite_rows((ps2_vk_vertex *)fr->vptr);
+        if (rt_scale > 1u) {
+            snap_sprite_rows((ps2_vk_vertex *)fr->vptr);
+            cover_first_half((ps2_vk_vertex *)fr->vptr);
+        }
     }
     fr->soff = 0;
 

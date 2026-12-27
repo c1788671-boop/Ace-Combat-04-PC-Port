@@ -68,6 +68,8 @@
   with the camera of the picture before or after.
 - A fine line down the middle of the picture is gone. It was there at higher internal resolutions, in all versions,
   with and without the modern look.
+- So are the lines at the left and at the top edge, and the one between the two pictures of a split screen, where what
+  lies behind the cockpit or the ground close by showed through.
 - In split screen, sea, clouds, distant land and the light on aircraft stay those of the original game, as there are
   two cameras in one picture.
 - With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud

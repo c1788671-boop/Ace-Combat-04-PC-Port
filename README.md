@@ -338,6 +338,7 @@ This fork also corrects:
 - **Ground corners**, with modern lighting: the GS rounds them to a sixteenth of a pixel; they are put back on their places on the map (the sea flickered, and hair-thin gaps opened between tiles).
 - **Mirrored ground tiles** near the aircraft (the land was black in places).
 - **Pictures copied in strips** (a fine line down the middle of the picture at higher resolutions).
+- **The half pixel before the game's view** (at higher resolutions what lies behind the cockpit or the ground close by showed as a line at the left and at the top edge, and between the two pictures of a split screen).
 - **The sun's halo** from outside and without the cockpit (hard rings and blots).
 - **The TGT sign** beside targets (its last letter was cut, so that it read TG1).
 - **The opening in widescreen**: its cloud layers cover the whole picture (a lighter box in the middle).
@@ -378,6 +379,7 @@ run without the game disc:
 python tools/test_ac4_audio.py
 python tools/test_ac4_widescreen.py
 python tools/test_ac4_texture_pool.py
+python tools/test_picture_edges.py
 python tools/test_patch.py
 python tools/test_settings.py
 python tools/test_sfx.py
