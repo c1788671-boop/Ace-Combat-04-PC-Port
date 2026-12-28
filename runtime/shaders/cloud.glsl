@@ -1,10 +1,7 @@
-// Clouds with volume, shared by cloud.frag, cloud_mix.frag and puff.vert.  Lengths are metres, axes
+// Clouds with volume, shared by cloud.frag, cloud_mix.frag and cloud_way.frag.  Lengths are metres, axes
 // east, north, up; ps2_cloud.c fills the block.
-#ifndef CLOUD_SET
-#define CLOUD_SET 2
-#endif
 const int MOST = 32;
-layout(set = CLOUD_SET, binding = 0) uniform Clouds {
+layout(set = 2, binding = 0) uniform Clouds {
     vec4 right, down, ahead;    // the picture's axes; w: how many clouds, seconds, steps through one
     vec4 lens;                  // focal lengths and middle, in the game's pixels
     vec4 sun;                   // direction to the sun

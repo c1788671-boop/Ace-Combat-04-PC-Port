@@ -83,7 +83,7 @@ flight display is hidden in them.
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
 | **Light, sea and land** | Waves that move and mirror the sky, contact shadows, a soft glow around bright areas and thinner haze. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
-| **Clouds** | Thick clouds, lit by the mission's sun, that you can fly through. | Post-processing > Clouds |
+| **Clouds** | Thick clouds, lit by the mission's sun, that you can fly through. They hide the smoke, missile trails and explosions behind them. | Post-processing > Clouds |
 | **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
 | **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
@@ -108,7 +108,6 @@ Known limits:
 - Split screen keeps the original's sea, clouds, distant land, light on aircraft and falling aircraft.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
-- The game's own smoke, missile trails and explosions still shine through clouds.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.

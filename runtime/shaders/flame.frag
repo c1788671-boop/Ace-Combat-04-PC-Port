@@ -6,6 +6,8 @@
 // sheet, and in it the light goes from wall to wall.
 layout(location = 0) out vec4 out_color;
 layout(set = 0, binding = 0) uniform sampler2D solid;   // the scene's depth
+layout(set = 3, binding = 0) uniform sampler2D way;     // how far one sees into the clouds
+layout(set = 4, binding = 0) uniform sampler2D clouds;
 layout(push_constant) uniform PC {
     vec4 at;        // where it begins, from the camera: right, down, ahead, in game units; w: the nozzle's radius, or half its width
     vec4 along;     // backwards out of the nozzle; w: how far that ends from there
@@ -16,6 +18,7 @@ layout(push_constant) uniform PC {
     vec4 target;    // 2 / size of the target, its pixels for one of the game's; w: how much is left of it from afar
 } pc;
 #include "sea.glsl"
+#include "cloud_way.glsl"
 
 const float BACK = -2.5, END = 7.6, WIDE = 0.66, TAPER = 0.05, SOFT = 1.45;    // in radii of the nozzle, from its end on
 const float BACK_FLAT = -2.8, END_FLAT = 10.0, WIDE_FLAT = 1.0, TAPER_FLAT = 0.035;     // the same in halves of its width
@@ -188,4 +191,7 @@ void main() {
                * (1.0 + 0.08 * (sea_noise(vec2(pc.burn.z * 14.0, own)).x - 0.5));
     if (cover * left < 0.002) discard;
     out_color = vec4(sum / max(cover, 1e-3), min(cover * left, 1.0));
+    vec2 xy = gl_FragCoord.xy / pc.target.z;
+    vec4 before = clouds_before(way, clouds, 0.5 * xy * pc.target.xy, pc.at.z / 4.92, haze_there(xy));
+    if (before.a < 1.0) out_color = vec4(min(out_color.rgb, 1.0) * before.a + before.rgb, out_color.a * covers(before.a));
 }

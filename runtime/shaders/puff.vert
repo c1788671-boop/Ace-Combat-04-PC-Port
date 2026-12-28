@@ -1,7 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Smoke, oil and sparks of a wreck (ps2_wreck.c): the part of the picture that one of them is seen in, and what the
-// clouds before it leave of it.
+// Smoke, oil and sparks of a wreck (ps2_wreck.c): the part of the picture that one of them is seen in.
 layout(location = 0) in vec3 in_a;
 layout(location = 1) in vec3 in_b;
 layout(location = 2) in vec2 in_round;
@@ -12,52 +11,17 @@ layout(location = 1) flat out vec3 v_b;
 layout(location = 2) flat out vec2 v_round;     // smoke and flames: how wide, how much of that is there
 layout(location = 3) flat out vec3 v_state;     // heat, how solid, seconds; links of strands: see ps2_wreck_puff
 layout(location = 4) flat out uvec2 v_what;     // a number of its own, kind
-layout(location = 5) flat out float v_left;     // how much of it the clouds let through
-layout(set = 4, binding = 1) uniform sampler3D noise;
 layout(push_constant) uniform PC {
     vec4 target;    // 2 / size of the target, its pixels for one of the game's
     vec4 lens;      // focal lengths, middle of the picture
-    vec4 right, down, ahead;    // the picture's axes in the world; right.w: 1 with clouds
+    vec4 right, down, ahead;    // the picture's axes in the world
     vec4 sun;       // direction to the sun: right, down, ahead
 } pc;
-#define CLOUD_SET 4
-#include "cloud_body.glsl"
 
 // Where p is in the picture, in pixels that are as wide as they are high, and how much of it r covers there.
 vec3 place(vec3 p, float r) {
     vec2 to = p.xy / p.z;
     return vec3(to * pc.lens.y, r / max(p.z - r, 0.5 * p.z) * sqrt(1.0 + dot(to, to)) * pc.lens.y);     // towards the edge of the picture things get wider
-}
-
-// How much of something at this place, seen from the camera in metres, clouds let through: as cloud.frag finds it for
-// all that is behind them, but only as far as there.
-float left_by_clouds(vec3 p) {
-    const float STEPS = 16.0;
-    vec3 way = pc.right.xyz * p.x + pc.down.xyz * p.y + pc.ahead.xyz * p.z;
-    float far = length(way), through = 1.0, veil = 0.0;
-    for (int i = 0; i < int(cloud.right.w) && through > 0.015; i++) {
-        vec2 r = radius_of(i);
-        vec3 scale = vec3(1.0 / r.x, 1.0 / r.x, 1.0 / r.y), middle = cloud.place[i].xyz, a = way * scale, b = -middle * scale;
-        float aa = dot(a, a), ab = dot(a, b), root = ab * ab - aa * (dot(b, b) - 1.0);
-        if (root <= 0.0) continue;
-        root = sqrt(root);
-        float t0 = max((-ab - root) / aa, 0.0), t1 = min((-ab + root) / aa, 1.0);
-        if (t1 <= t0) continue;
-        float solid = cloud.size[i].z, faint = smoothstep(0.0, 0.3, solid), thick = (3.0 + 22.0 * solid) / (2.0 * r.x);
-        float bend = t0 <= 0.0 ? 2.0 + cloud.lit.w : 1.0, last = 0.0;
-        for (float k = 0.0; k < STEPS && through > 0.015; k++) {
-            float t = mix(t0, t1, pow((k + 0.5) / STEPS, bend)), next = pow((k + 1.0) / STEPS, bend), part = (next - last) * (t1 - t0) * far;
-            vec3 at = way * t - middle;
-            float d = density(at, i, r, 1.0), close = cloud.lit.w * (1.0 - smoothstep(120.0, 420.0, t * far));
-            last = next;
-            if (d <= 0.0) continue;
-            if (close > 0.0) d *= mix(1.0, 0.25 + 8.0 * wisp(at, t * far), close);
-            float left = exp(-d * thick * part);
-            veil += through * (1.0 - left) * (1.0 - faint * exp(-t * far / 17000.0));      // the haze between here and there
-            through *= left;
-        }
-    }
-    return through + veil;
 }
 
 void main() {
@@ -70,8 +34,6 @@ void main() {
     v_round = in_round;
     v_state = in_state;
     v_what = in_what;
-    v_left = pc.right.w > 0.0 ? left_by_clouds(in_what.y == 0u || in_what.y == 6u ? in_a : 0.5 * (in_a + in_b)) : 1.0;
-    if (v_left < 0.01) { gl_Position = vec4(-2.0, -2.0, 0.0, 1.0); return; }
     vec3 from = in_a, to = in_b;
     float ra = in_round.x, rb = in_round.y, margin = 1.5 / pc.target.z;
     if (in_what.y == 0u || in_what.y == 4u) {   // smoke and flames are never thinner than two pixels: far away a trail would fall into dashes

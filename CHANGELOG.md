@@ -18,7 +18,8 @@
   as hair-thin gaps between tiles. They are now put where they belong.
 - With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as
   volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
-  to fly into and out of. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
+  to fly into and out of. Smoke, missile trails, explosions and afterburners in or behind a cloud are
+  hidden by as much of it as lies in front of them. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
   core that cools to red, and lights smoke and missile trails. It also draws each afterburner as one
   slender flame that can be seen through, instead of a row of glowing discs; from straight behind one looks
   at the ring of flames that burns deep in the nozzle. It lights up, streams and goes out, and follows the

@@ -6,12 +6,12 @@ layout(location = 1) flat in vec3 v_b;          // others: both ends
 layout(location = 2) flat in vec2 v_round;
 layout(location = 3) flat in vec3 v_state;      // heat, how solid, seconds; of a spark: how far out of focus
 layout(location = 4) flat in uvec2 v_what;      // a number of its own; 0 smoke, 1 oil, 2 a spark, 3 a spike, 4 a flame, 5 a strand of oil, 6 light
-layout(location = 5) flat in float v_left;      // how much of it the clouds let through
 layout(location = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_hides;     // how much of what is behind it this takes away
 layout(set = 0, binding = 0) uniform sampler2D solid;   // the scene's depth
 layout(set = 1, binding = 0) uniform sampler3D noise;   // r: billows, gba: finer and finer cells
-layout(set = 3, binding = 0) uniform sampler2D clouds;  // their light, and how much of the scene still shows through
+layout(set = 3, binding = 0) uniform sampler2D way;     // how far one sees into the clouds
+layout(set = 4, binding = 0) uniform sampler2D clouds;
 layout(push_constant) uniform PC {
     vec4 target;    // 2 / size of the target, its pixels for one of the game's
     vec4 lens;      // focal lengths, middle of the picture
@@ -19,6 +19,9 @@ layout(push_constant) uniform PC {
     vec4 sun;       // direction to the sun: right, down, ahead; w: how bright the day is
 } pc;
 #include "sea.glsl"
+#include "cloud_way.glsl"
+
+vec4 before;        // from clouds_before
 
 // What is left of a colour from so far away.
 vec3 through_haze(vec3 col, vec3 dir, float far, float ahead) {
@@ -208,7 +211,7 @@ vec3 spark(vec3 v, float behind) {
     if (q <= 0.0) discard;
     float light = 0.75 * exp(2.0 * hot + mix(-0.5, 0.7, own)) * v_state.y * r / wide * pow(q, mix(3.0, 0.35, blur))
                 * mix(1.0, (0.8 + 0.4 * d) * inversesqrt(1.0 + most), blur);
-    return 1.0 - exp(-light * v_left * clear_after(t * length(v)) * vec3(1.0, mix(0.18, mix(0.24, 0.32, blur), hot), mix(0.018, 0.035, hot)));
+    return 1.0 - exp(-light * before.a * clear_after(t * length(v)) * vec3(1.0, mix(0.18, mix(0.24, 0.32, blur), hot), mix(0.018, 0.035, hot)));
 }
 
 vec4 line(vec3 v, float behind) {
@@ -275,6 +278,9 @@ void main() {
     vec3 v = vec3((gl_FragCoord.xy / pc.target.z - pc.lens.zw) / pc.lens.xy, 1.0);      // t * v is a place t ahead
     float behind = 1.0 / (4.92 * nearness(max(texelFetch(solid, ivec2(gl_FragCoord.xy), 0).r, 0.0))), falls = -dot(v, sea.rise.xyz);
     if (sea.eye.w > 0.0 && falls > 0.0) behind = min(behind, max(sea.eye.z, 0.0) / falls);     // far away the sea has no depth of its own
+    vec2 xy = gl_FragCoord.xy / pc.target.z;
+    before = clouds_before(way, clouds, 0.5 * xy * pc.target.xy, v_what.y == 0u || v_what.y == 6u ? v_a.z : 0.5 * (v_a.z + v_b.z), haze_there(xy));
+    if (before.a < 0.004) discard;
     if (v_what.y == 2u) {
         out_color = vec4(spark(v, behind), 0.0);
         out_hides = out_color;
@@ -282,10 +288,6 @@ void main() {
     }
     out_color = v_what.y == 0u ? smoke(v, behind) : v_what.y == 3u ? spike(v, behind) : v_what.y == 4u ? flame(v, behind)
               : v_what.y == 6u ? shine(v, behind) : line(v, behind);
-    if (v_left < 0.995) {                           // the clouds are in the picture already: what is in one or behind it takes on its colour
-        vec2 size = vec2(textureSize(clouds, 0)), at = gl_FragCoord.xy / pc.target.z * 0.5 * pc.target.xy * size;
-        vec4 all = textureLod(clouds, (floor(at - 0.5) + 1.0) / size, 0.0);     // of four pixels, whose steps begin at different places
-        out_color.rgb = mix(out_color.rgb, all.rgb / max(1.0 - all.a, 1e-3) * out_color.a, min(1.0 - v_left, 1.0 - all.a));
-    }
+    if (before.a < 1.0) out_color = vec4(min(out_color.rgb, 1.0) * before.a + before.rgb * out_color.a, out_color.a) * covers(before.a);
     out_hides = out_color.aaaa;
 }

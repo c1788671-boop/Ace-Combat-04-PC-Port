@@ -1,4 +1,4 @@
-// How dense a cloud is, shared by cloud.frag and puff.vert.  Needs sampler3D noise: r: billows, gba: finer and finer cells.
+// How dense a cloud is, shared by cloud.frag and cloud_way.frag.  Needs sampler3D noise: r: billows, gba: finer and finer cells.
 #include "cloud.glsl"
 
 const float FULL_WIDE = 0.66, FULL_HIGH = 0.56;         // the card's picture leaves its corners empty

@@ -408,6 +408,28 @@ General fixes that AC4 exposed:
   what `0x4104D4` points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is
   behind you, and paints light and shadow over it as the way you look asks for; what would not be seen it leaves out.
   Taken from that picture, as at first, the colour of the lit side jumped when one of the two was left out.
+  Smoke, trails and fire of the game (far away mere lines and points), the flames of engines and the smoke of wrecks are
+  drawn after the clouds, and would show as if there were none. So `cloud_way.frag` walks along the line of sight of each of
+  the game's pixels once more, without light and past everything solid, as far as the farthest of these things
+  (`farthest_effect`), in steps that grow with the distance. Clouds overlap, so it goes through all of them at once: one after
+  the other, what the second hides was put behind the first, and a hit in the middle of a bank of clouds showed twice as
+  much as it should. How much is left of a thing the farther away it is, it keeps as
+  five points with straight lines between them; of six, that one goes which the line misses least. Each has 12 bits for the
+  root of its distance and 8 for what is hidden from one to the next. `clouds_before` (`cloud_way.glsl`) reads the four
+  pixels around a place, each by itself, as they may look through different clouds, and gives what is left there of a thing
+  so far away, and the light of the clouds in front of it, which it takes from the picture of `cloud.frag` wherever nothing
+  solid hides them. Smoke takes on that light and covers what is behind it as before: if it only got thinner, many layers of
+  it behind a thin cloud would still cover everything. Light that is added is only dimmed. With fire and trails in clouds
+  this is off by 3 of 255 levels on average, and by less than 14 in 99 of 100 places, against a walk with sixteen times as
+  many steps. It costs 0.3 to 0.7 ms at 4x, inside three thin clouds at once 1.5 ms, and nothing where no cloud can be in
+  front of any of it (`cloud_near`). The number of steps is limited, or a step lost in rounding would keep it from ever
+  ending. Points in an array came out wrong with a driver, so `note` works on whole vectors.
+  The game draws its explosions nearer than they are, so that no aircraft hides its own: `func_001F1678` leaves a stored depth
+  (24 bits) as it is up to 4000, adds a quarter to it from 10000 on, and in between `z * (z - 4000) / 24000`; with the
+  cameras 3 and 24 (the byte 0x62594 after what `0x4106B4` points to) it adds half. At 1500 m that makes 270 m, and a cloud
+  right before an explosion did not hide it. For the clouds `drawn_nearer` and `depth_before` take it back, for all that is
+  on the sheet of pictures at block 0x3000 of the video memory. The dust that a hit raises from the ground is moved as well,
+  but shares its sheet with smoke that is not, so it is hidden as if it were that much nearer.
 - **The weather** is one function of the game (`func_0019FFF0`) and goes by the number of the map, the byte at
   `0x29F377`. On 8 (Crowne Beach, mission 9) and 28 it draws 280 lines of rain around the camera, all in one
   command (`falling_rain`); they fade out between 0.8 and 1.0 times the height of the clouds, which is at +0xC4
@@ -694,10 +716,7 @@ General fixes that AC4 exposed:
   their length are thinner there, and `ps2_wreck_puffs` adds up how much of its own smoke lies before a wreck, more than
   25 m before it, and thins that until it hides a third at most. From ahead, from the side and for everything else behind
   it the trail stays as black as it is.
-  Clouds are laid over the solid scene before smoke is drawn, so smoke and fire in a cloud, or behind it, showed as if
-  there were none. `puff.vert` therefore walks through the clouds as far as each puff (`left_by_clouds`, 16 steps with the
-  density of `cloud_body.glsl`), and `puff.frag` gives it the colour that the clouds have there, by as much as they cover.
-  It costs 0.05 ms. The game's own sprites of smoke and fire still shine through clouds.
+  Clouds hide it like the game's own smoke and fire (`clouds_before`, see Clouds).
   None is drawn thinner than two pixels, and folds finer than a pixel give way to their mean, or a trail far away falls
   apart into dots. Oil runs from the tears and holes and off the rear edges of wings and tail (`rear_of`), where no
   smoke hides it: strands of up to 27 m on a fighter, which end in a row of drops. Half of what draws them out acts at

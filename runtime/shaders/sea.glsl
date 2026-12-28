@@ -93,6 +93,8 @@ vec3 haze_along(vec3 v) {
     return mix(mix(sea.haze[i].rgb, sea.haze[i + 1].rgb, at - float(i)), sea.fog.rgb, smoothstep(0.09, 0.16, -up));
 }
 
+vec3 haze_there(vec2 xy) { return sea.reach.w > 0.0 ? haze_along(normalize(look(xy))) : sea.fog.rgb; }
+
 // Foam lies on the water in a pattern that stays where it is, torn on every scale from 1.4 m down.
 // p: where, in metres.  much: how much of it comes through there.  foot: metres one pixel covers; what is smaller than that no
 // longer tears the foam but thins it.  x: much, torn: foam above 0.  y: how soft its edge has to be.  z: how much light falls on it.

@@ -12,8 +12,9 @@ layout(location = 0, index = 1) out vec4 out_blend;
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(set = 1, binding = 0) uniform sampler2D dsttex;
-layout(set = 3, binding = 0) uniform sampler2D clutrt;   // render target holding a CLUT,
-                                                         // a palette, or the next mip level
+layout(set = 3, binding = 0) uniform sampler2D clutrt;   // render target holding a CLUT, a palette, the next
+                                                         // mip level, or how far one sees into the clouds
+layout(set = 4, binding = 0) uniform sampler2D clouds;
 
 layout(push_constant) uniform PC {
     vec2  inv_size;
@@ -34,6 +35,7 @@ layout(push_constant) uniform PC {
 } pc;
 
 #include "sea.glsl"
+#include "cloud_way.glsl"
 
 const uint RUV_SPRITE = 1u << 29;
 const uint RUV_CLAMP  = 1u << 30;
@@ -302,6 +304,14 @@ vec4 craft(vec4 c, vec3 paint) {
 
 #include "wreck.glsl"
 
+// The depth a thing would have had if the game did not draw it nearer than it is, see drawn_nearer in ps2_video.c.
+float depth_before(float z, uint nearer) {
+    z *= 16777215.0;
+    if (nearer == 1u) z = min(z, max(0.8 * z, sqrt(1e8 + 24000.0 * z) - 1e4));
+    if (nearer == 2u) z /= 1.5;
+    return z / 16777215.0;
+}
+
 void main() {
     out_blend = vec4(1.0);
     /* GS texels per pixel, taken here before anything can discard: a
@@ -514,6 +524,16 @@ void main() {
         if (afonly ? pass : (!pass && afkeep)) discard;
     }
 
+    if ((pc.flags.w & 48u) != 0u) {     // the clouds are in the picture already
+        vec2 xy = gl_FragCoord.xy / pc.scale;
+        float z = depth_before(gl_FragCoord.z, pc.flags.w >> 6);
+        vec4 before = clouds_before(clutrt, clouds, xy / vec2(textureSize(clutrt, 0)), z <= SKY ? 1e6 : 1.0 / (4.92 * nearness(z)), haze_there(xy));
+        if ((pc.flags.w & 32u) != 0u) solid *= before.a;    // light
+        else if (before.a < 1.0) {                          // smoke
+            solid *= covers(before.a);
+            c.rgb = min(c.rgb, 1.0) * before.a + before.rgb;
+        }
+    }
     out_blend = vec4(0.0, 0.0, 0.0, solid * ((pc.flags.w & 8u) != 0u ? 1.0 : clamp(max(c.a, water), 0.0, 1.0)));
     if (fba) c.a = max(c.a, 1.0);
     out_color = clamp(c, vec4(0.0), vec4(2.0));
