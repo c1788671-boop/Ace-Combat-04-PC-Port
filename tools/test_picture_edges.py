@@ -84,7 +84,7 @@ static void hand_over(void) {
 
 int main(void) {
     for (rt_scale = 2; rt_scale <= 8; rt_scale++) for (int split = 0; split < 2; split++) {
-        const double s = rt_scale, covered = (rt_scale / 2 + 0.5) / s;      /* the middle of the first column that is not left of the game's view */
+        const double s = rt_scale, covered = (ceil(0.875 * s - 0.5) + 0.5) / s;     /* the middle of the first column where even the ground right before the camera is drawn */
         double u, v;
         rep_ndraws = rep_nverts = 0;
         whole_picture(0);
@@ -93,13 +93,13 @@ int main(void) {
         for (u32 i = 0; i < 512 * rt_scale; i++) {
             const double x = (i + 0.5) / s, from = split && x >= 256 ? 256 : 0;
             looks(x, 200, &u, &v);
-            CHECK(u >= from + covered - 1e-4, "%ux%s: column %u looks at %.4f, which the game leaves out", rt_scale, split ? ", split" : "", i, u);
+            CHECK(u >= from + 0.875 - 1e-4, "%ux%s: column %u looks at %.4f, which the game leaves out", rt_scale, split ? ", split" : "", i, u);
             CHECK(fabs(u - fmin(fmax(x, from + covered), 511.5)) < 0.05, "%ux%s: column %u looks at %.4f", rt_scale, split ? ", split" : "", i, u);
         }
         for (u32 i = 0; i < 448 * rt_scale; i++) {
             const double y = (i + 0.5) / s;
             looks(100, y, &u, &v);
-            CHECK(v >= covered - 1e-4, "%ux: row %u looks at %.4f, which the game leaves out", rt_scale, i, v);
+            CHECK(v >= 0.875 - 1e-4, "%ux: row %u looks at %.4f, which the game leaves out", rt_scale, i, v);
             CHECK(fabs(v - fmin(fmax(y - 0.5, covered), 447)) < 0.05, "%ux: row %u looks at %.4f", rt_scale, i, v);
         }
     }

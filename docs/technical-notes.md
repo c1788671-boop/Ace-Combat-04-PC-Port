@@ -260,12 +260,14 @@ General fixes that AC4 exposed:
   columns. A sprite is held inside of its own texels, so that the finer pixels of a higher internal resolution do not
   take up what lies beside it. At the edge of a strip this showed its last column twice, and a line ran down the
   picture. Where the next strip goes on, one texel more is allowed now.
-- **the half pixel before the view** (`ps2_video.c` `cover_first_half`): the PS2 takes a pixel at its middle, and AC4
-  cuts off its view there, at 0.5 across and down. A higher internal resolution has finer pixels before that, at 4x two
+- **the pixel before the view** (`ps2_video.c` `cover_first_half`): the PS2 takes a pixel at its middle, and AC4 cuts
+  off its view there, at 0.5 across and down. A higher internal resolution has finer pixels before that, at 4x two
   columns and two rows. The cockpit and the ground close by, which the game itself cuts off, left them open, and what
-  lies behind showed as a line at the left, at the top, and where the second view of a split screen begins. The copy
-  that brings the finished picture to the display now repeats the first covered column and row there; nothing changes
-  at 1x. `tools/test_picture_edges.py` runs these functions on the strips of such a copy at 2x to 8x.
+  lies behind showed as a line at the left, at the top, and where the second view of a split screen begins. The ground
+  right before the camera, as after a crash, begins up to 3/8 of a pixel later still, which left a third column open
+  at 4x. The copy that brings the finished picture to the display now repeats the first column and row there that lie
+  7/8 of a pixel or more from the edge; nothing changes at 1x. `tools/test_picture_edges.py` runs these functions on
+  the strips of such a copy at 2x to 8x.
 - **PSMT8H indices from a render target** (`ps2_gs.c` `index_rt`/`clut_palette_texture`,
   gs.frag `flags.y` bit 1): in flight AC4 remaps the back buffer's alpha through a CLUT
   (TEX0 tbp 0, PSMT8H, FBMSK 00FFFFFF; entries `0x80 - i` below 128) and then blends its

@@ -2906,12 +2906,14 @@ static void snap_sprite_rows(ps2_vk_vertex *out) {
     }
 }
 
-/* The PS2 takes a pixel at its middle, and there the game ends its view.  Of the finer pixels, those in the half
-   before that show what lies behind the cockpit and the near ground: a line down the left of the picture, one along
-   the top, and one where the second view of a split screen begins.  So where a whole picture is copied to the
-   screen, the first column and the first row that are covered stand for those before them. */
+/* The PS2 takes a pixel at its middle, and there the game ends its view; the ground right before the camera ends up to
+   3/8 of a pixel later still.  Of the finer pixels, those before that show what lies behind the cockpit and the near
+   ground: a line down the left of the picture, one along the top, and one where the second view of a split screen
+   begins.  So where a whole picture is copied to the screen, the first column and the first row that are surely covered
+   stand for those before them. */
 static void cover_first_half(ps2_vk_vertex *out) {
-    const s32 first = (s32)((16u * (rt_scale / 2u) + 8u + rt_scale - 1u) / rt_scale);     /* the middle of the first covered one, in sixteenths */
+    const u32 column = (14u * rt_scale + 7u) / 16u;         /* the first one with its middle 7/8 of a pixel or more from the edge */
+    const s32 first = (s32)((16u * column + 8u + rt_scale - 1u) / rt_scale);        /* that middle, in sixteenths */
     s32 second = -1;            /* where the second view begins */
     for (u32 i = 0; i < rep_ndraws && second < 0; i++) {
         const vk_draw *d = &rep_draws[i];

@@ -91,10 +91,11 @@ vec3 on_edges(vec3 c, vec2 uv, float z, float seen) {
     float q = nearness(z);
     if (z <= SKY || q > 0.04 || q < 0.003) return c;        // between the cockpit and 70 metres
     vec2 wide = 0.4 * sea.view.z * vec2(1.0, pc.area.z) / vec2(textureSize(depth, 0)), to = vec2(0.0);
+    vec2 first = vec2(pc.left, 0.0) + (floor(0.875 * sea.view.z) + 0.5) / vec2(textureSize(depth, 0));      // the ground right before the camera leaves those before open
     float open = 0.0;
     for (int i = 0; i < 8; i++) {
         vec2 way = vec2(cos(0.785398 * float(i)), sin(0.785398 * float(i)));
-        float there = nearness(textureLod(depth, clamp(uv + way * wide, vec2(pc.left, 0.0), pc.area.xy), 0.0).r);
+        float there = nearness(textureLod(depth, clamp(uv + way * wide, first, pc.area.xy), 0.0).r);
         float off = 1.0 - smoothstep(0.35, 0.7, max(there, 0.0) / q);
         to += off * way;
         open += off;
