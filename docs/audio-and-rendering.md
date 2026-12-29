@@ -9,13 +9,10 @@ had subsequently been overwritten in IOP RAM. The records held addresses,
 not owned copies, so playback could decode unrelated bank data or repeat newer
 data.
 
-Every new IOP read now invalidates queued descriptions whose byte ranges
-overlap it, including active references. A stream ignores transfers larger
-than one ring buffer. Disjoint refills keep their original order. The corrected
-startup queues only the current 131072-byte music buffer, age one field, and
-reports zero stream underruns. Tests cover this sequence, partial overlaps,
-oversized transfers, active-reference invalidation, final-block draining,
-stereo routing and volume.
+Every new IOP read now spoils what lay in the buffers it touches, and only a
+read that begins where a ring buffer does and fits it counts as a block of a
+stream. (Until 28 December 2026 this was a queue of reads in their order; see
+"Music without holes".)
 
 Waveforms were captured through SDL's dummy audio driver, avoiding playback
 through the speakers. On 2026-10-14 the user confirmed normal startup audio
@@ -25,8 +22,33 @@ Normal shutdown stops the audio callback before video teardown and final
 `_exit`, also finalizing diagnostic WAV headers. Optional `PS2_AUDIO_WAV=PATH`
 plus `PS2_AUDIO_STEMS=1` writes cumulative stereo 48-kHz signed-16 raw taps:
 `.spu2.s16` after SPU2, `.vag.s16` after adding VAG, `.adma.s16` after adding
-AutoDMA. Local game audio is excluded from Git. `PS2_AC4_AUDIO_TRACE=1` reports
-queued metadata at stream begin; `PS2_SPU2_TRACE=1` also reports keyed voices.
+AutoDMA. Local game audio is excluded from Git. `PS2_SPU2_TRACE=1` reports
+keyed voices.
+
+## Music without holes
+
+Music and speech stopped for 30 to 40 ms every 2.6 s in menus and in flight, and
+for 60 to 70 ms in films: at every change of a 64 KB buffer. Behind engines and
+guns it was hardly heard, in a menu or a briefing clearly. A recording of the
+program's output showed holes that were whole blocks of the sound card long, so
+the stream did not run dry: it was paused.
+
+The game sends the module a play-enable mask with every call. It clears a
+channel's bit from the moment it asks the disc for the next block until that has
+arrived, two of its frames later at best. The replacement took a cleared bit for
+"stop". The module's `VagCtrl` turns it into "stop at the end of this buffer",
+and takes that back when the bit returns; on a console the block always arrives
+in time. `ps2_hle_ac4.c` now keeps the module's three states.
+
+A second fault came to light in the same place. A tune that repeats is sent again
+while its last blocks still play, and the module lets it wait for their end
+(`next_vag_param`). The replacement began it at once: the end of the tune was cut
+off and a piece of it repeated. Now it waits, and the two join without a gap.
+
+`tools/test_ac4_audio.py` plays whole tunes to the real code with a model of the
+game's music manager and its disc queue. Every ADPCM block has a number, so a
+hole, a repeat or a jump shows. With the code from before, the same model gives
+the holes of the recording.
 
 ## Movie sound pacing (#5)
 

@@ -28,6 +28,7 @@
 #include "ps2_sfx.h"
 #include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <time.h>
 
 u64  ps2_kernel_vblank_count(void);
@@ -429,54 +430,53 @@ void ps2_ac4_sfx_field(void) {
      R[1+i] bytes played per voice   R[5+i] status (1 idle, 32/64 playing)
      R[9+i] next IOP buffer -- every change makes the EE read another block.
 
-   Here the IOP side is native: reads into a channel's buffers are queued as
-   they land, and the audio callback decodes the ADPCM from IOP RAM, resampled
-   by the pitch, mixing it over the SPU2 output.  Using a buffer up advances
-   R[9+i]; reaching the length makes the channel idle again. */
+   The EE clears a channel's mask bit while its next block is still being read,
+   which happens at every change of buffer.  That does not silence the channel:
+   it plays on, and stops at the end of its buffer unless the bit is back by
+   then.  A stream that begins while the channel plays waits for the end of the
+   one before (next_vag_param), so that a tune joins its repeat without a gap.
+
+   Here the IOP side is native: the audio callback decodes the ADPCM from IOP
+   RAM, resampled by the pitch, mixing it over the SPU2 output. */
 
 #define VAG_CHANNELS    6
 #define VAG_IOP_CHANS   4
+#define VAG_BUFFERS     3u
 #define VAG_BUF_BYTES   0x000C01C0u
 #define VAG_SECTOR      2048u
 #define VAG_ST_IDLE     1u
 #define VAG_ST_PLAY     32u
 #define VAG_ST_DONE     64u     /* the EE has sent the last block */
-#define VAG_FILLS       64
 #define VAG_OUT_RATE    48000u
 
-typedef struct {
-    u32 addr, size;     /* IOP physical address, bytes */
-    u64 field;
-    u64 order;         /* refills in one field still have a strict order */
-    int used;
-} vag_fill;
+enum { VAG_STOPPED, VAG_RUNS, VAG_LAST };   /* VAG_LAST: to the end of this buffer */
 
 typedef struct {
-    s16 blk[28];
-    int have, idx, s1, s2;
-    s16 prev, cur;
-} vag_voice;
+    u32 ee;                 /* the EE's channel: whose buffers */
+    u32 length, pitch;      /* bytes per voice; 4096 = 48 kHz */
+    int nch;
+} vag_stream;
 
 typedef struct {
     u32 status;
-    int finished;           /* the audio thread ended it; logged by the RPC */
-    int ee_ch, nch;
-    u32 region, region_size, buf_size;
-    u32 length, played;     /* bytes per voice */
-    u32 pitch, phase;       /* 4096 = 48 kHz; 16.16 phase */
-    u32 next_buf;           /* R[9+i] */
-    int fill;               /* index into vag_fills, -1 for none */
-    u32 pos;                /* bytes per voice into the current fill */
-    vag_voice v[2];
+    int enable;             /* VAG_STOPPED, VAG_RUNS, VAG_LAST */
+    vag_stream now, queued;
+    int waiting, queued_enable;     /* `queued` begins where `now` ends */
+    u32 cur, next;          /* the buffer that plays and the one after it, R[9+i] */
+    u32 pos, played;        /* bytes per voice: into the buffer, of the stream */
+    u32 phase;              /* 16.16 */
+    s16 pcm[2][28];
+    int idx, s1[2], s2[2];
+    s16 before[2], after[2];
+    int dry;                /* it waits for a block that is late */
+    u32 finished, finished_ee;      /* ended by the audio thread after so many bytes; the RPC logs it */
 } vag_chan;
 
 static pthread_mutex_t vag_lock = PTHREAD_MUTEX_INITIALIZER;
 static vag_chan vag[VAG_IOP_CHANS];
-static vag_fill vag_fills[VAG_FILLS];
+static u8 vag_full[VAG_CHANNELS][VAG_BUFFERS];  /* holds a block that has not been played */
 static u32 vag_base;            /* IOP physical */
-static u32 vag_enable_mask = 0x3Fu;
 static u64 vag_calls, vag_starts, vag_samples, vag_underruns;
-static u64 vag_fill_order;
 /* VagAllInit receives the four starting voice numbers, on SPU2 core 1.
    SOUND.IRX's attribute commands control these same voices (volume/fades). */
 static u32 vag_spu_voice[VAG_IOP_CHANS];
@@ -485,110 +485,70 @@ static int vag_iop(u32 ee_ch) {
     return ee_ch == 4 ? 2 : ee_ch == 5 ? 3 : (int)ee_ch;
 }
 
-static void vag_region(u32 ee, u32 *base, u32 *size, u32 *buf) {
-    if (ee < 2) {
-        *buf = 0x20000u;
-        *base = vag_base + 0x180u + ee * 0x60000u;
-    } else {
-        *buf = 0x10000u;
-        *base = vag_base + 0x180u + (ee - 2u) * 0x30000u;
-    }
-    *size = *buf * 3u;
-}
-
-static int vag_in(const vag_chan *c, u32 a) {
-    return a >= c->region && a < c->region + c->region_size;
-}
-
-/* drop every queued block of this channel's buffers older than `before` */
-static void vag_drop(vag_chan *c, u64 before) {
-    for (int k = 0; k < VAG_FILLS; k++)
-        if (!vag_fills[k].used && vag_fills[k].size && vag_in(c, vag_fills[k].addr)
-            && vag_fills[k].field < before)
-            vag_fills[k].used = 1;
-    c->fill = -1;
-    c->pos = 0;
-}
-
-static int vag_next_fill(const vag_chan *c) {
-    int best = -1;
-    for (int k = 0; k < VAG_FILLS; k++) {
-        const vag_fill *f = &vag_fills[k];
-        if (f->used || !f->size || f->size > c->buf_size || !vag_in(c, f->addr)) continue;
-        if (best < 0 || f->order < vag_fills[best].order)
-            best = k;
-    }
-    return best;
+static u32 vag_buffer(u32 ee, u32 k, u32 *size) {
+    *size = ee < 2 ? 0x20000u : 0x10000u;
+    return vag_base + 0x180u + (ee < 2 ? ee * 0x60000u : (ee - 2u) * 0x30000u) + k * *size;
 }
 
 /* sceCdReadIOPm landed `size` bytes at IOP address `addr` */
 void ps2_ac4_iop_fill(u32 addr, u32 size) {
-    int slot = -1;
     addr &= PS2_IOP_RAM_SIZE - 1u;
     if (!vag_base || !size) return;
     pthread_mutex_lock(&vag_lock);
-    /* These notifications include sound-bank staging reads as well as VAG
-       buffers. A record describes bytes still resident in IOP RAM, not an
-       owned copy. Reusing any part of that memory invalidates its old record;
-       otherwise first menu playback decodes stale bank transfers as music. */
-    for (int k = 0; k < VAG_FILLS; k++) {
-        vag_fill *f = &vag_fills[k];
-        if (!f->used && f->size && (u64)addr < (u64)f->addr + f->size
-            && (u64)f->addr < (u64)addr + size) {
-            f->used = 1;
-            for (int i = 0; i < VAG_IOP_CHANS; i++)
-                if (vag[i].fill == k) { vag[i].fill = -1; vag[i].pos = 0; }
+    /* The EE also reads sound banks through this memory.  Only what begins where
+       a buffer does and fits it is a block; anything else that touches a buffer
+       spoils the block in it. */
+    for (u32 ee = 0; ee < VAG_CHANNELS; ee++)
+        for (u32 k = 0; k < VAG_BUFFERS; k++) {
+            u32 room, at = vag_buffer(ee, k, &room);
+            if ((u64)addr < (u64)at + room && (u64)at < (u64)addr + size)
+                vag_full[ee][k] = addr == at && size <= room;
         }
-    }
-    for (int k = 0; k < VAG_FILLS; k++)
-        if (vag_fills[k].used || !vag_fills[k].size) { slot = k; break; }
-    if (slot < 0) slot = 0;
-    vag_fills[slot].addr = addr;
-    vag_fills[slot].size = size;
-    vag_fills[slot].field = ps2_kernel_vblank_count();
-    vag_fills[slot].order = ++vag_fill_order;
-    vag_fills[slot].used = 0;
     pthread_mutex_unlock(&vag_lock);
 }
 
-static void vag_finish(vag_chan *c) {
-    /* runs on the audio thread: no logging here, vag_rpc reports it */
-    c->finished = 1;
-    c->status = VAG_ST_IDLE;
-    vag_drop(c, ~0ull);
+static void vag_next_buffer(vag_chan *c) {
+    c->cur = c->next;
+    c->next = (c->next + 1u) % VAG_BUFFERS;
+    c->pos = 0;
 }
 
-static int vag_sample(vag_chan *c, int voice, s16 *out) {
-    vag_voice *v = &c->v[voice];
-    if (v->idx >= v->have) {
-        const vag_fill *f;
-        u32 sector, off, a;
-        u8 blk[16];
-        if (c->fill >= 0 && c->pos >= vag_fills[c->fill].size / (u32)c->nch) {
-            vag_fills[c->fill].used = 1;
-            c->fill = -1;
-            c->pos = 0;
-            c->next_buf = (c->next_buf + 1u) % 3u;
-        }
-        if (c->fill < 0) {
-            c->fill = vag_next_fill(c);
-            if (c->fill < 0) return 0;
-        }
-        f = &vag_fills[c->fill];
-        sector = c->pos / VAG_SECTOR;
-        off = c->pos % VAG_SECTOR;
-        a = f->addr + sector * VAG_SECTOR * (u32)c->nch
-            + (u32)voice * VAG_SECTOR + off;
-        ps2_get_mem(blk, PS2_IOP_RAM_BASE + (a & (PS2_IOP_RAM_SIZE - 1u)), 16);
-        ps2_spu2_decode_block(blk, v->blk, &v->s1, &v->s2, NULL);
-        v->have = 28;
-        v->idx = 0;
-        if (voice == c->nch - 1) {
-            c->pos += 16;
-            c->played += 16;
-        }
+/* The next 28 samples of every voice; 0 if there are none to play. */
+static int vag_block(vag_chan *c) {
+    u32 room, at = vag_buffer(c->now.ee, c->cur, &room);
+    int over = c->played >= c->now.length;      /* and its last samples have sounded */
+    if (over || c->pos >= room / (u32)c->now.nch) {
+        vag_full[c->now.ee][c->cur] = 0;
+        vag_next_buffer(c);
+        if (over) {
+            /* on the audio thread: no logging here, vag_rpc reports it */
+            c->finished = c->played;
+            c->finished_ee = c->now.ee;
+            c->played = 0;
+            c->status = c->waiting ? VAG_ST_PLAY : VAG_ST_IDLE;
+            if (!c->waiting) return 0;
+            c->now = c->queued;
+            c->enable = c->queued_enable;
+            c->waiting = 0;
+            memset(c->s1, 0, sizeof c->s1);
+            memset(c->s2, 0, sizeof c->s2);
+        } else if (c->enable == VAG_LAST) c->enable = VAG_STOPPED;
+        at = vag_buffer(c->now.ee, c->cur, &room);
     }
-    *out = v->blk[v->idx++];
+    if (c->enable == VAG_STOPPED || !vag_full[c->now.ee][c->cur]) {
+        if (c->played && !c->dry) { c->dry = 1; vag_underruns++; }
+        return 0;
+    }
+    c->dry = 0;
+    at += c->pos / VAG_SECTOR * VAG_SECTOR * (u32)c->now.nch + c->pos % VAG_SECTOR;
+    for (int v = 0; v < c->now.nch; v++) {
+        u8 blk[16];
+        ps2_get_mem(blk, PS2_IOP_RAM_BASE + ((at + (u32)v * VAG_SECTOR) & (PS2_IOP_RAM_SIZE - 1u)), 16);
+        ps2_spu2_decode_block(blk, c->pcm[v], &c->s1[v], &c->s2[v], NULL);
+    }
+    c->idx = 0;
+    c->pos += 16;
+    c->played += 16;
     return 1;
 }
 
@@ -600,34 +560,27 @@ static s16 vag_clamp(int v) {
 static void vag_run(s16 *out, u32 n) {
     for (int i = 0; i < VAG_IOP_CHANS; i++) {
         vag_chan *c = &vag[i];
-        if (c->status != VAG_ST_PLAY && c->status != VAG_ST_DONE) continue;
-        if (!((vag_enable_mask >> c->ee_ch) & 1u)) continue;
         s16 vol[2][2] = {{0}};
-        for (int vo = 0; vo < c->nch; vo++)
-            ps2_spu2_voice_volume(vag_spu_voice[i] + (u32)vo, &vol[vo][0], &vol[vo][1]);
+        if (c->status == VAG_ST_IDLE) continue;
+        for (int v = 0; v < 2; v++)
+            ps2_spu2_voice_volume(vag_spu_voice[i] + (u32)v, &vol[v][0], &vol[v][1]);
         for (u32 k = 0; k < n; k++) {
-            c->phase += c->pitch << 4;          /* pitch/4096 in 16.16 */
+            c->phase += c->now.pitch << 4;      /* pitch/4096 in 16.16 */
             while (c->phase >= 0x10000u) {
                 c->phase -= 0x10000u;
-                /* played counts decoded ADPCM bytes, not consumed PCM. The
-                   final block still contains up to 27 samples to drain. */
-                if (c->played >= c->length && c->v[0].idx >= c->v[0].have) {
-                    vag_finish(c);
-                    goto next;
+                if (c->idx >= 28 && !vag_block(c)) goto next;
+                for (int v = 0; v < c->now.nch; v++) {
+                    c->before[v] = c->after[v];
+                    c->after[v] = c->pcm[v][c->idx];
                 }
-                for (int vo = 0; vo < c->nch; vo++) {
-                    s16 s;
-                    if (!vag_sample(c, vo, &s)) { vag_underruns++; goto next; }
-                    c->v[vo].prev = c->v[vo].cur;
-                    c->v[vo].cur = s;
-                }
+                c->idx++;
             }
             if (out) {
                 s64 f = c->phase;
-                int l = c->v[0].prev + (int)(((c->v[0].cur - c->v[0].prev) * f) >> 16);
+                int l = c->before[0] + (int)(((c->after[0] - c->before[0]) * f) >> 16);
                 int r = 0;
-                if (c->nch > 1)
-                    r = c->v[1].prev + (int)(((c->v[1].cur - c->v[1].prev) * f) >> 16);
+                if (c->now.nch > 1)
+                    r = c->before[1] + (int)(((c->after[1] - c->before[1]) * f) >> 16);
                 int ml = (int)(((s64)l * vol[0][0] + (s64)r * vol[1][0]) / 32768);
                 int mr = (int)(((s64)l * vol[0][1] + (s64)r * vol[1][1]) / 32768);
                 out[2 * k]     = vag_clamp(out[2 * k] + ml);
@@ -645,37 +598,44 @@ void ps2_ac4_vag_mix(s16 *out, u32 n) {
     pthread_mutex_unlock(&vag_lock);
 }
 
-static void vag_begin(u32 ee, u32 length, u32 nch, u32 pitch) {
+/* VagCtrl's first half, the play-enable mask */
+static void vag_mask(u32 mask) {
+    for (u32 ee = 0; ee < VAG_CHANNELS; ee++) {
+        vag_chan *c = &vag[vag_iop(ee)];
+        int on = (int)(mask >> ee & 1u);
+        if (c->status == VAG_ST_IDLE) c->enable = VAG_STOPPED;
+        else if (c->enable == VAG_RUNS) {
+            c->queued_enable = on ? VAG_RUNS : VAG_STOPPED;
+            if (!on) c->enable = VAG_LAST;
+        } else if (on) c->enable = VAG_RUNS;
+    }
+}
+
+/* 1 if it waits for the end of the stream before */
+static int vag_begin(u32 ee, u32 length, u32 nch, u32 pitch) {
     vag_chan *c = &vag[vag_iop(ee)];
-    u32 keep_next = c->next_buf;
-    memset(c, 0, sizeof *c);
-    c->ee_ch = (int)ee;
-    c->nch = nch == 2 ? 2 : 1;
-    vag_region(ee, &c->region, &c->region_size, &c->buf_size);
-    c->length = length;
-    c->pitch = pitch ? pitch : 4096u;
-    c->fill = -1;
-    /* the module moves to its next buffer when a stream begins */
-    c->next_buf = (keep_next + 1u) % 3u;
-    c->status = VAG_ST_PLAY;
-    if (getenv("PS2_AC4_AUDIO_TRACE"))
-        for (int k = 0; k < VAG_FILLS; k++) {
-            const vag_fill *f = &vag_fills[k];
-            if (!f->used && f->size && vag_in(c, f->addr)) {
-                u8 header[2];
-                ps2_get_mem(header, PS2_IOP_RAM_BASE+f->addr, sizeof header);
-                ps2_log("ac4-vag: ch%u queued addr=%06X size=%u age=%llu order=%llu header=%02X/%02X",
-                    ee,f->addr,f->size,(unsigned long long)(ps2_kernel_vblank_count()-f->field),
-                    (unsigned long long)f->order,header[0],header[1]);
-            }
-        }
+    vag_stream s = { ee, length, pitch ? pitch : 4096u, nch == 2 ? 2 : 1 };
     vag_starts++;
-    ps2_log("ac4-vag: ch%u begin, %u bytes a voice, %d voice(s), pitch %u",
-                ee, length, c->nch, c->pitch);
+    if (c->status != VAG_ST_IDLE) {
+        c->queued = s;
+        c->waiting = 1;
+        return 1;
+    }
+    /* the module moves to its next buffer when a stream begins: the EE has read
+       the first block into it, and nothing yet into the others */
+    *c = (vag_chan){ .status = VAG_ST_PLAY, .now = s, .next = c->next, .idx = 28,
+                     .finished = c->finished, .finished_ee = c->finished_ee };
+    vag_next_buffer(c);
+    for (u32 k = 0; k < VAG_BUFFERS; k++)
+        if (k != c->cur) vag_full[ee][k] = 0;
+    return 0;
 }
 
 static int vag_rpc(ps2_ctx *ctx, u32 fno, u32 send, int ssize,
                    u32 recv, int rsize) {
+    char said[16][96];      /* logged once the audio thread can go on */
+    int lines = 0;
+#define VAG_SAY(...) do { if (lines < 16) snprintf(said[lines++], sizeof said[0], __VA_ARGS__); } while (0)
     (void)ctx;
     vag_calls++;
     zero(recv, rsize);
@@ -687,16 +647,16 @@ static int vag_rpc(ps2_ctx *ctx, u32 fno, u32 send, int ssize,
         }
         pthread_mutex_lock(&vag_lock);
         memset(vag, 0, sizeof vag);
-        memset(vag_fills, 0, sizeof vag_fills);
+        memset(vag_full, 0, sizeof vag_full);
         for (int i = 0; i < VAG_IOP_CHANS; i++) {
             vag[i].status = VAG_ST_IDLE;
-            vag[i].next_buf = 1;
+            vag[i].next = 1;
             vag_spu_voice[i] = send && ssize >= 16 ? 24u + ps2_r32(send + 4u * (u32)i) : 48u;
         }
+        pthread_mutex_unlock(&vag_lock);
         ps2_log("ac4-vag: SPU voices %u/%u, %u/%u, %u, %u",
                 vag_spu_voice[0], vag_spu_voice[0] + 1, vag_spu_voice[1],
                 vag_spu_voice[1] + 1, vag_spu_voice[2], vag_spu_voice[3]);
-        pthread_mutex_unlock(&vag_lock);
         if (recv && rsize >= 52) {
             ps2_w32(recv, vag_base);
             for (int i = 0; i < VAG_IOP_CHANS; i++)
@@ -707,28 +667,31 @@ static int vag_rpc(ps2_ctx *ctx, u32 fno, u32 send, int ssize,
     pthread_mutex_lock(&vag_lock);
     if (send && ssize >= 8) {
         u32 n = ps2_r32(send);
-        vag_enable_mask = ps2_r32(send + 4);
+        vag_mask(ps2_r32(send + 4));
         for (u32 k = 0; k < n && 8 + 20 * (k + 1) <= (u32)ssize; k++) {
-            u32 c = send + 8 + 20 * k;
-            u32 cmd = ps2_r32(c), ee = ps2_r32(c + 4);
-            vag_chan *v;
+            u32 a = send + 8 + 20 * k;
+            u32 cmd = ps2_r32(a), ee = ps2_r32(a + 4);
+            vag_chan *c;
             if (ee >= VAG_CHANNELS) continue;
-            v = &vag[vag_iop(ee)];
+            c = &vag[vag_iop(ee)];
             switch (cmd) {
-            case 1: case 2:
-                vag_begin(ee, ps2_r32(c + 8), ps2_r32(c + 12), ps2_r32(c + 16));
+            case 1: case 2: {
+                u32 length = ps2_r32(a + 8), nch = ps2_r32(a + 12), pitch = ps2_r32(a + 16);
+                int later = vag_begin(ee, length, nch, pitch);
+                VAG_SAY("ac4-vag: ch%u begin, %u bytes a voice, %d voice(s), pitch %u%s", ee, length,
+                        nch == 2 ? 2 : 1, pitch, later ? ", after the one that plays" : "");
                 break;
+            }
             case 3:
-                ps2_log("ac4-vag: ch%u end (status %u, %u of %u bytes played)",
-                        ee, v->status, v->played, v->length);
-                if (v->status != VAG_ST_IDLE) {
-                    v->status = VAG_ST_IDLE;
-                    vag_drop(v, ps2_kernel_vblank_count());
-                }
+                VAG_SAY("ac4-vag: ch%u end (status %u, %u of %u bytes played)",
+                        ee, c->status, c->played, c->now.length);
+                c->status = VAG_ST_IDLE;
+                c->enable = VAG_STOPPED;
+                c->played = 0;
                 break;
             case 4:
-                ps2_log("ac4-vag: ch%u all data sent", ee);
-                if (v->status == VAG_ST_PLAY) v->status = VAG_ST_DONE;
+                VAG_SAY("ac4-vag: ch%u all data sent", ee);
+                if (c->status == VAG_ST_PLAY) c->status = VAG_ST_DONE;
                 break;
             }
         }
@@ -737,17 +700,18 @@ static int vag_rpc(ps2_ctx *ctx, u32 fno, u32 send, int ssize,
         vag_run(NULL, VAG_OUT_RATE / 60u);
     for (int i = 0; i < VAG_IOP_CHANS; i++)
         if (vag[i].finished) {
+            VAG_SAY("ac4-vag: ch%u finished after %u bytes a voice", vag[i].finished_ee, vag[i].finished);
             vag[i].finished = 0;
-            ps2_log("ac4-vag: ch%d finished after %u bytes a voice",
-                    vag[i].ee_ch, vag[i].played);
         }
     if (recv && rsize >= 52)
         for (int i = 0; i < VAG_IOP_CHANS; i++) {
             ps2_w32(recv + 4 + 4u * (u32)i, vag[i].played);
             ps2_w32(recv + 20 + 4u * (u32)i, vag[i].status);
-            ps2_w32(recv + 36 + 4u * (u32)i, vag[i].next_buf);
+            ps2_w32(recv + 36 + 4u * (u32)i, vag[i].next);
         }
     pthread_mutex_unlock(&vag_lock);
+    for (int i = 0; i < lines; i++) ps2_log("%s", said[i]);
+#undef VAG_SAY
     return 0;
 }
 
