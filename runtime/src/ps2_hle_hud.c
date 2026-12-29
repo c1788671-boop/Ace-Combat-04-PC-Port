@@ -20,6 +20,8 @@
 #define GAME_RULES (GAME_POINTERS - 0x554Cu)    /* a pointer; the byte at +0x25 is 2 while two fight each other */
 #define GAME_PIXEL (GAME_POINTERS - 0x7138u)    /* how high a pixel is against its width; 4 bytes before it, for the split screen */
 #define GAME_HUD 0x420670u                      /* what the parts share, see corner() */
+#define GAME_SHOWN 0x410AA0u                    /* pointers, one for each player; the byte at +0x72 is 0 while the radar shows, not the map */
+#define GAME_KEYS 0x29FFC0u                     /* 0x50 bytes for each player; from +0x40 on: which button a key of the flight is */
 
 enum { NONE, LEFT_TOP, RIGHT_TOP, LEFT_LOW, RIGHT_LOW, TOP, MIDDLE, NOSE, LADDER, COURSE, TARGET, WINDOW };
 
@@ -281,11 +283,39 @@ static int words_end(ps2_ctx *ctx, void *user) {
     return 0;
 }
 
+/* The map.  The PlayStation 2's buttons feel how hard they are pressed: while Square is held func_0015EAE0 shows the
+   map in place of the radar, a quarter of it around the aircraft, harder half of it, hardest all of it.  Other
+   controllers and the keyboard only know pressed or not, so there was nothing between the radar and the whole map.
+   Now each press goes one step on, and that stays: the radar, the quarter, the whole map, the radar again.  Two who
+   fight each other see their speed and altitude first, then the radar, then half the map: the game asks for those
+   with the same three.  How hard the buttons are pressed is read anew for every picture, so nothing else sees what is
+   written here. */
+#define MAP_KEY 13u
+static int map_button(ps2_ctx *ctx, void *user) {
+    static const u8 hard[] = { 0u, 0x40u, 0xFFu };
+    static struct { int step, down; } maps[2];
+    u32 n = ctx->r[5].uw[0], frame = ps2_r32(GAME_FRAME), pad, shown, button;
+    int down;
+    (void)user;
+    if (n > 1u || !there(frame) || !there(shown = ps2_r32(GAME_SHOWN + 4u * n))) return 0;
+    pad = frame + 0x210u + 0x50u * n;
+    if (ps2_r32(pad) - 5u > 1u) return 0;                       /* it has no buttons that feel */
+    button = ps2_r8(GAME_KEYS + 0x50u * n + 0x40u + MAP_KEY);
+    down = button < 32u && (ps2_r32(pad + 4u) >> button & 1u);
+    if (!ps2_r8(shown + 0x72u)) maps[n].step = 0;               /* a mission begins with the radar */
+    if (down && !maps[n].down && !(ps2_r32(frame) & 0x100u))    /* not in the pause menu */
+        maps[n].step = (maps[n].step + 1) % (int)sizeof hard;
+    maps[n].down = down;
+    ps2_w8(frame + 0x2D0u + 0x20u * n + 0x10u + MAP_KEY, hard[maps[n].step]);
+    return 0;
+}
+
 void ps2_hle_hud_attach(void) {
     static const char who[] = "ac4-hud";
     int ok = ps2_hook_before(0x001041E8u, packet, NULL, 0, who) > 0 && ps2_hook_before(0x00104250u, packet, NULL, 0, who) > 0
           && ps2_hook_before(0x00104338u, picture, NULL, 0, who) > 0 && ps2_hook_before(0x0015FEE0u, sign, NULL, 0, who) > 0
-          && ps2_hook_before(0x002512B8u, words, NULL, 0, who) > 0 && ps2_hook_after(0x002512B8u, words_end, NULL, 0, who) > 0;
+          && ps2_hook_before(0x002512B8u, words, NULL, 0, who) > 0 && ps2_hook_after(0x002512B8u, words_end, NULL, 0, who) > 0
+          && ps2_hook_before(0x0015EAE0u, map_button, NULL, 0, who) > 0;
     for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
         ok = ok && ps2_hook_before(parts[i].fn, begin, (void *)i, 0, who) > 0 && ps2_hook_after(parts[i].fn, end, NULL, 0, who) > 0;
     if (!ok) ps2_log("hud: the game's functions were not found; its flight display keeps its size");
