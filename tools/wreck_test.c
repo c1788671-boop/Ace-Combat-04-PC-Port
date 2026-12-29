@@ -3,8 +3,8 @@
    that a wreck begins and ends when it should, hides the game's own model, stands still in a pause and
    repeats itself; that nothing overflows when many fall at once; how large its fireball gets and that it burns
    out; when oil gets onto the lens; what flies up where a wreck comes down, in the sea and on land, and when that is
-   heard; that sparks fly ahead of the fire there, and what they are right before the camera; and which of the game's
-   own explosions and columns of smoke are left out (ps2_hle_wreck.c). */
+   heard; that sparks fly ahead of the fire there, and what they are right before the camera; that a second camera sees the
+   same wrecks and changes nothing; and which of the game's own explosions and columns of smoke are left out (ps2_hle_wreck.c). */
 #include "../runtime/src/ps2_hle_wreck.c"
 #include <math.h>
 #include <stdio.h>
@@ -294,7 +294,7 @@ static void craft(double g) {
 
 /* The picture that the game draws of all that still fly. */
 static void draw(void) {
-    list.models = 0;
+    list.models = list.from;
     for (u32 i = 0; i < world.count; i++) {
         const ps2_wreck_object *o = &world.object[i];
         ps2_model *m = &list.model[list.models];
@@ -307,7 +307,7 @@ static void draw(void) {
             m->turn[k][1] = -o->turn[k][2];
             m->turn[k][2] = o->turn[k][1];
         }
-        m->place[3][0] = (float)(x * cam.fx + 2048.0 * z);
+        m->place[3][0] = (float)(x * cam.fx + (2048.0 + list.aside) * z);
         m->place[3][1] = (float)(y * cam.fy + 2048.0 * z);
         m->place[3][3] = (float)z;
         m->first = 0;
@@ -1354,10 +1354,68 @@ static void impacts(void) {
     CHECK(told == PS2_WRECK_MOST, "%d of %d are heard", told, PS2_WRECK_MOST);
 }
 
+/* Split screen: the same moment once more, for a camera of its own.  The aircraft are 80 m apart, and the cameras stay 160 m
+   behind them.  In the second half of the time the other camera is just where a model of the first view, taken for one
+   of its own, would lie where the wreck is. */
+static void two_views(void) {
+    static const int when[] = { 14, 40, 90, 160 };
+    u32 alone[4], hidden[2] = {0}, seen = 0;
+    craft(1);
+    for (int two = 0; two < 2; two++) {
+        float oil[3], most[2] = {0};
+        int n = 0;
+        begin(3);
+        for (int i = 0; i < 3; i++) world.object[i].at[0] = 80.0 * (i - 1);
+        for (int step = 0; step < 200; step++) {
+            if (step == 10) world.object[1].hp = 0;     /* the first camera flies through it */
+            cam.at[0] = 0;
+            cam.at[1] = world.object[0].at[1] - 160;
+            cam.at[2] = 1500;
+            list.from = 0;
+            list.aside = two ? -128.0f : 0.0f;
+            ps2_wreck_view(0);
+            picture(1);
+            for (u32 i = 0; i < list.models; i++) hidden[0] += hide[i];
+            ps2_wreck_oil(oil);
+            most[0] = fmaxf(most[0], oil[0]);
+            if (n < 4 && step == when[n]) {
+                const u32 h = look();
+                if (two) CHECK(h == alone[n], "a second camera changes what the first one sees %d steps after the hit", step - 10);
+                else alone[n] = h;
+                n++;
+            }
+            if (two) {
+                const u32 theirs = list.models;
+                cam.at[0] = step < 100 ? 80 : 80 + 256.0 / 377.0 * 160;
+                list.from = theirs;
+                list.aside = 128.0f;
+                ps2_wreck_view(1);
+                draw();
+                ps2_wreck_picture(&world, &list, &cam, paint, fresh, hide);
+                for (u32 i = 0; i < theirs; i++) CHECK(!hide[i], "step %d: a model of the first view is taken for one of the second", step);
+                for (u32 i = theirs; i < list.models; i++) hidden[1] += hide[i];
+                CHECK(step < 20 || (hide[theirs + 1] == 1 && !hide[theirs + 2]), "step %d: the second camera sees %s", step, hide[theirs + 2] ? "another one hidden" : "the game's own beside the wreck");
+                ps2_wreck_oil(oil);
+                most[1] = fmaxf(most[1], oil[0]);
+                look();
+                seen += step >= 14 && step < 30 && corners > 600 && puffs > 100;
+            }
+        }
+        CHECK(most[0] > 0.3f, "the first camera flew through it: oil %.2f", most[0]);
+        CHECK(most[1] == 0, "the second camera is far beside it: oil %.2f", most[1]);
+    }
+    CHECK(hidden[0] > 100 && hidden[1] > 100, "hidden %u and %u times", hidden[0], hidden[1]);
+    CHECK(seen == 16, "the second camera sees the wreck in %u of 16 steps", seen);
+    ps2_wreck_view(0);
+    list.from = 0;
+    list.aside = 0;
+}
+
 int main(void) {
     reading();
     noting();
     flight();
+    two_views();
     left_out();
     long_fall();
     trails();

@@ -96,6 +96,9 @@ void ps2_wreck_ground(int (*at)(double east, double north, ps2_land_spot *s));
    means the same.  hide: set to 1 for each model that must not be seen any more. */
 void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, const ps2_cloud_camera *cam,
                        int (*paint)(u32 draw), int (*fresh)(int paint), u8 *hide);
+/* Split screen draws the same moment for two cameras, one after the other, and both see the same wrecks: which one is
+   meant from now on, 0 or 1.  Each has its own oil on the glass. */
+void ps2_wreck_view(u32 which);
 /* Whether a wreck is painted with it; and that it means something else from now on. */
 int ps2_wreck_uses(u32 paint);
 void ps2_wreck_forget(u32 paint);
@@ -115,8 +118,8 @@ void ps2_wreck_oil(float oil[3]);
 #define PS2_WRECK_MARKS 16
 typedef struct { float mark[PS2_WRECK_MARKS][4]; } ps2_wreck_foam;
 void ps2_wreck_marks(const ps2_cloud_camera *cam, ps2_wreck_foam *f);
-/* What is heard now of those that have come down, one after the other, 0 when there is no more: each once its sound has come
-   as far as the camera.  side: -1 left to 1 right; size: against a fighter's. */
+/* What is heard now of those that have come down, one after the other, 0 when there is no more: each once, when its sound has
+   come as far as the camera, or the nearer of two.  side: -1 left to 1 right; size: against a fighter's. */
 int ps2_wreck_heard(const ps2_cloud_camera *cam, float *metres, float *side, float *size, int *water);
 
 #ifdef __cplusplus

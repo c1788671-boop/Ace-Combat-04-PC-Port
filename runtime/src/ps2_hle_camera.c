@@ -172,7 +172,7 @@ static int place(ps2_ctx *ctx, void *user) {
     phase = ps2_r32(GAME_PHASE);
     phase = there(phase) ? ps2_r16(phase + 0xEu) : 0u;
     if (kind != PS2_CAMERA_NOSE) players[n].zoom = 0.0f;
-    if (kind == 4u && !(ps2_r32(own + 0x4Cu) & FLIES) && ps2_cfg.scene_wrecks && ps2_r8(ps2_r32(GAME_VIEWS) + 0x1650u) < 2u) {
+    if (kind == 4u && !(ps2_r32(own + 0x4Cu) & FLIES) && ps2_cfg.scene_wrecks) {
         lost(n, view, (float)(s32)ps2_r32(view + 0x430u) / 60.0f, at, turn[0], fast);
         return 0;
     }

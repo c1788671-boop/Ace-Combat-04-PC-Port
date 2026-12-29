@@ -105,7 +105,6 @@ everything on. If the game slows down on yours, lower the internal resolution fi
 Known limits:
 
 - Only the first mission has been played with all of this. All 18 were looked at in short flights.
-- In split screen, aircraft that are shot down fall as in the original.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 

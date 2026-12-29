@@ -57,8 +57,8 @@
   with burning fragments that trail smoke. Sparks fly out too, yellow in the middle and red at the edge; right in
   front of the camera they are out of focus, as on film. Whoever flies through it gets oil on the lens, which the wind
   blows off in streaks after some seconds. This holds for all aircraft, the own one too; a pause holds it still, and
-  the replay shows the same wreck again. All other explosions, and all points, are those of the game. In split screen
-  aircraft fall as before.
+  the replay shows the same wreck again. In split screen both players see the same one, and oil only on the lens that
+  came near it. All other explosions, and all points, are those of the game.
 - Where such an aircraft comes down, it explodes once more, and sparks fly ahead of its fire on all sides. In the sea
   it throws up a column of water, spikes and sheets that burst into drops, and spray that hangs in the air; then the
   water closes over it, and a ring of torn foam and threads of bubbles spreads and dissolves. On land earth and dust

@@ -89,11 +89,11 @@ typedef struct {
 
 typedef struct {
     int used;
-    u32 slot, seen, taken;              /* seen, taken: pictures */
+    u32 slot, seen, before, taken;      /* pictures: the last that showed it, the one before that, when its mesh was taken */
     u8 type;
     mesh m;
-    vec part[PARTS], own[PARTS];        /* where parts with a place of their own were in the last picture; those in the mesh */
-    u32 parts, owns;
+    vec part[2][PARTS], own[PARTS];     /* where parts with a place of their own were in those two; those in the mesh */
+    u32 parts[2], owns;
     frame turn;
 } known_craft;
 
@@ -152,6 +152,7 @@ typedef struct {
     double home[3], was[3];
     double burst[3];            /* where it broke apart: there the air is full of oil */
     float mist;                 /* for so many seconds; 0: no longer */
+    u32 wet;                    /* a bit for each camera that has got its share of that */
     float fire;                 /* how old it was when all of its fuel exploded */
     float over;                 /* how old it gets */
     u32 splashes;
@@ -229,9 +230,14 @@ static site sites[SITES];
 static thud thuds[THUDS];
 static u32 next_puff, next_drop, next_spark, next_strand, next_jet, next_brand, next_flash, next_thud;
 static int (*surface)(double east, double north, ps2_land_spot *s);
-static double eye[3], eye_speed[3], eye_now[3];     /* now: what the last two pictures say */
-static int eye_known;           /* 1: where it is, 2: a first speed, 3: another one like that */
-static struct { float much, age; u32 number; } splash;      /* oil on the lens */
+/* A camera, and what is on its lens.  Split screen has two. */
+typedef struct {
+    double at[3], speed[3], now[3];         /* now: what the last two pictures say */
+    int known;                              /* 1: where it is, 2: a first speed, 3: another one like that */
+    u32 clock;                              /* of its last picture */
+    struct { float much, age; u32 number; } splash;     /* oil */
+} eye;
+static eye eyes[2], *me = eyes;
 
 void ps2_wreck_reset(void) {
     u32 i;
@@ -249,10 +255,12 @@ void ps2_wreck_reset(void) {
     memset(flew, 0, sizeof flew);
     for (i = 0; i < THUDS; i++) thuds[i].used = 0;
     for (i = 0; i < PS2_WRECK_OBJECTS; i++) __atomic_store_n(&torn[i], 0, __ATOMIC_RELAXED);
-    started = eye_known = 0;
+    started = 0;
     next_puff = next_drop = next_spark = next_strand = next_jet = next_brand = next_flash = next_thud = 0;
-    memset(&splash, 0, sizeof splash);
+    memset(eyes, 0, sizeof eyes);
 }
+
+void ps2_wreck_view(u32 which) { me = &eyes[which & 1u]; }
 
 void ps2_wreck_ground(int (*at)(double, double, ps2_land_spot *)) { surface = at; }
 
@@ -1284,6 +1292,7 @@ static void blast(wreck *w, const piece *p, vec m, float much, int fuel) {
     if (much > 0.5f) {
         for (k = 0; k < 3; k++) w->burst[k] = w->home[k] + at[k];
         w->mist = TICK;
+        w->wet = 0;
     }
     n = (u32)(120.0f * much);
     for (i = 0; i < n; i++) {
@@ -1928,8 +1937,13 @@ static void move_piece(wreck *w, piece *p, int body) {
 
 /* A sheet of skin comes down: a small spurt, where somebody may see it. */
 static void lands(const double at[3], const ps2_land_spot *on, float r, u32 *s) {
-    const double x = at[0] - eye[0], y = at[1] - eye[1], z = at[2] - eye[2], here[3] = { at[0], at[1], on->high };
-    if (!eye_known || x * x + y * y + z * z > 1500.0 * 1500.0) return;
+    const double here[3] = { at[0], at[1], on->high };
+    u32 i;
+    for (i = 0; i < 2u; i++) {
+        const double x = at[0] - eyes[i].at[0], y = at[1] - eyes[i].at[1], z = at[2] - eyes[i].at[2];
+        if (eyes[i].known && x * x + y * y + z * z <= 1500.0 * 1500.0) break;
+    }
+    if (i == 2u) return;
     if (on->water) spike(here, more(v3(0, 0, 1), any_way(s), 0.25f), from_to(s, 4.0f, 8.0f) * sqrtf(r), from_to(s, 0.6f, 1.0f) * sqrtf(r), from_to(s, 0.6f, 0.9f), WATER, 0.0f, s);
     else cloud(here, mul(v3(on->way[0], on->way[1], on->way[2]), 1.2f), 1.8f * sqrtf(r), 0.4f, from_to(s, 1.0f, 1.8f), EARTH, packed(on->colour), s);
 }
@@ -2079,7 +2093,7 @@ static void tick_oil(void) {
             b->r = t->r * mixf(0.35f, 1.0f, left) * (0.85f + 0.20f * sinf(23.0f * a + t->wave[1]) + 0.12f * sinf(57.0f * a + t->wave[2]) + from_to(&w->seed, -0.1f, 0.1f));
         }
     }
-    if (splash.much > 0.0f && (splash.age += TICK) > 4.4f) splash.much = 0.0f;
+    for (i = 0; i < 2u; i++) if (eyes[i].splash.much > 0.0f && (eyes[i].splash.age += TICK) > 4.4f) eyes[i].splash.much = 0.0f;
 }
 
 /* How fast the camera goes: what flies by is drawn out by that.  The clock may be a step ahead of the camera, so it is
@@ -2087,29 +2101,29 @@ static void tick_oil(void) {
    picture, it is taken to go with the nearest wreck until two pictures in a row say the same. */
 static void watch(const ps2_cloud_camera *cam, u32 ticks) {
     double best = 3000.0 * 3000.0;
-    int lost = !eye_known, k;
+    int lost = !me->known, k;
     u32 i;
-    if (lost) eye_known = 1;
+    if (lost) me->known = 1;
     else if (ticks) {
         double now[3], apart = 0.0, off = 0.0;
         for (k = 0; k < 3; k++) {
-            const double by = cam->at[k] - eye[k] - eye_speed[k] * (ticks * TICK);
+            const double by = cam->at[k] - me->at[k] - me->speed[k] * (ticks * TICK);
             off += by * by;
-            now[k] = (cam->at[k] - eye[k]) / (ticks * TICK);
-            apart += (now[k] - eye_now[k]) * (now[k] - eye_now[k]);
+            now[k] = (cam->at[k] - me->at[k]) / (ticks * TICK);
+            apart += (now[k] - me->now[k]) * (now[k] - me->now[k]);
         }
-        if (off > 25.0 * 25.0) splash.much = 0.0f;      /* another camera: the oil was on the lens of the one before */
-        lost = eye_known < 2 || apart > 500.0 * 500.0;
+        if (off > 25.0 * 25.0) me->splash.much = 0.0f;  /* another camera: the oil was on the lens of the one before */
+        lost = me->known < 2 || apart > 500.0 * 500.0;
         if (!lost) {
-            const double part = eye_known == 2 ? 1.0 : 1.0 - pow(0.6, ticks);
-            for (k = 0; k < 3; k++) eye_speed[k] += (now[k] - eye_speed[k]) * part;
+            const double part = me->known == 2 ? 1.0 : 1.0 - pow(0.6, ticks);
+            for (k = 0; k < 3; k++) me->speed[k] += (now[k] - me->speed[k]) * part;
         }
-        eye_known = lost ? 2 : 3;
-        memcpy(eye_now, now, sizeof eye_now);
+        me->known = lost ? 2 : 3;
+        memcpy(me->now, now, sizeof me->now);
     }
-    memcpy(eye, cam->at, sizeof eye);
+    memcpy(me->at, cam->at, sizeof me->at);
     if (!lost) return;
-    memset(eye_speed, 0, sizeof eye_speed);
+    memset(me->speed, 0, sizeof me->speed);
     for (i = 0; i < PS2_WRECK_MOST; i++) {
         const wreck *w = &wrecks[i];
         double far = 0.0;
@@ -2117,7 +2131,7 @@ static void watch(const ps2_cloud_camera *cam, u32 ticks) {
         for (k = 0; k < 3; k++) far += (w->home[k] + w->pieces[0].at[k] - cam->at[k]) * (w->home[k] + w->pieces[0].at[k] - cam->at[k]);
         if (far >= best) continue;
         best = far;
-        for (k = 0; k < 3; k++) eye_speed[k] = ((const float *)&w->pieces[0].speed)[k];
+        for (k = 0; k < 3; k++) me->speed[k] = ((const float *)&w->pieces[0].speed)[k];
     }
 }
 
@@ -2127,22 +2141,22 @@ static void spatter(void) {
     u32 i, number = 0;
     for (i = 0; i < PS2_WRECK_MOST; i++) {
         wreck *w = &wrecks[i];
-        const double x = w->burst[0] - eye[0], y = w->burst[1] - eye[1], z = w->burst[2] - eye[2];
+        const double x = w->burst[0] - me->at[0], y = w->burst[1] - me->at[1], z = w->burst[2] - me->at[2];
         const float far = (float)sqrt(x * x + y * y + z * z), round = 15.0f + 40.0f * (1.0f - expf(-w->mist / 0.5f)) * powf(w->grown, 0.5f);
-        if (!w->used || w->mist <= 0.0f || far > round) continue;
+        if (!w->used || w->mist <= 0.0f || far > round || w->wet >> (me - eyes) & 1u) continue;
         much = fmaxf(much, (1.0f - 0.6f * far / round) * (1.0f - 0.09f * w->mist));
         number = w->number + 61u * w->splashes++;       /* no two alike */
-        w->mist = 0.0f;
+        w->wet |= 1u << (me - eyes);
     }
     for (i = 0; i < DROPS; i++) {
         const drop *d = &drops[i];
-        const double x = d->at[0] - eye[0], y = d->at[1] - eye[1], z = d->at[2] - eye[2];
+        const double x = d->at[0] - me->at[0], y = d->at[1] - me->at[1], z = d->at[2] - me->at[2];
         if (d->used && !(d->seed >> 25 & 3u) && x * x + y * y + z * z < 9.0 * 9.0) much += 0.12f;
     }
-    if (much <= 0.1f || (splash.much > 0.0f && splash.age < 4.2f)) return;
-    splash.much = fminf(much, 1.0f);
-    splash.age = 0.0f;
-    splash.number = (number ? number : splash.number + 1u) & 255u;
+    if (much <= 0.1f || (me->splash.much > 0.0f && me->splash.age < 4.2f)) return;
+    me->splash.much = fminf(much, 1.0f);
+    me->splash.age = 0.0f;
+    me->splash.number = (number ? number : me->splash.number + 1u) & 255u;
 }
 
 /* The game goes on moving what a missile has hit: the body stays with it.  Once it is gone there, the body
@@ -2198,9 +2212,9 @@ typedef struct { double at[3], gap; frame turn; int slot; u8 main, like; } place
 static void models_place(const ps2_wreck_world *world, const ps2_model_list *l, const ps2_cloud_camera *cam, place *p) {
     u32 i, j;
     int k;
-    for (i = 0; i < l->models; i++) {
+    for (i = l->from; i < l->models; i++) {
         const ps2_model *m = &l->model[i];
-        const double ahead = m->place[3][3], x = (m->place[3][0] - 2048.0 * ahead) / cam->fx, y = (m->place[3][1] - 2048.0 * ahead) / cam->fy;
+        const double ahead = m->place[3][3], x = (m->place[3][0] - (2048.0 + l->aside) * ahead) / cam->fx, y = (m->place[3][1] - 2048.0 * ahead) / cam->fy;
         double near = 1e30;
         for (k = 0; k < 3; k++) p[i].at[k] = cam->at[k] + (x * cam->right[k] + y * cam->down[k] + ahead * cam->ahead[k]) / UNITS;
         p[i].turn.x = v3(m->turn[0][0], m->turn[0][2], -m->turn[0][1]);
@@ -2230,7 +2244,7 @@ u32 ps2_wreck_fits(const ps2_wreck_world *world, const ps2_model_list *l, const 
     u32 i, n = 0;
     if (!world->count || !cam->ok) return 0;
     models_place(world, l, cam, where);
-    for (i = 0; i < l->models; i++) n += where[i].main && where[i].gap < 0.2 + 0.0003 * l->model[i].place[3][3] / UNITS;
+    for (i = l->from; i < l->models; i++) n += where[i].main && where[i].gap < 0.2 + 0.0003 * l->model[i].place[3][3] / UNITS;
     return n;
 }
 
@@ -2238,7 +2252,7 @@ u32 ps2_wreck_fits(const ps2_wreck_world *world, const ps2_model_list *l, const 
    that far from where they should be.  Returns by how many steps. */
 static int drawn_apart(const ps2_wreck_world *world, const ps2_model_list *l, const place *p) {
     u32 i, votes[3] = {0};
-    for (i = 0; i < l->models; i++) if (p[i].slot >= 0) {
+    for (i = l->from; i < l->models; i++) if (p[i].slot >= 0) {
         const ps2_wreck_object *o = &world->object[p[i].slot];
         const int n = steps_apart(o->at, p[i].at, o->speed);
         if (o->still < STILL && n >= -1 && n <= 1 && p[i].like) votes[n + 1]++;
@@ -2280,17 +2294,22 @@ static void note(const ps2_wreck_world *world, const ps2_model_list *l, const ps
         k->slot = slot;
         k->type = o->type;
         k->m.tris = 0;
-        k->parts = k->owns = 0;
+        k->parts[0] = k->owns = 0;
         k->taken = 0;
         k->seen = 0;
     }
-    steady = k->seen + 1u == picture;
-    for (i = 0; i < l->models; i++) if (p[i].slot == (int)slot && !p[i].main && parts < PARTS) {
+    if (k->seen != picture) {                       /* else the other player has seen it already */
+        memcpy(k->part[1], k->part[0], sizeof *k->part);
+        k->parts[1] = k->parts[0];
+        k->before = k->seen;
+    }
+    steady = k->before + 1u == picture;
+    for (i = l->from; i < l->models; i++) if (p[i].slot == (int)slot && !p[i].main && parts < PARTS) {
         vec off = v3((float)(p[i].at[0] - p[body].at[0]), (float)(p[i].at[1] - p[body].at[1]), (float)(p[i].at[2] - p[body].at[2]));
         part[parts] = into(&p[body].turn, off);
         from[parts++] = i;
     }
-    for (i = 0; i < l->models; i++) if (p[i].slot == (int)slot && p[i].main)
+    for (i = l->from; i < l->models; i++) if (p[i].slot == (int)slot && p[i].main)
         for (j = 0; j < l->model[i].count; j++) tris += l->strip[l->model[i].first + j].count - 2u;
     /* far away it is only a picture of itself: two triangles */
     if (tris >= 24u && (tris > k->m.tris || (picture - k->taken > 40u && 10u * tris >= 7u * k->m.tris) || (picture - k->taken < 3u && steady))) {
@@ -2298,11 +2317,11 @@ static void note(const ps2_wreck_world *world, const ps2_model_list *l, const ps
         now.tris = 0;
         now.paints = 0;
         k->owns = 0;
-        for (i = 0; i < l->models; i++) if (p[i].slot == (int)slot && p[i].main) take(l, &l->model[i], &same, v3(0, 0, 0), &now, paint);
+        for (i = l->from; i < l->models; i++) if (p[i].slot == (int)slot && p[i].main) take(l, &l->model[i], &same, v3(0, 0, 0), &now, paint);
         for (i = 0; i < parts && now.tris; i++) {   /* parts with a place of their own, if they stay with it */
             frame f;
-            for (j = 0; j < k->parts; j++) if (steady && size_of(sub(k->part[j], part[i])) < 0.35f) break;
-            if (j == k->parts || size_of(part[i]) > 1.2f * fmaxf(k->m.high.z - k->m.low.z, 12.0f)) continue;
+            for (j = 0; j < k->parts[1]; j++) if (steady && size_of(sub(k->part[1][j], part[i])) < 0.35f) break;
+            if (j == k->parts[1] || size_of(part[i]) > 1.2f * fmaxf(k->m.high.z - k->m.low.z, 12.0f)) continue;
             f.x = into(&p[body].turn, p[from[i]].turn.x);
             f.y = into(&p[body].turn, p[from[i]].turn.y);
             f.z = into(&p[body].turn, p[from[i]].turn.z);
@@ -2320,8 +2339,8 @@ static void note(const ps2_wreck_world *world, const ps2_model_list *l, const ps
         }
     }
     sheets(&k->m, 24);
-    memcpy(k->part, part, parts * sizeof *part);
-    k->parts = parts;
+    memcpy(k->part[0], part, parts * sizeof *part);
+    k->parts[0] = parts;
     k->turn = p[body].turn;
     k->seen = picture;
 }
@@ -2352,10 +2371,14 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
         world = &then;
         models_place(world, l, cam, where);
     }
-    if (!started) { last = *world; started = 1; }
+    if (!started) {
+        last = *world;
+        for (i = 0; i < 2u; i++) eyes[i].clock = world->clock;
+        started = 1;
+    }
     if ((s32)(world->clock - last.clock) < 0) world = &last;        /* an older picture than the one before */
     ticks = world->clock - last.clock;
-    picture++;
+    if (me == eyes) picture++;                          /* the second camera's is the same one */
     for (t = 2; t < ticks && t < 30u; t++) step();      /* after a gap, what breaks now has not been broken all the time */
     for (i = 0; i < world->count; i++) {
         const ps2_wreck_object *o = &world->object[i], *was = &last.object[i];
@@ -2366,12 +2389,14 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
     for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used && wrecks[j].slot < world->count) follow(&wrecks[j], &world->object[wrecks[j].slot], ticks);
     for (i = 0; i < PS2_WRECK_BURSTS; i++)
         if (world->burst[i].number && world->burst[i].number != last.burst[i].number) burst_again(world->burst[i].at, world->burst[i].size);
-    watch(cam, ticks);
-    if (ticks) spatter();
+    t = world->clock - me->clock;
+    me->clock = world->clock;
+    watch(cam, t);
+    if (t) spatter();
 
     if (world == &last) models_place(world, l, cam, where);
-    for (i = 0; i < l->models; i++) if (where[i].main) {
-        for (j = 0; j < i; j++) if (where[j].main && where[j].slot == where[i].slot) break;
+    for (i = l->from; i < l->models; i++) if (where[i].main) {
+        for (j = l->from; j < i; j++) if (where[j].main && where[j].slot == where[i].slot) break;
         if (j == i) note(world, l, cam, where, i, paint);
     }
     for (j = 0; j < PS2_WRECK_MOST; j++) {
@@ -2381,7 +2406,7 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
         c = known_of(w->slot, w->type);
         if (w->waiting && c && c->m.tris && c->seen == picture && c->taken + 2u <= picture) { choose_mesh(w, c); build(w); }
         if (w->waiting) continue;
-        for (i = 0; i < l->models; i++) if (where[i].slot == (int)w->slot) hide[i] = of_torn(world, &where[i], w);
+        for (i = l->from; i < l->models; i++) if (where[i].slot == (int)w->slot) hide[i] = of_torn(world, &where[i], w);
     }
     for (i = 0; i < world->count; i++) {
         const ps2_wreck_object *o = &world->object[i];
@@ -2398,7 +2423,7 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
         /* its wreck had to make room for another one, and the game still lets it fall: it does not get whole again */
         if (there && !o->hp && torn[i] >= 2u && o->type == last.object[i].type) is = 3;
         for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used && wrecks[j].slot == i && (!wrecks[j].waiting || !o->kind)) is = 2;
-        if (is == 3u) for (j = 0; j < l->models; j++) if (where[j].slot == (int)i) hide[j] = of_torn(world, &where[j], NULL);
+        if (is == 3u) for (j = l->from; j < l->models; j++) if (where[j].slot == (int)i) hide[j] = of_torn(world, &where[j], NULL);
         __atomic_store_n(&torn[i], is, __ATOMIC_RELAXED);
     }
     if (world != &last) last = *world;
@@ -2777,7 +2802,7 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         at = seen_at(cam, p->at);
         r = p->r * ease(p->life, 0.6f * p->life, p->age);
         if (!IN_VIEW(at, 1.0f) || r * fine < 0.10f * at.z) continue;
-        v = seen(cam, water ? p->speed : v3(p->speed.x - (float)eye_speed[0], p->speed.y - (float)eye_speed[1], p->speed.z - (float)eye_speed[2]));
+        v = seen(cam, water ? p->speed : v3(p->speed.x - (float)me->speed[0], p->speed.y - (float)me->speed[1], p->speed.z - (float)me->speed[2]));
         n = put_puff(list, n, most, at, more(at, v, water ? -1.0f / 50.0f : -1.0f / 1100.0f), r, r, 0.0f, 1.0f, p->age, p->seed | 1u, PS2_WRECK_OIL);
     }
     for (i = 0; i < SPARKS; i++) {
@@ -2788,7 +2813,7 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         at = seen_at(cam, p->at);
         if (!IN_VIEW(at, 3.0f)) continue;
         left = 1.0f - p->age / p->life;
-        v = seen(cam, v3(p->speed.x - 0.75f * (float)eye_speed[0], p->speed.y - 0.75f * (float)eye_speed[1], p->speed.z - 0.75f * (float)eye_speed[2]));
+        v = seen(cam, v3(p->speed.x - 0.75f * (float)me->speed[0], p->speed.y - 0.75f * (float)me->speed[1], p->speed.z - 0.75f * (float)me->speed[2]));
         tip = more(at, v, -1.0f / (55.0f + 16.0f * size_of(v) / fmaxf(at.z, 0.3f)));       /* right before the eye it stays a spark, or it would be a glowing beam */
         n = put_spark(list, n, most, at, tip, fminf(p->r, 0.003f * fmaxf(at.z, 0.3f)), fminf(p->r, 0.003f * fmaxf(tip.z, 0.3f)),
                       0.25f + 0.75f * left, fminf(4.0f * left, 1.0f) * ease(0.7f, 1.6f, fminf(at.z, tip.z)), i);
@@ -2973,7 +2998,7 @@ int ps2_wreck_heard(const ps2_cloud_camera *cam, float *metres, float *side, flo
 }
 
 void ps2_wreck_oil(float oil[3]) {
-    oil[0] = splash.much;
-    oil[1] = splash.age;
-    oil[2] = (float)splash.number;
+    oil[0] = me->splash.much;
+    oil[1] = me->splash.age;
+    oil[2] = (float)me->splash.number;
 }

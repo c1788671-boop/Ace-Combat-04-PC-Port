@@ -2980,6 +2980,8 @@ static u32 scene_view;                  /* 0: the only one or the left one, 1: t
 static int view_split;                  /* there are two */
 static VkImageView around_first;        /* the surroundings, to draw into: the only one that is no part of the picture */
 static u32 view_from, view_to = 512u, view_wide = 512u;     /* the columns this one has in the game's picture; how many there are */
+static u32 view_before, view_after;     /* how many draws of the list come before those of this view, and how many after them */
+static u32 view_first;                  /* the number its first one had when the picture was recorded */
 
 /* The part of a picture that belongs to this view.  wide: how many pixels across are used of it, more: so many beyond the border. */
 static void view_part(VkRect2D *sc, u32 wide, u32 more) {
@@ -5032,8 +5034,8 @@ static int scene_glass;                 /* the same, or without it */
 #define WRECK_CORNERS (3u << 15)
 #define WRECK_PUFFS 12000u
 static struct { vk_draw look; u32 generation, seen; int used; } wreck_paint[PS2_WRECK_PAINTS];
-static ps2_wreck_corner wreck_corner[WRECK_CORNERS];
-static ps2_wreck_puff wreck_puff[WRECK_PUFFS];
+static ps2_wreck_corner wreck_corners_of[2][WRECK_CORNERS], *wreck_corner = wreck_corners_of[0];        /* of each view */
+static ps2_wreck_puff wreck_puffs_of[2][WRECK_PUFFS], *wreck_puff = wreck_puffs_of[0];
 static ps2_wreck_uniform wreck_uniform;
 static u32 wreck_corners, wreck_first, wreck_draws, wreck_puffs, wreck_done;    /* done: rep_number of the picture they belong to */
 static u64 stat_wrecks;
@@ -5043,9 +5045,9 @@ static int wreck_draw(u32 i) { return i - wreck_first < wreck_draws; }
 
 /* The number of a look: what is known by it stays the same as long as its texture does. */
 static int wreck_look(u32 draw) {
-    const vk_draw *d = &rep_draws[draw - 1u];
+    const vk_draw *d = &rep_draws[draw - 1u - view_first];
     u32 i, it = PS2_WRECK_PAINTS;
-    if (draw > rep_ndraws || !craft_solid(d) || d->tex >= ntextures || (d->blend & 0x100u)) return -1;
+    if (draw - 1u - view_first >= rep_ndraws || !craft_solid(d) || d->tex >= ntextures || (d->blend & 0x100u)) return -1;
     for (i = 0; i < PS2_WRECK_PAINTS; i++) {
         const vk_draw *l = &wreck_paint[i].look;
         if (!wreck_paint[i].used) { if (it == PS2_WRECK_PAINTS || wreck_paint[it].used) it = i; continue; }
@@ -5108,8 +5110,9 @@ static void wreck_prepare(vk_frame *fr) {
         ps2_wreck_reset();
         return;
     }
-    if (!rep_models || !(scene_sun[3] > 0.0f) || view_split) return;     /* for two players the game's own stay */
+    if (!rep_models || !(scene_sun[3] > 0.0f)) return;
     wreck_done = rep_number;
+    ps2_wreck_view(scene_view);
     for (k = 0, i = game_at, most = ps2_wreck_fits(&game[i].world, rep_models, &scene_cam); k < GAME_STATES; k++) {
         /* the aircraft may have been read a step before that camera, or after it */
         const u32 fits = k == game_at || game[k].world.scene != game[game_at].world.scene ? 0u : ps2_wreck_fits(&game[k].world, rep_models, &scene_cam);
@@ -5145,7 +5148,8 @@ static void wreck_prepare(vk_frame *fr) {
     if (!like) return;
     wreck_corners = ps2_wreck_solid(&scene_cam, wreck_corner, WRECK_CORNERS, group, &groups, &wreck_uniform);
     memcpy((u8 *)fr->sea_ptr + offsetof(scene_uniform, wreck), &wreck_uniform, sizeof wreck_uniform);
-    if (!wreck_corners || rep_nverts + wreck_corners + 3u * PS2_CRAFT_TRIS + wreck_puffs > VK_MAX_VERTS || rep_ndraws + groups > VK_MAX_DRAWS) {
+    if (!wreck_corners || rep_nverts + wreck_corners + 3u * PS2_CRAFT_TRIS + 2u * WRECK_PUFFS > VK_MAX_VERTS
+        || view_before + rep_ndraws + view_after + groups > VK_MAX_DRAWS) {
         wreck_corners = 0;
         return;
     }
@@ -5179,7 +5183,7 @@ static void wreck_prepare(vk_frame *fr) {
     }
     memcpy((ps2_vk_vertex *)fr->vptr + rep_nverts, rep_verts + rep_nverts, wreck_corners * sizeof *rep_verts);
     {   const vk_draw base = *like;
-        memmove(&rep_draws[at + groups], &rep_draws[at], (rep_ndraws - at) * sizeof *rep_draws);
+        memmove(&rep_draws[at + groups], &rep_draws[at], (rep_ndraws + view_after - at) * sizeof *rep_draws);
         for (i = 0; i < groups; i++) {
             const vk_draw *l = &wreck_paint[group[i].paint].look;
             vk_draw d = *l;
@@ -5214,7 +5218,7 @@ static void wreck_foam(vk_frame *fr) {
 static void wreck_smoke(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d, vk_target *t, vk_target *zt, int copied) {
     struct { float target[4], lens[4], right[4], down[4], ahead[4], sun[4]; } pc;
     const u32 used_w = d->fb_w, used_h = (u32)(d->scissor[3] + 1);
-    VkDeviceSize where = (VkDeviceSize)(VK_MAX_VERTS - WRECK_PUFFS) * sizeof(ps2_vk_vertex);
+    VkDeviceSize where = (VkDeviceSize)(VK_MAX_VERTS - (1u + scene_view) * WRECK_PUFFS) * sizeof(ps2_vk_vertex);
     VkViewport vp;
     VkRect2D sc;
     VkDescriptorSet sets[5];
@@ -5235,6 +5239,7 @@ static void wreck_smoke(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d, vk_
     memset(&sc, 0, sizeof sc);
     sc.extent.width = (used_w < rt_w ? used_w : rt_w) * rt_scale;
     sc.extent.height = (used_h < rt_h ? used_h : rt_h) * rt_scale;
+    view_part(&sc, sc.extent.width, 0);
     memset(&pc, 0, sizeof pc);
     pc.target[0] = 2.0f / (float)rt_w;
     pc.target[1] = 2.0f / (float)rt_h;
@@ -5371,6 +5376,7 @@ static void flight_prepare(vk_frame *fr) {
             ps2_log("flight: cloud %.2f rain %.2f sun %.2f wet %.2f run %.2f, %.0f m/s, seat %d, glass %d, eye %.1f %.1f %.1f", flight.inside,
                     flight.shower, flight.light, flight.wet, flight.run, flight.speed, scene_seat, scene_glass, craft_eye[0], craft_eye[1], craft_eye[2]);
     }
+    ps2_wreck_view(scene_view);
     if (wreck_done == rep_number && (flight_on || !scene_glass)) ps2_wreck_oil(u.oil);
     u.oil[3] = scene_glass ? 1.0f : 0.0f;
     memcpy((u8 *)fr->sea_ptr + offsetof(scene_uniform, glass), &u, sizeof u);
@@ -5636,7 +5642,8 @@ static double farthest_effect(u32 from, u32 rt) {
 /* What is remembered of a view from one picture to the next: that of the other one is put away. */
 #define VIEW_KEEPS(of) of(game) of(game_at) of(game_reading) of(game_late) of(game_wrong) of(scene_lit) of(scene_haze) of(scene_air) \
                        of(scene_reach) of(air_known) of(light_known) of(scene_deep) of(scene_fog) of(flight) of(flame_last) \
-                       of(scene_depth) of(sky_near) of(sky_deep)
+                       of(scene_depth) of(sky_near) of(sky_deep) of(wreck_uniform) of(wreck_corners) of(wreck_first) of(wreck_draws) \
+                       of(wreck_puffs) of(wreck_done)
 #define VIEW_PLACE(v) { &v, sizeof v },
 #define VIEW_ROOM(v) + sizeof v
 static void view_turn(u32 to) {
@@ -5657,6 +5664,8 @@ static void view_turn(u32 to) {
     }
     begun = 1;
     scene_view = to;
+    wreck_corner = wreck_corners_of[to];
+    wreck_puff = wreck_puffs_of[to];
 }
 
 /* Where the second player's half begins in the list, or 0 if there is none. */
@@ -5675,6 +5684,23 @@ static u32 view_second(void) {
         return i;
     }
     return 0;
+}
+
+/* Which of the picture's models belong to a view.  second: where the right half began when the picture was recorded, 0: there is
+   only one.  Those of the other half were seen by another camera: with this one they would be somewhere else, now and
+   then right where another aircraft is. */
+static void view_models(u32 second) {
+    static u32 at, all, of;
+    u32 i;
+    if (!rep_models) return;
+    if (of != rep_number) {
+        of = rep_number;
+        at = all = rep_models->models;
+        for (i = 0; second && i < rep_models->strips; i++) if (rep_models->strip[i].draw > second) { at = rep_models->strip[i].model; break; }
+    }
+    rep_models->from = scene_view ? at : 0u;
+    rep_models->models = scene_view ? all : at;
+    rep_models->aside = (float)(view_middle(view_wide) - 0.5 * view_wide);
 }
 
 static void render_view(VkCommandBuffer cmd, vk_frame *fr);
@@ -5717,29 +5743,38 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             next++;
         }
     }
-    {   const u32 all = rep_ndraws, corners = rep_nverts, second = view_second();
+    {   const u32 second = view_second();
         view_split = second != 0;
+        view_turn(0);
+        view_before = view_after = view_first = 0;
         if (second) {
             vk_frame *right = &right_half[fr - frames];
-            view_turn(0);
             view_to = view_from;
             view_from = 0;
+            view_models(second);
+            view_after = rep_ndraws - second;
             rep_ndraws = second;
-            render_view(cmd, fr);
+            render_view(cmd, fr);                               /* wrecks may add some draws, at the end of all corners theirs */
             memcpy(right, fr, offsetof(vk_frame, sea_buf));     /* all but the blocks */
             view_turn(1);
             view_from = view_to;
             view_to = view_wide;
-            rep_draws += second;
-            rep_ndraws = all - second;
-            rep_nverts += 3u * craft_shadow_tris;               /* the shadows of the left view's aircraft are drawn from there */
-            render_view(cmd, right);
+            view_models(second);
+            view_first = second;
+            view_before = rep_ndraws;
+            rep_draws += view_before;
+            rep_ndraws = view_after;
+            view_after = 0;
+            {   const u32 corners = rep_nverts, theirs = corners + 3u * craft_shadow_tris;
+                rep_nverts = theirs;                            /* the shadows of the left view's aircraft are drawn from there */
+                render_view(cmd, right);
+                if (rep_nverts == theirs) rep_nverts = corners;
+            }
             fr->soff = right->soff;
-            rep_draws -= second;
-            rep_ndraws = all;
-            rep_nverts = corners;
+            rep_draws -= view_before;
+            rep_ndraws += view_before;
         } else {
-            view_turn(0);
+            view_models(0);
             render_view(cmd, fr);
         }
     }
@@ -8256,7 +8291,7 @@ int ps2_vk_present(u32 disp_x, u32 disp_y, u32 disp_w, u32 disp_h, u32 rt) {
     rec_verts  = slot_verts[rec_slot];
     rec_draws  = slot_draws[rec_slot];
     ps2_model_rec = ps2_cfg.scene_wrecks ? slot_models[rec_slot] : NULL;
-    if (ps2_model_rec) ps2_model_rec->models = ps2_model_rec->strips = ps2_model_rec->corners = ps2_model_rec->ranges = 0;
+    if (ps2_model_rec) ps2_model_rec->models = ps2_model_rec->strips = ps2_model_rec->corners = ps2_model_rec->ranges = ps2_model_rec->from = 0;
     rec_nverts = 0;
     rec_ndraws = 0;
     if (disp_w) req_w = disp_w;

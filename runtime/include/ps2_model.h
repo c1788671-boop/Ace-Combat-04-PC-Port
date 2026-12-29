@@ -36,6 +36,8 @@ typedef struct {
     ps2_model_corner corner[PS2_MODEL_CORNERS];
     ps2_model_range range[PS2_MODEL_STRIPS * 2u];
     u32 models, strips, corners, ranges;
+    u32 from;                           /* split screen has two views: the first model that belongs to the one that is drawn, */
+    float aside;                        /* and how far to the right of the picture's middle that one has its own */
 } ps2_model_list;
 
 extern ps2_model_list *ps2_model_rec;   /* for the picture that is recorded; NULL: nobody wants them */

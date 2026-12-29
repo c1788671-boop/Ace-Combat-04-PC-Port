@@ -339,8 +339,12 @@ General fixes that AC4 exposed:
   and seat, which the second player has 0x440 bytes further on in the game's memory, its own blocks for the shaders
   (`right_half`), and its own memory of the pictures before (`view_turn`). What is drawn over a whole picture ends at the
   border (`view_part`), with 4 pixels more where neighbours are read, and what reads the finished picture keeps to its
-  half (`left`), as the blurs of the glow otherwise carry the brighter view across the line. Only aircraft that are shot
-  down fall as the game draws them: their pieces would have to go into both parts of the list.
+  half (`left`), as the blurs of the glow otherwise carry the brighter view across the line. The pieces of aircraft that
+  are shot down go into both parts of the list, each with its own corners and puffs; those of the left part move the
+  right one on (`view_before`, `view_after`). A model belongs to the view whose draws show it (`view_models`): with the
+  other camera it would be somewhere else, now and then right where another aircraft is. The middle of a view is 128
+  columns beside the 2048 of a whole picture. Time goes by once: the second view only looks at the
+  wrecks of the first, and all it has of its own is the oil on its lens and how fast it moves (`ps2_wreck_view`).
   Contact shadows (`contact.frag`) are laid over the solid scene before clouds, smoke and fire are drawn: they
   read the depth, which has none of these in it, and showed through them as dots. In a cockpit, which comes
   last, `light.frag` adds them. They look at 12 pairs of places around each pixel. Turned at random from pixel
@@ -650,8 +654,7 @@ General fixes that AC4 exposed:
   and the replay's (kind 0x1A, worked out elsewhere) looks down from 640 m: too far to see a wreck.
   `ps2_camera_lost` begins at 40 m, or at 65 m after a steep dive, whose fire would reach the camera, and after a second
   moves out to 115 m, then slowly around and higher; `lost` takes it over what the land has in between, and while the
-  aircraft still falls to 75 m and aside, out of its smoke. With **Aircraft break apart** off, and in split screen, it is
-  the game's.
+  aircraft still falls to 75 m and aside, out of its smoke. With **Aircraft break apart** off it is the game's.
   `tools/test_camera.py` checks all of it on made-up flights.
 - **Modern sound effects** (`[audio] modern_sound`, `ps2_sfx.c`): recordings (`runtime/sounds`, read by
   `ps2_sfx_load.c` on its own thread) stand in for waveforms of the game, voice by voice. The table
@@ -850,8 +853,8 @@ General fixes that AC4 exposed:
   pool (0x31710, 0x1B0 bytes each). `func_001F09C8` fills an explosion, `func_001F13D0` and `func_001F3D38` put it and
   its fragments on the list of what is drawn; only these two are skipped. Whether an aircraft breaks apart is known a
   step or two after the explosion of a missile begins, since that comes before the hit points are taken off: until then
-  nothing is drawn (`ps2_wreck_takes`). If the aircraft survives, if its shape was never seen, on the ground, on ships,
-  in split screen and with the setting off, the game's explosion is drawn as ever. Where the game explodes once more at
+  nothing is drawn (`ps2_wreck_takes`). If the aircraft survives, if its shape was never seen, on the ground, on ships
+  and with the setting off, the game's explosion is drawn as ever. Where the game explodes once more at
   a wreck, the wreck does too, and what was still to come off comes off (`burst_again`). The sounds, the points and the
   shake of the camera stay the game's.
   The game draws a column of dark smoke behind some of the aircraft that fall, and behind a player's own: bit 1 of the
