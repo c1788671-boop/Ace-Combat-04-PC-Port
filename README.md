@@ -108,6 +108,7 @@ Known limits:
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 - Trees are drawn into the ground. They hide each other, but not vehicles and buildings that stand among them.
+- Some dark slopes in mission 4 have no trees: the original's picture is too dark there to tell a wood from bare ground.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.

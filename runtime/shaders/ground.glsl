@@ -8,7 +8,7 @@
 const float CROWN = 0.76, REACH = 0.85, APART = 7.2;        // APART: metres from one to the next
 vec4 tree_of(ivec2 c, float many) {
     float a = 256.0 * sea_hash(c), b = 256.0 * fract(a), e = fract(b);
-    return vec4(vec2(c) + 0.05 + 0.9 * vec2(floor(b) / 256.0, fract(97.0 * e)), (CROWN - 0.30 * fract(17.0 * e)) * smoothstep(0.0, 0.3, 1.3 * many - floor(a) / 256.0), fract(41.0 * e));
+    return vec4(vec2(c) + 0.05 + 0.9 * vec2(floor(b) / 256.0, fract(97.0 * e)), (CROWN - 0.20 * fract(17.0 * e)) * smoothstep(0.0, 0.3, 1.3 * many - floor(a) / 256.0), fract(41.0 * e));
 }
 
 // Trees seen from above.  p: metres east and north, wide: from one to the next, many: how much of the ground they cover.
@@ -72,50 +72,79 @@ vec4 leaves_at(vec3 p) {
     return sum / all;
 }
 
-// How green a colour is, 0 to 1.
-float leafy(vec3 c) {
-    return smoothstep(0.02, 0.12, (c.g - max(0.97 * c.r, c.b)) / max(max(c.r, max(c.g, c.b)), 0.02));
-}
-
-// How much of a wood it is where these five dots are.  mean: their colour, mixed: how much they differ, leaves: the sum of the green ones.
-float wood_of(vec3 mean, float mixed, vec4 leaves) {
-    float y = dot(mean, LUMA), much = 0.5 * (mean.g - max(0.97 * mean.r, mean.b)) / max(max(mean.r, max(mean.g, mean.b)), 0.02);
-    return max(leafy(mean), smoothstep(1.2, 2.4, leaves.a)) * (1.0 - smoothstep(0.40, 0.55, y))
-         * max(smoothstep(0.09, 0.14, much + 0.22 - y), smoothstep(0.04, 0.09, mixed));
-}
+// How green a colour is, and from 0 to 1 whether that is leaves: rock and dry ground are a little green too.
+float greenness(vec3 c) { return (c.g - max(0.97 * c.r, c.b)) / max(max(c.r, max(c.g, c.b)), 0.02); }
+float leafy(vec3 c) { return smoothstep(0.065, 0.10, greenness(c)); }
 
 vec2 dots_at = vec2(0.0);               // where in its picture this place of the ground is looked up,
 mat2 dots_per_metre = mat2(0.0);        // and how far away from that a metre to the east and one to the north are
+bool dots_open = false;                 // the picture says itself where there is water
 
-vec3 dot_of(vec2 at) {
-    return textureLod(tex, (clamp(at, vec2(0.0), pc.tex_size - 1.0) + 0.5) / pc.img_size, 0.0).rgb * v_color.rgb;
+// How much of a tile's place is water, by how much of it covers what is below.
+float open_water(float a) { return 1.0 - smoothstep(0.55, 0.92, a); }
+
+vec4 dot_of(vec2 at) {
+    return textureLod(tex, (clamp(at, vec2(0.0), pc.tex_size - 1.0) + 0.5) / pc.img_size, 0.0) * v_color;
+}
+
+// Five dots of the game's picture of the ground: one, and four about it, ten metres and more away.
+struct Dots {
+    vec3 mean;          // their colour
+    vec4 leaves;        // the sum of those that are green, and how many are
+    float mixed;        // how much they differ from their mean, in parts of it
+    float second;       // the same for the one of the four that is second closest to the first: hardly at all beside a path or a hedge
+};
+
+Dots dots_about(vec2 at, vec3 c) {
+    Dots d;
+    d.mean = c;
+    d.leaves = leafy(c) * vec4(c, 1.0);
+    vec4 v;
+    for (int i = 0; i < 4; i++) {
+        vec3 one = dot_of(at + vec2(i < 2 ? 2.5 : -2.5, (i & 1) == 0 ? 2.5 : -2.5)).rgb;
+        v[i] = dot(one, LUMA);
+        d.mean += one;
+        d.leaves += leafy(one) * vec4(one, 1.0);
+    }
+    d.mean *= 0.2;
+    float y = dot(c, LUMA), m = dot(d.mean, LUMA), part = 1.0 / max(m, 0.01);
+    d.mixed = 0.2 * part * (abs(y - m) + dot(abs(v - m), vec4(1.0)));
+    v = abs(v - y);
+    d.second = part * min(max(min(v.x, v.y), min(v.z, v.w)), min(max(v.x, v.y), max(v.z, v.w)));
+    return d;
+}
+
+// Woods are darker than meadows and fields in those pictures.  Where the sun lies on them they may be as bright, but not as green, and they are
+// uneven all over.  bright: how bright it is there in the picture, without the mission's light.
+float light_here() { return max(dot(v_color.rgb, LUMA), 0.05); }
+float wood_of(Dots d, float bright) {
+    float uneven = smoothstep(0.05, 0.10, d.second) * smoothstep(0.08, 0.12, d.mixed) * (1.0 - smoothstep(0.10, 0.13, greenness(d.mean)));
+    return max(1.0 - smoothstep(0.24, 0.30, bright), uneven * (1.0 - smoothstep(0.36, 0.44, bright)));
 }
 
 // What grows `off` metres from here.  rgb: its colour, w: how much of a wood it is.
 vec4 growth(vec2 off) {
     vec2 at = dots_at + dots_per_metre * off;
-    vec3 c = dot_of(at), mean = c;
-    vec4 leaves = leafy(c) * vec4(c, 1.0);
-    float v[4], y = dot(c, LUMA);
-    for (int i = 0; i < 4; i++) {
-        vec3 one = dot_of(at + vec2(i < 2 ? 2.5 : -2.5, (i & 1) == 0 ? 2.5 : -2.5));
-        v[i] = dot(one, LUMA);
-        mean += one;
-        leaves += leafy(one) * vec4(one, 1.0);
-    }
-    mean *= 0.2;
-    float m = dot(mean, LUMA), mixed = (abs(y - m) + abs(v[0] - m) + abs(v[1] - m) + abs(v[2] - m) + abs(v[3] - m)) / max(5.0 * m, 0.05);
-    float track = (1.0 - leafy(c)) * smoothstep(1.10, 1.35, y / max(m, 0.01));
-    return vec4(mix(mean, leaves.rgb / max(leaves.a, 0.01), smoothstep(0.5, 1.5, leaves.a)), wood_of(mean, mixed, leaves) * (1.0 - track));
+    vec4 here = dot_of(at);
+    vec3 c = here.rgb;
+    Dots d = dots_about(at, c);
+    float y = dot(c, LUMA), m = dot(d.mean, LUMA), light = light_here(), track = (1.0 - leafy(c)) * smoothstep(1.10, 1.35, y / max(m, 0.01));
+    // a dark dot between meadows is a tree of its own, or one of a row, and a bright one in a wood is none
+    float own = 1.0 - smoothstep(0.16, 0.22, y / light), wood = wood_of(d, m / light) * (1.0 - smoothstep(1.3, 1.7, y / max(m, 0.24 * light)));
+    // the colour of what is green there, as bright as all of it is; but beside a meadow a tree is not as bright as that
+    vec3 green = mix(d.mean, d.leaves.rgb / max(d.leaves.a, 0.01), smoothstep(0.5, 1.5, d.leaves.a));
+    green *= min(m, mix(0.24 * light, max(m, 0.24 * light), wood)) / max(dot(green, LUMA), 0.01);
+    float dry = dots_open ? 1.0 - open_water(here.a) : 1.0, sure = smoothstep(0.25, 0.65, max(leafy(d.mean), smoothstep(1.2, 2.4, d.leaves.a)));
+    return vec4(green, sure * max(wood, own) * (1.0 - track) * dry);
 }
 
 // The bough j of a tree, in parts of how far its crown reaches.  xyz: where its middle is, from that of the crown, w: how far it reaches.
 // any: numbers of the tree's own; u: the way it goes out, turned to that of the next one.
 vec4 bough(vec3 any, int j, inout vec2 u) {
-    if (j == 0) return vec4(0.0, 0.0, 0.38, 0.60);
+    if (j == 0) return vec4(0.48 * any.xy - 0.24, 0.36 + 0.08 * any.z, 0.54);
     u = vec2(0.5 * u.x - 0.866 * u.y, 0.5 * u.y + 0.866 * u.x);
     vec3 x = fract(any * (3.7 + 5.3 * float(j)));
-    return vec4((0.42 + 0.10 * x.x) * u, 0.40 * x.y - 0.28, 0.42 + 0.10 * x.z);
+    return vec4((0.42 + 0.10 * x.x) * u, 0.40 * x.y - 0.26, 0.44 + 0.10 * x.z);
 }
 
 // The same trees standing on the ground, each crown made of seven boughs.  A line goes up from p, `aside` for each metre: the highest place
@@ -130,6 +159,7 @@ void trees_met(vec2 p, vec2 aside, float top, float low, vec2 here, float tall, 
     bool x = abs(up.x) > abs(up.y);         // it goes from square to square along this axis, down from the top
     vec2 along = x ? vec2(q.x, up.x) : vec2(q.y, up.y), across = x ? vec2(q.y, up.y) : vec2(q.x, up.x);
     float a = dot(way, way), turned = along.y < 0.0 ? -1.0 : 1.0, start = turned * along.x, each = max(abs(along.y), 1e-3);
+    float within = rough < 0.0 ? 0.75 : 1.3;        // the square of how far a crown can reach, in parts of r
     int c = int(floor(start + each * top + REACH)), last = max(int(floor(start + each * low - REACH)), c - 24);
     for (; c >= last; c--) {
         // the trees of these squares are touched only from REACH before them to REACH behind
@@ -140,9 +170,9 @@ void trees_met(vec2 p, vec2 aside, float top, float low, vec2 here, float tall, 
         for (int k = int(floor(min(y0, y1) - REACH)); k <= int(floor(max(y0, y1) + REACH)); k++) {
             ivec2 i = x ? ivec2(n, k) : ivec2(k, n);
             vec4 t = tree_of(i, 1.0);
-            float r = t.z * APART, high = tall * (0.70 + 0.30 * fract(7.0 * t.w));
+            float r = t.z * APART, high = tall * (0.60 + 0.40 * fract(7.0 * t.w));
             vec3 m = vec3(p - t.xy * APART, r - high);
-            float b = dot(m, way), d = b * b - a * (dot(m, m) - 1.3 * r * r);
+            float b = dot(m, way), d = b * b - a * (dot(m, m) - within * r * r);
             if (d <= 0.0 || sqrt(d) - b <= a * met.x) continue;
             // whether it is there at all is up to the ground it stands on.  At the edge of a wood they are smaller
             vec4 ground = growth(t.xy * APART - here);
@@ -215,17 +245,21 @@ vec3 folds(vec2 p, float wide, float foot) {
     return sum;
 }
 
+const float LAST = 3.2;     // metres a pixel covers where the last trees are
+const float BRIGHT = 1.5;   // measured: it makes woods as bright on average as they are in the game's picture
+
 // c: the game's colour of the ground; from: metres from the camera, east, north and up; normal: which way it faces; foot: metres a
-// pixel covers; mean: the colour of its dots around there; mixed: how much they differ from that: woods do, meadows do not; leaves: the
-// sum of those that are green, and how many of the five are; sun: how much gets there.
-vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, vec3 mean, float mixed, vec4 leaves, float sun) {
-    if (foot > 4.0) return c;
+// pixel covers; dots: what is around there in the game's picture; sun: how much gets there.
+vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float sun) {
+    float pixel = length(from) * sea.l_lens.x / pc.scale;       // metres it covers across the line of sight
+    if (foot > 4.0 && pixel > LAST) return c;
     // down a steep side the pattern runs on, instead of being drawn out
     float steep = smoothstep(0.75, 0.45, normal.z), y = dot(c, LUMA), most = max(max(c.r, max(c.g, c.b)), 0.02);
     vec2 p = sea.eye.xy + from.xy + steep * normalize(normal.xy + 1e-5) * (sea.eye.z + from.z);
-    vec3 kind = mix(mean, c, smoothstep(0.03, 0.12, y) * smoothstep(0.15, 0.40, foot));     // a black dot in a wood is a gap in it
+    vec3 mean = dots.mean, kind = mix(mean, c, smoothstep(0.03, 0.12, y) * smoothstep(0.15, 0.40, foot));     // a black dot in a wood is a gap in it
+    vec4 leaves = dots.leaves;
     // close by a single dot that is not green is no clearing, but a bright one is part of a track
-    float close = 1.0 - smoothstep(0.35, 0.90, foot), much_green = 0.5 * (kind.g - max(0.97 * kind.r, kind.b)) / max(max(kind.r, max(kind.g, kind.b)), 0.02);
+    float close = 1.0 - smoothstep(0.35, 0.90, foot);
     float track = close * (1.0 - leafy(c)) * smoothstep(1.10, 1.35, y / max(dot(mean, LUMA), 0.01));
     float green = max(leafy(kind), close * smoothstep(1.2, 2.4, leaves.a)) * (1.0 - track) * (1.0 - smoothstep(0.40, 0.55, y)) * (1.0 - steep);
     float snow = smoothstep(0.42, 0.62, y) * (1.0 - smoothstep(0.12, 0.30, 1.0 - min(c.r, min(c.g, c.b)) / most));
@@ -239,27 +273,29 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, vec3 mean, float m
         bare = mix(bare, 1.0 + sun * dot(0.04 * wide.yz + 0.025 * f.yz + 0.04 * gust * fine.yz, -to.xy), snow);
     }
     // roofs and streets: level, not green, and hardly two dots alike.  No folds and stones there, only what is left of them close by
-    float built = smoothstep(0.12, 0.28, mixed) * smoothstep(0.90, 0.97, normal.z) * (1.0 - green) * (1.0 - snow);
+    float built = smoothstep(0.12, 0.28, dots.mixed) * smoothstep(0.90, 0.97, normal.z) * (1.0 - green) * (1.0 - snow);
     bare = mix(bare, 1.0 + 0.16 * folds(p + 200.0, 1.3, max(foot, 0.05)).x, built);
     float much = bare, seen = green * (1.0 - smoothstep(0.6, 2.0, foot)), leafs = 0.0, lit = 0.0;
-    float wood = green * max(smoothstep(0.09, 0.14, much_green + 0.22 - mix(y, dot(mean, LUMA), close)), smoothstep(mix(0.10, 0.04, close), mix(0.18, 0.09, close), mixed));
+    // dense enough for something to grow between the trees
+    float wood = smoothstep(0.5, 0.9, max(leafy(mean), smoothstep(2.4, 4.0, leaves.a))) * green * (1.0 - smoothstep(0.21, 0.28, mix(y, dot(mean, LUMA), close) / light_here()));
     vec3 tint = c;
     float shaded = 1.0;
-    // near by they stand on the ground: what is seen is the first one on the way down to it.  They end where a tree has only a few pixels
+    // they stand on the ground: what is seen is the first one on the way down to it.  They end where a tree has only a few pixels.  Along a
+    // slope that is hardly seen from the side the way down is as good as endless: there they are lower than they should be
     vec3 v = normalize(from);
-    float down = -v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), pixel = length(from) * sea.l_lens.x / pc.scale;
+    float down = max(-v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), 0.06);
     float tall = 11.0 * smoothstep(6.0, 30.0, length(from) * down);         // the camera never gets into one
-    float near = tall > 0.1 ? (1.0 - smoothstep(0.40, 0.80, pixel)) * smoothstep(0.03, 0.08, down) * (1.0 - steep) : 0.0;
+    float near = tall > 0.1 ? (1.0 - smoothstep(0.5 * LAST, LAST, pixel)) * (1.0 - steep) : 0.0;
     if (near > 0.0 && wood < 0.5) {     // is there anything green on the way?
         float any = leaves.a;
-        for (float h = 0.25; h < 1.1; h += 0.25) any += leafy(dot_of(dots_at - dots_per_metre * v.xy / down * h * tall));
+        for (float h = 0.25; h < 1.1; h += 0.25) any += leafy(dot_of(dots_at - dots_per_metre * v.xy / down * h * tall).rgb);
         if (any <= 0.0) near = 0.0;
     }
     if (near > 0.0) {
         vec2 aside = -v.xy / down, light = to.xy / max(to.z, 0.35);
         vec4 met = vec4(0.42 * tall * smoothstep(0.3, 0.7, wood), 0.0, 0.0, 1.0), over = met, crown, none, grown = vec4(c, 0.5), nothing;
         ivec3 whose = ivec3(0, 0, -1), nobody;
-        float rough = 0.55 * (1.0 - smoothstep(0.35, 0.80, pixel)), fold;
+        float rough = 0.55 * (1.0 - smoothstep(0.35, 0.80, pixel)), fine = 1.0 - smoothstep(0.7, 1.3, pixel), fold;
         trees_met(p, aside, tall, met.x, p, tall, rough, met, crown, whose, grown);
         vec2 there = p + aside * met.x;
         over.x = met.x + 0.3;
@@ -273,19 +309,31 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, vec3 mean, float m
                 grown = vec4(mix(mean, leaves.rgb / max(leaves.a, 0.01), smoothstep(0.5, 1.5, leaves.a)), young.w);
                 fold = 1.5 * young.x - 0.25;
                 shade = max(shade, 0.3);
-            } else fold = to_next_bough(at, crown, whose, grown.w);
+            } else {
+                fold = to_next_bough(at, crown, whose, grown.w);
+                grown.rgb *= 0.80 + 0.40 * sea_noise(crown.xy / 55.0 + 7.7).x;      // here the one kind of tree, there the other
+            }
             // bunches of leaves, and leaves, each of which looks its own way: as fine as can be seen, farther away whole twigs
-            float size = max(log2(30.0 * pixel), -1.0), finer = exp2(-floor(size)), s1 = 1.0 - smoothstep(0.35, 0.80, pixel / 0.37), s2 = 1.0 / (1.0 + 0.35 * max(size, 0.0));
-            vec4 bunch = lumps(at.zxy * 2.7 + 40.0);
-            at = at.yzx * vec3(6.0, 10.0, 8.0) + 0.8 * bunch.yzw;
-            vec4 leaf = mix(leaves_at(at * finer), leaves_at(0.5 * at * finer), fract(size));
+            float size = max(log2(30.0 * pixel), -1.0), finer = exp2(-floor(size)), s1 = 1.0 - smoothstep(0.35, 0.80, pixel / 0.37), s2 = fine / (1.0 + 0.35 * max(size, 0.0));
+            vec4 bunch = vec4(0.5, 0.0, 0.0, 0.0), leaf = bunch.yzwx;
+            if (fine > 0.0) {
+                bunch = lumps(at.zxy * 2.7 + 40.0);
+                at = at.yzx * vec3(6.0, 10.0, 8.0) + 0.8 * bunch.yzw;
+                leaf = mix(leaves_at(at * finer), leaves_at(0.5 * at * finer), fract(size));
+            }
             m = normalize(m - 0.40 * s1 * bunch.zwy);
+            // the smaller they are, the less is left of their light and dark sides
+            float small = 0.7 * smoothstep(0.6, 2.4, pixel), along = dot(v, to);
             float deep = whose.z < 0 ? smoothstep(0.15, 0.60, down) : 1.0;      // looking along the wood it is dark between them
             s2 *= deep;
-            float open = whose.z < 0 ? 0.65 : smoothstep(0.10 * tall, 0.85 * tall, met.x);
+            float open = whose.z < 0 ? 0.65 : mix(smoothstep(0.10 * tall, 0.85 * tall, met.x), 0.86, small);
             float gap = mix(1.0, 0.70 + 0.60 * bunch.x, s1) * mix(1.0, mix(1.15, 0.80, smoothstep(0.30, 0.75, leaf.w)), s2);
             lit = (0.35 + 0.65 * open) * (0.35 + 0.65 * smoothstep(-0.35, 0.9, fold)) * gap * (0.80 + 0.40 * grown.w);
-            lit *= 1.3 * (0.32 + 0.20 * m.z + 1.05 * sun * (1.0 - 0.85 * shade) * max(0.75 * dot(m, to) + 0.25, 0.0)) * exp2(1.5 * s2 * dot(leaf.xyz, normalize(to + vec3(0.0, 0.0, 1.0))));
+            // On the whole a wood is as bright as the game paints it: more so with the sun behind one, less so towards it, and under a grey sky
+            // hardly either.  0.64: how much of the sun a crown catches on average
+            float sunny = mix((1.0 - 0.85 * shade) * max(0.75 * dot(m, to) + 0.25, 0.0) / 0.64, 1.0 - 0.79 * along, small);
+            float direct = 0.75 * sun * dot(sea.l_sunny.rgb, LUMA);
+            lit *= BRIGHT * mix(0.75 + 0.42 * m.z, sunny, direct) / (1.0 - 0.32 * direct * along) * exp2(1.5 * s2 * dot(leaf.xyz, normalize(to + vec3(0.0, 0.0, 1.0))));
             lit *= 0.35 + 0.65 * deep;
             lit = min(lit, 1.4) + 0.8 * (1.0 - exp(-max(lit - 1.4, 0.0) / 0.8));       // no leaf gets lost in the brightest places
             // where the sun gets there they are yellower, and no two trees are quite the same green
@@ -293,7 +341,7 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, vec3 mean, float m
             tint = grown.rgb * (1.0 + (clamp(lit, 0.0, 1.6) - 0.8) * vec3(0.05, 0.02, -0.10) + (fract(5.0 * grown.w) - 0.5) * vec3(0.12, 0.04, -0.05));
         } else shaded = 1.0 - 0.45 * near * sun * shade;       // their shadow on the meadow beside them
     }
-    // farther away they are painted
+    // right before the camera and very far away they are painted, and so are the bushes of a meadow
     if (seen > 0.0 && leafs < 1.0) {
         vec2 bent = p + 1.1 * f.yz + 1.5 * f.x;     // no crown is round
         vec4 tree = trees(bent, APART, 0.95 * wood, foot), bush = trees(bent + 31.0, 4.0, 0.10 * green + 0.65 * wood, foot);
@@ -307,5 +355,5 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, vec3 mean, float m
     }
     much = mix(much * shaded, lit, leafs);
     c = mix(c, tint, leafs);
-    return c * mix(1.0, clamp(much, 0.1, 2.2), 1.0 - smoothstep(2.0, 4.0, foot));
+    return c * mix(1.0, clamp(much, 0.1, 2.2), max(1.0 - smoothstep(2.0, 4.0, foot), leafs));
 }

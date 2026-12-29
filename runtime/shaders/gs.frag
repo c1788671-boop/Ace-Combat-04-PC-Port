@@ -519,26 +519,7 @@ void main() {
         c.rgb *= 128.0 / 255.0;
     }
 
-    float water = 0.0, mixed = 0.0;
-    vec3 mean = c.rgb;
-    vec4 leaves = vec4(0.0);
-    if (pc.water == 1u) {
-        water = 1.0 - smoothstep(0.55, 0.92, c.a);
-        float y = dot(c.rgb, LUMA), sum, off = 0.0, v[4];
-        leaves = leafy(c.rgb) * vec4(c.rgb, 1.0);
-        for (int i = 0; i < 4; i++) {
-            vec2 at = tile + vec2(i < 2 ? 2.5 : -2.5, (i & 1) == 0 ? 2.5 : -2.5);
-            vec3 one = textureLod(tex, (at + 0.5) / pc.img_size, 0.0).rgb * v_color.rgb;
-            v[i] = dot(one, LUMA);
-            mean += one;
-            leaves += leafy(one) * vec4(one, 1.0);
-        }
-        mean *= 0.2;
-        sum = 5.0 * dot(mean, LUMA);
-        for (int i = 0; i < 4; i++) off += abs(v[i] - 0.2 * sum);
-        mixed = (off + abs(y - 0.2 * sum)) / max(sum, 0.05);
-    }
-
+    float water = pc.water == 1u ? open_water(c.a) : 0.0;
     float solid = 1.0;      // less where the game's ground, and what stands on it, thins out before its end
     if ((pc.flags.w & 4u) != 0u) {
         float ahead = 1.0 / nearness(gl_FragCoord.z);
@@ -546,9 +527,10 @@ void main() {
         if (pc.water == 1u) {
             vec3 p = out_there(to * ahead / 4.92), px = dFdx(p), py = dFdy(p), n = normalize(cross(px, py));
             dots_at = tile;
+            dots_open = tcc;
             dots_per_metre = mat2(gdx, gdy) * inverse(mat2(px.xy, py.xy));
             float a = length(px), b = length(py), foot = pow(max(a, b), 0.7) * pow(min(a, b), 0.3);     // less than it is where one looks along the ground
-            c.rgb = mix(close_ground(c.rgb, p, n.z < 0.0 ? -n : n, foot, mean, mixed, leaves, 0.3 + 0.7 * past_clouds(p, 1.0)), c.rgb, water);
+            if (water < 1.0) c.rgb = mix(close_ground(c.rgb, p, n.z < 0.0 ? -n : n, foot, dots_about(tile, c.rgb), 0.3 + 0.7 * past_clouds(p, 1.0)), c.rgb, water);
         }
         if (pc.water < 2u) c.rgb = min(c.rgb * in_the_light(out_there(to * ahead / 4.92), ahead / 4.92 * sea.l_lens.x / pc.scale, pc.water == 1u), 1.0);
         c.rgb = mix(haze_along(normalize(to)), c.rgb, clear_after(ahead / 4.92 * length(to)));

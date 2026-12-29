@@ -23,8 +23,9 @@
   bright as the original shows them, and the light from all around draws a thin bright line on their edges, so they still
   stand out over the sea. Nights are as dark as before.
 - With modern lighting, the ground is no longer a blur when you fly low. The original has one dot for three metres of
-  it. Now woods have trees with boughs and leaves that stand up from the ground: one hides the next, the sun shines on
-  them, and they throw shade on each other and on the meadow beside them. Bare land has folds and stones, and snow has
+  it. Now woods have trees with boughs and leaves that stand up from the ground, as far away as single trees can be
+  seen: one hides the next, the sun shines on them, and they throw shade on each other and on the meadow beside them.
+  Fields stay clear, with rows of trees where the original paints a hedge. Bare land has folds and stones, and snow has
   drifts. From high up nothing changes.
 - With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
   ground to a sixteenth of a pixel, which showed at higher resolutions as flickering patterns on the sea and

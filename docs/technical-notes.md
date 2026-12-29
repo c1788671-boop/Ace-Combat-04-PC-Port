@@ -434,27 +434,35 @@ General fixes that AC4 exposed:
   heights in between that the distant land does without, and cuts each from the middle of the tile to its corner.
 - **The ground close by** (`ground.glsl`, in `gs.frag`; with modern lighting): one dot of the game's pictures of the
   ground is 3.25 m wide near the aircraft and 6.5 m farther out, which is a blur from low above. `close_ground` adds
-  what is smaller, and goes by the colour alone. Where it is green and dark, or its dots differ much from each other
-  (`mixed`), it is wood. As long as a tree has more than some ten pixels it stands on the ground there, up to 11 m
-  high, with a crown of seven boughs (`bough`). `trees_met` follows the line from the camera to the ground from square
-  to square, one tree for each, and works out where it first meets a bough; then once more from there to the sun for
-  the shade, where a ball for each crown will do. Whether a tree is there is up to the ground it stands on and not to
-  that behind it: `growth` looks it up in the game's picture, and `dots_per_metre` says how far that is from the place
-  at hand. So the trees at the edge of a wood are whole, hide the meadow behind them and throw their shadow on it, and
-  there are single ones where the game has single dark dots. A bright dot that is not green is part of a track, which
-  stays clear. Lumps in the air (`lumps`) make the boughs uneven and tear their outlines; leaves, each of which looks
-  its own way (`leaves_at`), are as fine as the pixels allow, down to 6 cm. The first version had a smooth egg for
-  each crown, and however that was painted, it looked like a boulder with moss on it. Farther away the crowns are
-  painted on the ground, with bushes between them (`trees`). The game's own picture of a wood has lights and black
-  gaps between its trees, which are not where ours stand, so the mean colour of the green dots around takes its place.
-  Where it is bare there are folds and stones (`folds`); on snow, which is known by its white, or by its blue in shade
-  and at night, drifts, and ripples across the wind. Down a steep side the pattern runs on instead of being drawn out.
-  All of it stays where it is on the map. It is made of layers from 11 m down to 30 cm, each turned against the one
-  before, as their grid would show otherwise, and a layer that is finer than the pixels is left out, so that nothing
-  glitters. Level ground that is not green and where hardly two dots are alike is a town: folds would make dirt of its
-  roofs and streets, so it has none. Where a pixel covers 2 to 4 m all of it fades out. It costs 0.3 to 0.45 ms at 4x,
-  near the ground only, and low over a wood 2 ms more. Random numbers were the dearest part of that: graphics cards
-  take four times as long to multiply large whole numbers, so `any_one` and `any_of` make do with one or two.
+  what is smaller, and goes by the colour alone, without the mission's light. `growth` looks at five dots, one and
+  four about it. Woods are dark in the game's pictures: they keep below 0.24 of full brightness, fields begin at 0.31.
+  In mission 4 the sun lies on some and makes them as bright as a field, but they are not as green, and they are
+  uneven all over: at least three of the four differ from the first dot, while in a field, and beside a path or a
+  hedge, two or more are like it (`second`). A dark dot between fields is a tree of its own, or one of a row. Leaves
+  are greener than 0.065 to 0.10 (`greenness`); rock and dry ground, which are a little green too, are not. Water has
+  no trees. Trees stand on the ground, up to 11 m high, with a crown of seven boughs (`bough`), as long as a pixel
+  covers less than 1.6 to 3.2 m, which is to the horizon from low above. `trees_met` follows the line from the camera
+  to the ground from square to square, one tree for each, and works out where it first meets a bough; then once more
+  from there to the sun for the shade, where a ball for each crown will do. Whether a tree is there is up to the
+  ground it stands on and not to that behind it: `dots_per_metre` says how far that is from the place at hand in the
+  game's picture. So the trees at the edge of a wood are whole, hide the meadow behind them and throw their shadow on
+  it. A bright dot that is not green is part of a track, which stays clear. Lumps in the air (`lumps`) make the boughs
+  uneven and tear their outlines; leaves, each of which looks its own way (`leaves_at`), are as fine as the pixels
+  allow, down to 6 cm. The first version had a smooth egg for each crown, and however that was painted, it looked like
+  a boulder with moss on it. A crown is as bright on average as the game's picture is there (`BRIGHT`, measured over
+  missions 2, 4 and 10): brighter with the sun behind the camera, darker towards it, and the smaller the sun's part in
+  the mission's light, the less so. Where a tree has few pixels its light and dark sides come closer to that average,
+  which keeps the distance calm. A simpler crown for far away was slower than seven boughs everywhere: choosing
+  between the two costs more than it saves. Right before the camera and very far away crowns are painted on the
+  ground, as are the bushes of a meadow (`trees`). Where it is bare there are folds and stones (`folds`); on snow,
+  which is known by its white, or by its blue in shade and at night, drifts, and ripples across the wind. Down a steep
+  side the pattern runs on instead of being drawn out. All of it stays where it is on the map. It is made of layers
+  from 11 m down to 30 cm, each turned against the one before, as their grid would show otherwise, and a layer that is
+  finer than the pixels is left out, so that nothing glitters. Level ground that is not green and where hardly two
+  dots are alike is a town: folds would make dirt of its roofs and streets, so it has none. Where a pixel covers 2 to
+  4 m all of that fades out. It costs 0.3 to 0.45 ms at 4x, near the ground only, and over a wood up to 4 ms more.
+  Random numbers were the dearest part of that: graphics cards take four times as long to multiply large whole
+  numbers, so `any_one` and `any_of` make do with one or two.
 - **Sunlight and shade** (`ps2_light.c`, the names with `l_` in `sea.glsl`; with modern lighting): AC4 paints light
   into its colours. Ground, sky and clouds have their own for each mission; lit are only aircraft and what stands on
   the ground, by a sun, a second light and one from everywhere (`0x2A2AF0`, +0x10 and +0x40, the direction at
