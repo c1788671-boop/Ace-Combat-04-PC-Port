@@ -2,6 +2,15 @@
 // than that: crowns of trees where it is green and dark, folds and stones where it is bare, drifts where there is snow, all of it
 // lit by the sun.  It stays where it is on the map, and what a pixel would not show is left out.
 
+// The tree of a square, all in steps from one to the next.  xy: where it stands, z: how far its crown reaches, 0: there is none,
+// w: a number of its own.  None reaches more than REACH beyond its square.  Where there are fewer of them they get smaller before they are
+// gone, as `many` is that of the pixel and not of the place where the tree stands, and would cut it off along an edge.
+const float CROWN = 0.76, REACH = 0.85, APART = 7.2;        // APART: metres from one to the next
+vec4 tree_of(ivec2 c, float many) {
+    float a = 256.0 * sea_hash(c), b = 256.0 * fract(a), e = fract(b);
+    return vec4(vec2(c) + 0.05 + 0.9 * vec2(floor(b) / 256.0, fract(97.0 * e)), (CROWN - 0.30 * fract(17.0 * e)) * smoothstep(0.0, 0.3, 1.3 * many - floor(a) / 256.0), fract(41.0 * e));
+}
+
 // Trees seen from above.  p: metres east and north, wide: from one to the next, many: how much of the ground they cover.
 // x: how high it is there, 0: between them, yz: which way it leans, w: a number of the tree's own.  Where two of them meet, one
 // goes over into the other within a pixel or two: a hard edge would glitter.
@@ -11,19 +20,181 @@ vec4 trees(vec2 p, float wide, float many, float foot) {
     vec4 sum = vec4(0.0);
     float all = 1e-6, hard = 24.0 / (1.0 + 40.0 * foot / wide);
     for (int k = 0; k < 9; k++) {
-        ivec2 c = i + ivec2(k % 3 - 1, k / 3 - 1);
-        float a = 256.0 * sea_hash(c), b = 256.0 * fract(a), e = 256.0 * fract(b);
-        if (floor(a) / 256.0 > many) continue;
-        float r = 0.36 + 0.42 * floor(e) / 256.0;
-        vec2 d = (q - vec2(c) - 0.1 - 0.8 * vec2(floor(b) / 256.0, fract(e))) / r;
+        vec4 t = tree_of(i + ivec2(k % 3 - 1, k / 3 - 1), many);
+        if (t.z <= 0.05) continue;
+        vec2 d = (q - t.xy) / t.z;
         float h = 1.0 - dot(d, d);
         if (h <= 0.0) continue;
-        h = sqrt(h) * (0.55 + 0.45 * r / 0.78);
+        h = sqrt(h * t.z / CROWN);
         float w = exp2(hard * h) - 1.0;
-        sum += w * vec4(h, d, fract(41.0 * fract(b)));
+        sum += w * vec4(h, d, t.w);
         all += w;
     }
     return sum / all;
+}
+
+// Numbers of a cube of the air, 0 to 1.  c: its place times EACH.  Large numbers take long to multiply, so as few of them as will do.
+const uvec3 EACH = uvec3(1597334673u, 3812015801u, 2798796415u);
+float any_one(uvec3 c) {
+    return float((c.x ^ c.y ^ c.z) * 1597334673u >> 8u) * (1.0 / 16777216.0);
+}
+vec3 any_of(uvec3 c) {
+    uint n = (c.x ^ c.y ^ c.z) * 1597334673u;
+    n = (n ^ n >> 15u) * 2246822519u;
+    return vec3(uvec3(n >> 22u, n >> 12u, n >> 2u) & 1023u) * (1.0 / 1024.0);
+}
+
+// Lumps in the air.  x: 0 to 1, yzw: how it grows.
+vec4 lumps(vec3 p) {
+    vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+    uvec3 i = uvec3(ivec3(floor(p))) * EACH, o = i + EACH;
+    float a = any_one(i), b = any_one(uvec3(o.x, i.yz)), c = any_one(uvec3(i.x, o.y, i.z)), d = any_one(uvec3(o.xy, i.z));
+    float e = any_one(uvec3(i.xy, o.z)), g = any_one(uvec3(o.x, i.y, o.z)), h = any_one(uvec3(i.x, o.yz)), k = any_one(o);
+    float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g, k7 = b + c + e + k - a - d - g - h;
+    return vec4(a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z,
+                du * vec3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y));
+}
+
+// Leaves in the air, each looks its own way: xyz.  w: how far it is to the middle of the nearest one.  One goes over into the next: a hard
+// edge would glitter.
+vec4 leaves_at(vec3 p) {
+    vec3 i = floor(p - 0.5), at = p - i - 0.5;
+    uvec3 c = uvec3(ivec3(i)) * EACH;
+    vec4 sum = vec4(0.0);
+    float all = 1e-6;
+    for (int k = 0; k < 8; k++) {
+        uvec3 o = uvec3(k & 1, k >> 1 & 1, k >> 2);
+        vec3 r = any_of(c + o * EACH), d = at - vec3(o) - 0.8 * (r - 0.5);
+        float off = dot(d, d), w = exp2(-16.0 * off);
+        sum += w * vec4(2.0 * fract(31.0 * r) - 1.0, sqrt(off));
+        all += w;
+    }
+    return sum / all;
+}
+
+// How green a colour is, 0 to 1.
+float leafy(vec3 c) {
+    return smoothstep(0.02, 0.12, (c.g - max(0.97 * c.r, c.b)) / max(max(c.r, max(c.g, c.b)), 0.02));
+}
+
+// How much of a wood it is where these five dots are.  mean: their colour, mixed: how much they differ, leaves: the sum of the green ones.
+float wood_of(vec3 mean, float mixed, vec4 leaves) {
+    float y = dot(mean, LUMA), much = 0.5 * (mean.g - max(0.97 * mean.r, mean.b)) / max(max(mean.r, max(mean.g, mean.b)), 0.02);
+    return max(leafy(mean), smoothstep(1.2, 2.4, leaves.a)) * (1.0 - smoothstep(0.40, 0.55, y))
+         * max(smoothstep(0.09, 0.14, much + 0.22 - y), smoothstep(0.04, 0.09, mixed));
+}
+
+vec2 dots_at = vec2(0.0);               // where in its picture this place of the ground is looked up,
+mat2 dots_per_metre = mat2(0.0);        // and how far away from that a metre to the east and one to the north are
+
+vec3 dot_of(vec2 at) {
+    return textureLod(tex, (clamp(at, vec2(0.0), pc.tex_size - 1.0) + 0.5) / pc.img_size, 0.0).rgb * v_color.rgb;
+}
+
+// What grows `off` metres from here.  rgb: its colour, w: how much of a wood it is.
+vec4 growth(vec2 off) {
+    vec2 at = dots_at + dots_per_metre * off;
+    vec3 c = dot_of(at), mean = c;
+    vec4 leaves = leafy(c) * vec4(c, 1.0);
+    float v[4], y = dot(c, LUMA);
+    for (int i = 0; i < 4; i++) {
+        vec3 one = dot_of(at + vec2(i < 2 ? 2.5 : -2.5, (i & 1) == 0 ? 2.5 : -2.5));
+        v[i] = dot(one, LUMA);
+        mean += one;
+        leaves += leafy(one) * vec4(one, 1.0);
+    }
+    mean *= 0.2;
+    float m = dot(mean, LUMA), mixed = (abs(y - m) + abs(v[0] - m) + abs(v[1] - m) + abs(v[2] - m) + abs(v[3] - m)) / max(5.0 * m, 0.05);
+    float track = (1.0 - leafy(c)) * smoothstep(1.10, 1.35, y / max(m, 0.01));
+    return vec4(mix(mean, leaves.rgb / max(leaves.a, 0.01), smoothstep(0.5, 1.5, leaves.a)), wood_of(mean, mixed, leaves) * (1.0 - track));
+}
+
+// The bough j of a tree, in parts of how far its crown reaches.  xyz: where its middle is, from that of the crown, w: how far it reaches.
+// any: numbers of the tree's own; u: the way it goes out, turned to that of the next one.
+vec4 bough(vec3 any, int j, inout vec2 u) {
+    if (j == 0) return vec4(0.0, 0.0, 0.38, 0.60);
+    u = vec2(0.5 * u.x - 0.866 * u.y, 0.5 * u.y + 0.866 * u.x);
+    vec3 x = fract(any * (3.7 + 5.3 * float(j)));
+    return vec4((0.42 + 0.10 * x.x) * u, 0.40 * x.y - 0.28, 0.42 + 0.10 * x.z);
+}
+
+// The same trees standing on the ground, each crown made of seven boughs.  A line goes up from p, `aside` for each metre: the highest place
+// between top and low where it touches one of them.  here: the place that dots_at is that of; tall: how high the highest trees are; rough: how
+// uneven the boughs, -1: only how high it is there.  met: that place, if it is higher than what was met before.  x: how high, yzw: which way it
+// faces there; crown: where the middle of that one is, and how far it reaches; whose: the square of the tree, and its bough; leaves: their
+// colour, and a number of the tree's own.
+void trees_met(vec2 p, vec2 aside, float top, float low, vec2 here, float tall, float rough, inout vec4 met, inout vec4 crown, inout ivec3 whose,
+               inout vec4 leaves) {
+    vec3 way = vec3(aside, 1.0);
+    vec2 q = p / APART, up = aside / APART;
+    bool x = abs(up.x) > abs(up.y);         // it goes from square to square along this axis, down from the top
+    vec2 along = x ? vec2(q.x, up.x) : vec2(q.y, up.y), across = x ? vec2(q.y, up.y) : vec2(q.x, up.x);
+    float a = dot(way, way), turned = along.y < 0.0 ? -1.0 : 1.0, start = turned * along.x, each = max(abs(along.y), 1e-3);
+    int c = int(floor(start + each * top + REACH)), last = max(int(floor(start + each * low - REACH)), c - 24);
+    for (; c >= last; c--) {
+        // the trees of these squares are touched only from REACH before them to REACH behind
+        float h1 = min((float(c) + 1.0 + REACH - start) / each, top), h0 = max((float(c) - REACH - start) / each, low);
+        if (h1 <= met.x) break;
+        float y1 = across.x + across.y * h1, y0 = across.x + across.y * h0;
+        int n = turned > 0.0 ? c : -c - 1;
+        for (int k = int(floor(min(y0, y1) - REACH)); k <= int(floor(max(y0, y1) + REACH)); k++) {
+            ivec2 i = x ? ivec2(n, k) : ivec2(k, n);
+            vec4 t = tree_of(i, 1.0);
+            float r = t.z * APART, high = tall * (0.70 + 0.30 * fract(7.0 * t.w));
+            vec3 m = vec3(p - t.xy * APART, r - high);
+            float b = dot(m, way), d = b * b - a * (dot(m, m) - 1.3 * r * r);
+            if (d <= 0.0 || sqrt(d) - b <= a * met.x) continue;
+            // whether it is there at all is up to the ground it stands on.  At the edge of a wood they are smaller
+            vec4 ground = growth(t.xy * APART - here);
+            float grown = smoothstep(0.0, 0.3, 1.25 * ground.w - fract(13.0 * t.w));
+            if (grown < 0.1) continue;
+            r *= 0.5 + 0.5 * grown;
+            high *= 0.5 + 0.5 * grown;
+            m.z = r - high;
+            if (rough < 0.0) {      // for a shadow a ball will do
+                b = dot(m, way);
+                d = b * b - a * (dot(m, m) - 0.75 * r * r);
+                if (d > 0.0) met.x = max(met.x, (sqrt(d) - b) / a);
+                continue;
+            }
+            vec2 u = vec2(cos(6.2832 * t.w), sin(6.2832 * t.w));
+            vec3 any = any_of(uvec3(i, 0) * EACH);
+            for (int j = 0; j < 7; j++) {
+                vec4 one = bough(any, j, u);
+                vec3 o = m - r * one.xyz;
+                float ball = r * one.w, e = dot(o, way), s = dot(o, o), most = ball * (1.0 + 0.5 * rough);
+                d = e * e - a * (s - most * most);
+                if (d <= 0.0 || sqrt(d) - e <= a * met.x) continue;
+                vec4 lump = vec4(0.5, 0.0, 0.0, 0.0);
+                if (rough > 0.0) {      // seen from the side the edge is torn, by bunches of leaves with air between them
+                    float mid = -e / a, edge = 1.0 - d / (a * most * most), h = (sqrt(d) - e) / a;
+                    if (edge > 0.45 && edge > 1.0 - 0.9 * rough * any_one(uvec3(ivec3(floor(vec3(p + aside * mid, mid) * 3.1))) * EACH)) continue;
+                    lump = lumps(mix(vec3(p + aside * h, h), vec3(p + aside * mid, mid), smoothstep(0.5, 1.0, edge)) * 1.3);
+                    ball *= 1.0 + rough * (lump.x - 0.5);
+                    d = e * e - a * (s - ball * ball);
+                    if (d <= 0.0 || sqrt(d) - e <= a * met.x) continue;
+                }
+                met.x = (sqrt(d) - e) / a;
+                met.yzw = normalize((o + way * met.x) / ball - 0.9 * rough * lump.yzw);
+                crown = vec4(t.xy * APART, high - r, r);
+                whose = ivec3(i, j);
+                leaves = vec4(ground.rgb, t.w);
+            }
+        }
+    }
+}
+
+// How far it is from a place on a bough to the next one of that tree: deep between two of them it is dark.  at: metres east, north and up.
+float to_next_bough(vec3 at, vec4 crown, ivec3 whose, float own) {
+    float off = 9.0;
+    vec2 u = vec2(cos(6.2832 * own), sin(6.2832 * own));
+    vec3 any = any_of(uvec3(whose.xy, 0) * EACH);
+    at -= crown.xyz;
+    for (int j = 0; j < 7; j++) {
+        vec4 one = crown.w * bough(any, j, u);
+        if (j != whose.z) off = min(off, length(at - one.xyz) - one.w);
+    }
+    return off;
 }
 
 // Folds from `wide` metres down that run in no direction of their own.  x: height, yz: slope.
@@ -45,13 +216,18 @@ vec3 folds(vec2 p, float wide, float foot) {
 }
 
 // c: the game's colour of the ground; from: metres from the camera, east, north and up; normal: which way it faces; foot: metres a
-// pixel covers; mixed: how much its dots differ around there, against their mean: woods do, meadows do not; sun: how much gets there.
-vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, float mixed, float sun) {
+// pixel covers; mean: the colour of its dots around there; mixed: how much they differ from that: woods do, meadows do not; leaves: the
+// sum of those that are green, and how many of the five are; sun: how much gets there.
+vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, vec3 mean, float mixed, vec4 leaves, float sun) {
     if (foot > 4.0) return c;
     // down a steep side the pattern runs on, instead of being drawn out
     float steep = smoothstep(0.75, 0.45, normal.z), y = dot(c, LUMA), most = max(max(c.r, max(c.g, c.b)), 0.02);
     vec2 p = sea.eye.xy + from.xy + steep * normalize(normal.xy + 1e-5) * (sea.eye.z + from.z);
-    float leafy = (c.g - max(0.97 * c.r, c.b)) / most, green = smoothstep(0.02, 0.12, leafy) * (1.0 - smoothstep(0.40, 0.55, y)) * (1.0 - steep);
+    vec3 kind = mix(mean, c, smoothstep(0.03, 0.12, y) * smoothstep(0.15, 0.40, foot));     // a black dot in a wood is a gap in it
+    // close by a single dot that is not green is no clearing, but a bright one is part of a track
+    float close = 1.0 - smoothstep(0.35, 0.90, foot), much_green = 0.5 * (kind.g - max(0.97 * kind.r, kind.b)) / max(max(kind.r, max(kind.g, kind.b)), 0.02);
+    float track = close * (1.0 - leafy(c)) * smoothstep(1.10, 1.35, y / max(dot(mean, LUMA), 0.01));
+    float green = max(leafy(kind), close * smoothstep(1.2, 2.4, leaves.a)) * (1.0 - track) * (1.0 - smoothstep(0.40, 0.55, y)) * (1.0 - steep);
     float snow = smoothstep(0.42, 0.62, y) * (1.0 - smoothstep(0.12, 0.30, 1.0 - min(c.r, min(c.g, c.b)) / most));
     snow = max(snow, smoothstep(0.10, 0.25, (c.b - c.r) / most)) * (1.0 - steep);       // or it is blue: in the shade, or by night
     vec3 to = normalize(sea.shine.xyz + vec3(0.0, 0.0, 1e-3)), f = folds(p, 11.0, foot);
@@ -62,24 +238,74 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, float mixed, float
         float gust = smoothstep(0.45, 0.80, sea_noise(p / 90.0).x);
         bare = mix(bare, 1.0 + sun * dot(0.04 * wide.yz + 0.025 * f.yz + 0.04 * gust * fine.yz, -to.xy), snow);
     }
-    float much = bare, seen = green * (1.0 - smoothstep(0.6, 2.0, foot));
-    if (seen > 0.0) {
-        float off = smoothstep(40.0, 260.0, length(from)), top = 0.0;
-        float wood = green * max(smoothstep(0.09, 0.14, 0.5 * leafy + 0.22 - y), smoothstep(0.10, 0.18, mixed));
-        if (off > 0.0) {
-            vec2 bent = p + 1.1 * f.yz + 1.5 * f.x;     // no crown is round
-            vec4 tree = trees(bent, 8.5, 0.95 * wood, foot), bush = trees(bent + 31.0, 4.0, 0.10 * green + 0.65 * wood, foot);
-            bush.x *= 0.45;
-            tree = mix(tree, bush, smoothstep(-0.05 - 0.2 * foot, 0.05 + 0.2 * foot, bush.x - tree.x));
-            vec3 n = normalize(vec3(tree.yz + 0.35 * f.yz, 0.35 + sqrt(max(1.0 - dot(tree.yz, tree.yz), 0.0))));
-            float crown = (0.42 + 1.25 * sun * max(dot(n, to), 0.0)) * (0.75 + 0.5 * tree.w) * (1.0 + 0.7 * f.x), under = mix(bare, 0.40 + 0.3 * f.x, wood);
-            top = mix(under, crown, smoothstep(0.0, 0.25 + 0.3 * foot, tree.x));
-        }
-        if (off < 1.0) {        // right before the camera, crowns seen from above would be painted discs: leaves without an outline
-            vec3 leaves = folds(p + 90.0, 5.0, max(foot, 0.10));
-            top = mix(0.80 + 0.55 * leaves.x + 0.12 * sun * dot(leaves.yz, -to.xy), top, off);
-        }
-        much = mix(much, top, seen);
+    // roofs and streets: level, not green, and hardly two dots alike.  No folds and stones there, only what is left of them close by
+    float built = smoothstep(0.12, 0.28, mixed) * smoothstep(0.90, 0.97, normal.z) * (1.0 - green) * (1.0 - snow);
+    bare = mix(bare, 1.0 + 0.16 * folds(p + 200.0, 1.3, max(foot, 0.05)).x, built);
+    float much = bare, seen = green * (1.0 - smoothstep(0.6, 2.0, foot)), leafs = 0.0, lit = 0.0;
+    float wood = green * max(smoothstep(0.09, 0.14, much_green + 0.22 - mix(y, dot(mean, LUMA), close)), smoothstep(mix(0.10, 0.04, close), mix(0.18, 0.09, close), mixed));
+    vec3 tint = c;
+    float shaded = 1.0;
+    // near by they stand on the ground: what is seen is the first one on the way down to it.  They end where a tree has only a few pixels
+    vec3 v = normalize(from);
+    float down = -v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), pixel = length(from) * sea.l_lens.x / pc.scale;
+    float tall = 11.0 * smoothstep(6.0, 30.0, length(from) * down);         // the camera never gets into one
+    float near = tall > 0.1 ? (1.0 - smoothstep(0.40, 0.80, pixel)) * smoothstep(0.03, 0.08, down) * (1.0 - steep) : 0.0;
+    if (near > 0.0 && wood < 0.5) {     // is there anything green on the way?
+        float any = leaves.a;
+        for (float h = 0.25; h < 1.1; h += 0.25) any += leafy(dot_of(dots_at - dots_per_metre * v.xy / down * h * tall));
+        if (any <= 0.0) near = 0.0;
     }
+    if (near > 0.0) {
+        vec2 aside = -v.xy / down, light = to.xy / max(to.z, 0.35);
+        vec4 met = vec4(0.42 * tall * smoothstep(0.3, 0.7, wood), 0.0, 0.0, 1.0), over = met, crown, none, grown = vec4(c, 0.5), nothing;
+        ivec3 whose = ivec3(0, 0, -1), nobody;
+        float rough = 0.55 * (1.0 - smoothstep(0.35, 0.80, pixel)), fold;
+        trees_met(p, aside, tall, met.x, p, tall, rough, met, crown, whose, grown);
+        vec2 there = p + aside * met.x;
+        over.x = met.x + 0.3;
+        trees_met(there - light * met.x, light, tall, over.x, p, tall, -1.0, over, none, nobody, nothing);
+        float shade = smoothstep(0.3, 2.5, over.x - met.x);
+        if (whose.z >= 0 || wood > 0.0) {
+            vec3 at = vec3(there, met.x), m = met.yzw;
+            if (whose.z < 0) {      // between them lower ones
+                vec4 young = trees(there + 31.0, 4.0, 0.95 * wood, pixel);
+                m = normalize(vec3(young.yz, 0.35 + sqrt(max(1.0 - dot(young.yz, young.yz), 0.0))));
+                grown = vec4(mix(mean, leaves.rgb / max(leaves.a, 0.01), smoothstep(0.5, 1.5, leaves.a)), young.w);
+                fold = 1.5 * young.x - 0.25;
+                shade = max(shade, 0.3);
+            } else fold = to_next_bough(at, crown, whose, grown.w);
+            // bunches of leaves, and leaves, each of which looks its own way: as fine as can be seen, farther away whole twigs
+            float size = max(log2(30.0 * pixel), -1.0), finer = exp2(-floor(size)), s1 = 1.0 - smoothstep(0.35, 0.80, pixel / 0.37), s2 = 1.0 / (1.0 + 0.35 * max(size, 0.0));
+            vec4 bunch = lumps(at.zxy * 2.7 + 40.0);
+            at = at.yzx * vec3(6.0, 10.0, 8.0) + 0.8 * bunch.yzw;
+            vec4 leaf = mix(leaves_at(at * finer), leaves_at(0.5 * at * finer), fract(size));
+            m = normalize(m - 0.40 * s1 * bunch.zwy);
+            float deep = whose.z < 0 ? smoothstep(0.15, 0.60, down) : 1.0;      // looking along the wood it is dark between them
+            s2 *= deep;
+            float open = whose.z < 0 ? 0.65 : smoothstep(0.10 * tall, 0.85 * tall, met.x);
+            float gap = mix(1.0, 0.70 + 0.60 * bunch.x, s1) * mix(1.0, mix(1.15, 0.80, smoothstep(0.30, 0.75, leaf.w)), s2);
+            lit = (0.35 + 0.65 * open) * (0.35 + 0.65 * smoothstep(-0.35, 0.9, fold)) * gap * (0.80 + 0.40 * grown.w);
+            lit *= 1.3 * (0.32 + 0.20 * m.z + 1.05 * sun * (1.0 - 0.85 * shade) * max(0.75 * dot(m, to) + 0.25, 0.0)) * exp2(1.5 * s2 * dot(leaf.xyz, normalize(to + vec3(0.0, 0.0, 1.0))));
+            lit *= 0.35 + 0.65 * deep;
+            lit = min(lit, 1.4) + 0.8 * (1.0 - exp(-max(lit - 1.4, 0.0) / 0.8));       // no leaf gets lost in the brightest places
+            // where the sun gets there they are yellower, and no two trees are quite the same green
+            leafs = near * (whose.z < 0 ? wood : 1.0);
+            tint = grown.rgb * (1.0 + (clamp(lit, 0.0, 1.6) - 0.8) * vec3(0.05, 0.02, -0.10) + (fract(5.0 * grown.w) - 0.5) * vec3(0.12, 0.04, -0.05));
+        } else shaded = 1.0 - 0.45 * near * sun * shade;       // their shadow on the meadow beside them
+    }
+    // farther away they are painted
+    if (seen > 0.0 && leafs < 1.0) {
+        vec2 bent = p + 1.1 * f.yz + 1.5 * f.x;     // no crown is round
+        vec4 tree = trees(bent, APART, 0.95 * wood, foot), bush = trees(bent + 31.0, 4.0, 0.10 * green + 0.65 * wood, foot);
+        bush.x *= 0.45;
+        vec4 plan = mix(tree, bush, smoothstep(-0.05 - 0.2 * foot, 0.05 + 0.2 * foot, bush.x - tree.x));
+        vec3 n = normalize(vec3(plan.yz + 0.35 * f.yz, 0.35 + sqrt(max(1.0 - dot(plan.yz, plan.yz), 0.0))));
+        float crown = (0.42 + 1.25 * sun * max(dot(n, to), 0.0)) * (0.75 + 0.5 * plan.w) * (1.0 + 0.7 * f.x), under = mix(bare, 0.40 + 0.3 * f.x, wood);
+        much = mix(much, mix(under, crown, smoothstep(0.0, 0.25 + 0.3 * foot, plan.x)), seen);
+        // the game's picture of a wood has its own lights and gaps, which are not where these trees are
+        c = mix(c, mean, 0.85 * seen * wood * (1.0 - smoothstep(0.35, 1.5, foot)));
+    }
+    much = mix(much * shaded, lit, leafs);
+    c = mix(c, tint, leafs);
     return c * mix(1.0, clamp(much, 0.1, 2.2), 1.0 - smoothstep(2.0, 4.0, foot));
 }

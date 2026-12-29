@@ -73,7 +73,7 @@ Rain in mission 1, seen from the cockpit.
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from below against a blue sky, with two flat flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
-    <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire over a cloud of dust in a forest, with sparks flying off on all sides"><br>A crash on land.</td>
+    <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire over a cloud of dust in a dense forest, with mountains behind it"><br>A crash on land.</td>
   </tr>
 </table>
 
@@ -82,7 +82,7 @@ flight display is hidden in them.
 
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
-| **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees, folds in the ground and snow drifts instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
+| **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees that stand up from the ground, folds and stones, and snow drifts instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
 | **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They are where the original has them, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. | Post-processing > Clouds |
 | **Inside a cloud** | The view turns grey and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
@@ -107,6 +107,7 @@ Known limits:
 - Only the first mission has been played with all of this. All 18 were looked at in short flights.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
+- Trees are drawn into the ground. They hide each other, but not vehicles and buildings that stand among them.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.
