@@ -1,38 +1,68 @@
-// How dense a cloud is, shared by cloud.frag and cloud_way.frag.  Needs sampler3D noise: r: billows, gba: finer and finer cells.
+// How dense the clouds are, shared by cloud.frag and cloud_way.frag.  Needs sampler3D noise: r: billows, gba: finer and finer
+// cells, and sampler2D map: r: how thick the layer is there, g: how high it swells up.
 #include "cloud.glsl"
 
-const float FULL_WIDE = 0.66, FULL_HIGH = 0.56;         // the card's picture leaves its corners empty
+const float THICK = 0.012;      // light lost per metre where they are densest; ps2_cloud.c has it too
+const float FLAT = 1.5;         // the billows are so much wider than high; there, too
+const float TALL = 3.2;         // the highest towers reach so much higher than the rest of the layer; there, too
+float wisps = 0.5;              // the finest billows at the last place looked at closely
+float soft = 0.0;               // 1 for what is close by: whoever flies through sees veils, no edges
 
-vec2 radius_of(int i) { return cloud.size[i].xy * vec2(FULL_WIDE, FULL_HIGH); }
-
-float wisps = 0.5;      // the finest billows at the last place looked at closely
-
-// How dense the cloud is, 0 to 1.  p: from its middle.
-float density(vec3 p, int i, vec2 r, float fine) {
-    vec3 q = vec3(p.xy / r.x, p.z / r.y);
-    if (q.z < 0.0) q.z *= 1.5;                          // flatter underneath
-    float inside = 1.0 - dot(q, q);
-    if (inside <= 0.0) return 0.0;
-    float seed = cloud.place[i].w;
-    vec3 at = p / (1.9 * r.x) + vec3(seed, seed * 7.13, seed * 3.71) + vec3(0.0, 0.0, -0.0015 * cloud.down.w);
-    float d = textureLod(noise, at, 0.0).r - mix(0.70, 0.12, sqrt(inside)) + 0.10 * (1.0 - fine);
-    if (d <= 0.0) return 0.0;
-    if (fine > 0.0) {
-        vec3 c = textureLod(noise, at * 3.1 + 0.31, 0.0).gba, e = textureLod(noise, at * 9.7 + 0.77, 0.0).gba;
-        wisps = 0.65 * dot(c, vec3(0.5, 0.3, 0.2)) + 0.35 * dot(e, vec3(0.4, 0.35, 0.25));
-        d -= fine * (1.0 - wisps) * 0.62 * (1.0 - smoothstep(0.1, 0.6, d));
-    }
-    return clamp(d * mix(2.4, 8.0, fine), 0.0, 1.0) * smoothstep(0.0, 0.12, inside);
+// From where to where a line of sight is in the layer.  way: its direction, most: how far it goes.
+vec2 layer_on(vec3 way, float most) {
+    float top = cloud.layer.x + TALL * cloud.layer.y, bottom = cloud.layer.x - cloud.layer.z;
+    float z = abs(way.z) < 1e-5 ? 1e-5 : way.z;
+    vec2 t = vec2(bottom, top) / z;
+    return vec2(max(min(t.x, t.y), 0.6 * cloud.down.w), min(max(t.x, t.y), min(most, cloud.map.w)));
 }
 
-// Wisps too small to see from outside: from a few metres to 60 across and drawn out along
-// the flight, they rush past whoever flies through.  far: distance in metres.  Returns 0
-// to 1, most of it empty.
-float wisp(vec3 p, float far) {
-    vec3 way = vec3(cloud.sun.w, cloud.shade.w, cloud.depth.w);
-    p -= way * dot(p, way) * 0.6;
-    vec4 a = textureLod(noise, p / 140.0 + 0.13, 0.0), b = textureLod(noise, p / 43.0 + 0.59, 0.0);
-    float fine = 1.0 - smoothstep(30.0, 110.0, far), n = 0.60 * a.r + 0.25 * a.b + 0.25 * b.g;
-    if (fine > 0.0) n += fine * 0.30 * (textureLod(noise, p / 15.0 + 0.31, 0.0).g - 0.45);
-    return smoothstep(0.55, 0.72, n);
+// How long the step from here is: short ones close to the camera, and longer the farther away.
+const int LEAP = 5;             // so many of them at once where there is no cloud
+float stride(float far) { return max(min(5.0 + 0.1 * far, 1200.0 / cloud.ahead.w), 0.2 * far / cloud.ahead.w); }
+
+// How thick the layer is over a place, and how high it swells up.  p: from the camera, wide: how much of it one look takes in.
+vec2 cover(vec3 p, float wide) {
+    return textureLod(map, cloud.map.xy + vec2(p.x, -p.y) * cloud.map.z, log2(max(wide / 300.0, 1.0))).rg;
+}
+
+// How far within the bounds of the clouds a place is: 0 at the edge, 1 in the middle of the thickest.  z: above the layer's middle.
+float within(float z, vec2 much) {
+    float tower = clamp(2.3 * much.g - 1.05, 0.0, 1.0) * clamp(1.6 * much.r - 0.4, 0.0, 1.0);
+    z /= z > 0.0 ? cloud.layer.y * (0.40 + 0.60 * much.g + (TALL - 1.0) * tower) : cloud.layer.z * (0.70 + 0.30 * much.g);
+    return much.r - z * z;
+}
+
+// 0 in the layer, 1 high up in a tower.
+float in_tower(float z) { return clamp(z / cloud.layer.y - 0.6, 0.0, 1.0); }
+
+// How much of the finest billows is to be seen so far away.
+float detail(float far) {
+    soft = 1.0 - smoothstep(30.0, 450.0, far);
+    return 1.0 - 0.7 * smoothstep(8000.0, 30000.0, far);
+}
+
+// How dense the cloud is there, 0 to 1.
+float density(vec3 p, float fine, float wide) {
+    vec2 much = cover(p, wide);
+    float z = p.z - cloud.layer.x, inside = within(z, much);
+    if (inside <= 0.0) return 0.0;
+    vec3 at = p * vec3(1.0, 1.0, FLAT) * cloud.layer.w + cloud.from.xyz, c = vec3(0.0);
+    if (fine > 0.0) {
+        c = textureLod(noise, at * 3.1 + 0.31, 0.0).gba;
+        at += 0.07 * (c - 0.5);             // bent by finer ones: the noise has too few values to be round close by
+        z += 0.035 / cloud.layer.w * (1.0 + in_tower(z)) * max(0.75 - dot(c, vec3(0.5, 0.3, 0.2)), 0.0) * smoothstep(0.0, 0.4, z / cloud.layer.y);
+        inside = within(z, much);           // and so is the top, which would be a plain dome else
+        if (inside <= 0.0) return 0.0;
+    }
+    // a tower is filled less: its outline is that of its billows, and not a smooth cone
+    float rise = in_tower(z), rough = 1.0 - fine;
+    float d = textureLod(noise, at, 0.0).r - mix(0.70, 0.12, sqrt(inside * (1.0 - (0.45 + 0.5 * rough) * rise))) + 0.10 * rough * (1.0 - 0.5 * rise) + 0.05 * soft;
+    if (d <= 0.0) return 0.0;
+    if (fine > 0.0) {
+        vec3 e = textureLod(noise, at * 9.7 + 0.77, 0.0).gba;
+        wisps = 0.65 * dot(c, vec3(0.5, 0.3, 0.2)) + 0.35 * mix(dot(e, vec3(0.4, 0.35, 0.25)), 0.5, soft);
+        d -= fine * (1.0 - wisps) * 0.50 * (1.0 - smoothstep(0.1, 0.6, d));
+    }
+    d = clamp(d * mix(2.4, 6.0, fine * (1.0 - 0.4 * soft)), 0.0, 1.0) * smoothstep(0.0, 0.12, inside);
+    return cloud.down.w > 0.0 ? d * smoothstep(0.6, 1.0, length(p) / cloud.down.w) : d;
 }

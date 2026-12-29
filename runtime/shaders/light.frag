@@ -55,6 +55,59 @@ float around(vec2 uv, float q, float y) {
 #include "oil.glsl"
 #include "rain.glsl"
 
+// How far from the sun one looks here, as an angle.
+float from_sun() {
+    vec3 v = vec3((gl_FragCoord.xy / sea.view.z - sea.l_lens.zw) * sea.l_lens.xy, 1.0);
+    return acos(clamp(dot(v, sea.l_to.xyz) / length(v), -1.0, 1.0));
+}
+
+// The sun lights up the haze around it: what lies far away, and the sky right over the horizon.
+vec3 sun_in_haze(vec3 c, float z) {
+    vec3 v = vec3((gl_FragCoord.xy / sea.view.z - sea.l_lens.zw) * sea.l_lens.xy, 1.0);
+    float stretch = length(v), much = z > SKY ? 1.0 - clear_after(stretch / (4.92 * nearness(z))) : exp(-max(dot(v, sea.l_up.xyz) / stretch, 0.0) / 0.07);
+    float off = from_sun();
+    vec3 light = sea.l_glow.w * much * sea.l_glow.rgb * (0.45 * exp(-off / 0.12) + 0.25 * exp(-off / 0.45));
+    c = min(c, 1.0);
+    return sqrt(1.0 - (1.0 - c * c) * exp(-light));
+}
+
+// How the picture is developed.  deep: how much contrast it gets.
+vec3 developed(vec3 c, float deep) {
+    c *= sea.l_white.rgb;
+    // neither purple nor pink, but for strong colours, which are paint or fire
+    float most = max(c.r, max(c.g, c.b)), purple = max(0.52 * c.r + 0.48 * c.b - c.g, 0.0), red = smoothstep(-1.0, 1.0, (c.r - c.b) / max(purple, 1e-3));
+    purple *= 1.0 - red * smoothstep(0.25, 0.5, (c.r - c.g) / max(most, 1e-3));
+    c += sea.l_tone.z * purple * mix(vec3(-0.74, 0.56, -0.12), vec3(-0.12, 0.56, -0.74), red);
+    float y = dot(c, LUMA);
+    c = max(mix(vec3(y), c, 1.0 + sea.l_tone.y), 0.0) * mix(1.0, y * (3.0 - 2.0 * y), deep);
+    // the brightest parts keep their colour and shape
+    float high = max(c.r, max(c.g, c.b)), over = max(high - 0.75, 0.0);
+    return c * (1.0 - over * over / (over + 0.6) / max(high, 1e-3));
+}
+
+// The game's wings are as thin as paper.  A real one has round edges, and there a thin line shines in the light from all
+// around: without it a dark aircraft is lost in front of the haze over the sea.  seen: how much of it no cloud hides.
+vec3 on_edges(vec3 c, vec2 uv, float z, float seen) {
+    float q = nearness(z);
+    if (z <= SKY || q > 0.04 || q < 0.003) return c;        // between the cockpit and 70 metres
+    vec2 wide = 0.4 * sea.view.z * vec2(1.0, pc.area.z) / vec2(textureSize(depth, 0)), to = vec2(0.0);
+    float open = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 way = vec2(cos(0.785398 * float(i)), sin(0.785398 * float(i)));
+        float there = nearness(textureLod(depth, clamp(uv + way * wide, vec2(pc.left, 0.0), pc.area.xy), 0.0).r);
+        float off = 1.0 - smoothstep(0.35, 0.7, max(there, 0.0) / q);
+        to += off * way;
+        open += off;
+    }
+    seen *= smoothstep(0.5, 3.0, open) * length(to) / max(open, 1e-3);
+    if (seen <= 0.0) return c;
+    vec3 n = normalize(vec3(normalize(to), -0.7)), p = vec3((gl_FragCoord.xy / sea.view.z - sea.l_lens.zw) * sea.l_lens.xy, 1.0) / (4.92 * q);
+    float sun = max(dot(n, sea.sun.xyz), 0.0) * (0.42 + 0.58 * past_clouds(out_there(p), 60.0)), up = dot(reflect(vec3(0.0, 0.0, 1.0), n), sea.up.xyz);
+    vec3 light = sea.sunlight.rgb * sun + mix(sea.below.rgb, sea.above.rgb, 0.5 + 0.5 * dot(n, sea.up.xyz));
+    vec3 around = mix(sea.c_ground.rgb, mix(sea.c_line.rgb, sea.c_sky.rgb, smoothstep(0.0, 0.7, up)), smoothstep(-0.2, 0.2, up));
+    return max(c, mix(c, 0.45 * light + 0.35 * around, 0.7 * seen));
+}
+
 void main() {
     vec2 uv = v_uv;
     vec4 water = vec4(0.0);
@@ -73,6 +126,7 @@ void main() {
         vec3 behind = max(here.rgb - cloud.rgb - cloud.a * sea.fog.rgb, -cloud.a * sea.fog.rgb);
         c = max(here.rgb - cloud.a * sea.fog.rgb - behind + (cloud.a * sea.fog.rgb + behind * gain) * shade, 0.0);
     }
+    if (sea.l_glow.w > 0.0) c = mix(c, sun_in_haze(c, z), 0.3 + 0.7 * cloud.a);
     if (sea.g_rain.w > 0.0) c = max(c + rain_air(uv, here.rgb), 0.0);
     c = min(c * (1.0 - water.x) + water.yzw, 1.0);
     // clouds, waves and folds in the ground stand out from what is around them
@@ -88,7 +142,10 @@ void main() {
     c = mix(vec3(y), c, 1.0 - BLUE * smoothstep(0.0, 0.25, (c.b - c.r)));   // the haze is less blue
     c *= mix(1.0, y * (3.0 - 2.0 * y), CONTRAST * smoothstep(0.08, 0.4, y));                          // deeper darks, brighter lights
     y = dot(c, LUMA);
-    c += smoothstep(0.03, 0.25, y) * (y - 0.45) * vec3(0.06, 0.01, -0.05);                   // warmer lights, cooler darks
+    c += smoothstep(0.03, 0.25, y) * (y - 0.45) * vec3(0.06, 0.01, -0.05) * (sea.l_glow.w > 0.0 ? 0.4 : 1.0);     // warmer lights, cooler darks
+    if (sea.l_tone.z > 0.0) c = developed(c, sea.l_tone.x * (1.0 - smoothstep(0.02, 0.04, nearness(z))));      // the cockpit is dark enough
+    if (z <= SKY) c += (1.0 - c) * cloud.a * smoothstep(0.80, 1.0, min(here.r, min(here.g, here.b))) * smoothstep(0.30, 0.15, from_sun());    // the sun itself is white, but not a fire before the sky
+    c = on_edges(c, uv, z, cloud.a);
     if (sea.g_oil.x > 0.0) c = oil_before(c, v_uv);
     out_color = vec4(c + (hash(gl_FragCoord.xy + 17.0) - 0.5) / 255.0, here.a);    // noise hides steps between 8-bit colours
 }

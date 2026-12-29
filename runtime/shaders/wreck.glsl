@@ -131,8 +131,9 @@ vec4 wreck(vec4 c, vec3 paint) {
     float soot = state.y * clamp(0.78 + 0.75 * (streaks - 0.46) + 1.5 * (patches - 0.46), 0.25, 1.0);
     soot = clamp(max(soot, burnt * (0.62 + 0.75 * mid)), 0.0, 1.0);
     float gloss = 0.35, dim = 1.0;
-    vec3 glow = vec3(0.0);
+    vec3 glow = vec3(0.0), clean;
     if (kind == 0u || kind == 4u) {
+        paint = clean = with_sheen(paint);
         if (kind == 4u) soot = clamp(0.30 + 1.3 * (mid + 0.25 * fract(own * 0.37) - 0.45), 0.0, 1.0);
         paint *= mix(vec3(1.0), vec3(0.050, 0.047, 0.046), soot);
         gloss = mix(0.35, 0.10, soot);
@@ -154,6 +155,7 @@ vec4 wreck(vec4 c, vec3 paint) {
             paint = vec3(0.15, 0.155, 0.13) * bright;
             dim = 0.5;
         } else paint = vec3(0.25, 0.245, 0.24) * (0.6 + 0.7 * fract(own * 0.31));
+        clean = paint;
         soot = clamp(0.35 + 0.9 * (mid - 0.3) + 0.25 * burnt, 0.0, 1.0);
         paint *= mix(1.0, 0.16, soot);
         gloss = kind == 2u ? 0.45 * (1.0 - soot) + 0.08 : 0.08;
@@ -179,7 +181,7 @@ vec4 wreck(vec4 c, vec3 paint) {
         vec3 shine = sea.sunlight.rgb * lit * gloss * (0.9 * spot * spot + 0.30 * pow(at, 10.0)) * (0.8 + 1.2 * rim);
         float mirror = dot(reflect(-eye, normal), sea.up.xyz), soft = 0.05 + 0.4 * rough;
         vec3 around = mix(sea.c_ground.rgb, mix(sea.c_line.rgb, sea.c_sky.rgb, smoothstep(0.0, 0.7, mirror)), smoothstep(-soft, soft, mirror));
-        col = mix(paint * light, around, min(gloss * (0.14 + 0.55 * rim), 0.75) * dim) + shine;
+        col = mix(before_light(paint * light, dot(clean * light, LUMA)), around, min(gloss * (0.14 + 0.55 * rim), 0.75) * dim) + shine;
         col = mix(col, 1.0 - 0.2 * exp(-(col - 0.8) / 0.2), step(0.8, col));
     } else col = paint * (v_color.rgb * dim + fire);
     return vec4(col + glow, c.a);

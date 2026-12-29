@@ -43,10 +43,10 @@ vec3 rain_air(vec2 uv, vec3 here) {
     vec2 to[3];
     for (int k = 0; k < 3; k++) {
         vec3 look = v + nearer * (0.9 + 0.1 * float(k)) + beside * (0.0030 * thread.x + 0.0009 * float(k - 1));
-        to[k] = clamp((look.xy / look.z * sea.g_lens.xy + sea.g_lens.zw) / sea.g_area.xy * pc.area.xy, vec2(0.002), pc.area.xy - 0.002);
+        to[k] = clamp((look.xy / look.z * sea.g_lens.xy + sea.g_lens.zw) / sea.g_area.xy * pc.area.xy, vec2(pc.left, 0.0) + 0.002, pc.area.xy - 0.002);
     }
     if (textureLod(depth, to[1], 0.0).r > sea.g_area.z) return vec3(0.0);
     vec3 there = vec3(textureLod(scene, to[0], 0.0).r, textureLod(scene, to[1], 0.0).g, textureLod(scene, to[2], 0.0).b);
-    there = mix(there, 0.5 * (blurred(uv, 6.5) + blurred(0.5 * pc.area.xy, 8.0)), 0.45) * (0.88 + 0.26 * fract(thread.w * 17.0));
+    there = mix(there, 0.5 * (blurred(uv, 6.5) + blurred(0.5 * (pc.area.xy + vec2(pc.left, 0.0)), 8.0)), 0.45) * (0.88 + 0.26 * fract(thread.w * 17.0));
     return best * (there - here + 0.050 * thread.x * smoothstep(0.3, 1.3, thread.y));
 }

@@ -235,7 +235,7 @@ vec3 clear_drop(vec3 v, vec3 thin, vec3 broad, vec2 p, float size, vec3 bright) 
     float d = length(p), tiny = smoothstep(5.0, 2.5, size), turn = 1.4 * (h.y - 0.5), all_ = ahead_ * step(h.w, 0.80), some = ahead_ - all_;
     for (int k = 0; k < 3; k++) {
         vec3 look = v + out_ * (0.04 + 0.12 * d * d) * (1.0 - 0.7 * ahead_) * (0.93 + 0.07 * float(k));
-        c[k] = textureLod(scene, clamp((look.xy / look.z * sea.g_lens.xy + sea.g_lens.zw) / sea.g_area.xy * pc.area.xy, vec2(0.002), pc.area.xy - 0.002), 0.0)[k];
+        c[k] = textureLod(scene, clamp((look.xy / look.z * sea.g_lens.xy + sea.g_lens.zw) / sea.g_area.xy * pc.area.xy, vec2(pc.left, 0.0) + 0.002, pc.area.xy - 0.002), 0.0)[k];
     }
     vec2 down = normalize(vec2(dot(low, thin), dot(low, broad)) + 1e-4);
     float under = dot(p, mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * down) / max(d, 1e-3);
@@ -333,7 +333,7 @@ vec4 glass_water(inout vec2 uv) {
     vec3 clear = open > 0.0 ? clear_drop(v, thin, broad, p, drop.w / pixel, bright) : vec3(0.0);
     vec3 look = v - (thin * p.x + broad * p.y) * (0.03 + 0.20 * edge) * drop.z * (0.25 + 0.75 * sun) * (1.0 - open);
     vec2 to = (look.xy / look.z * sea.g_lens.xy + sea.g_lens.zw) / sea.g_area.xy * pc.area.xy;
-    to = clamp(to, vec2(0.002), pc.area.xy - 0.002);
+    to = clamp(to, vec2(pc.left, 0.0) + 0.002, pc.area.xy - 0.002);
     if (textureLod(depth, to, 0.0).r <= sea.g_area.z) uv = to;
     // each has a dark side and a pale one, where the strokes run out; a small one, a dark spot
     float turn = 6.2831853 * fract(whim.x * 17.9), small = smoothstep(4.0, 2.0, 0.45 * drop.w / pixel);

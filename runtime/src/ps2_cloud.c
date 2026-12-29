@@ -10,6 +10,8 @@
 #define MAP 0x29F377u           /* one byte: the number of the map with its mission */
 #define COVER 0x4104ECu         /* holds where the map of the clouds is: 256 by 256 bytes, how thick they are; a field is 2048 units */
 #define DRIFT 0x4104D0u         /* holds where it is kept how far they have drifted: at 0x20 to the east, at 0x28 to the north */
+#define WIND 0xD0u              /* and in the settings: how far to the east and to the north it blows in a second; they drift 0.9 times that */
+#define STORM 70.0              /* metres a second */
 #define FALLS 9.0               /* metres a second at which large drops fall */
 
 static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -62,29 +64,45 @@ static u32 behind(const u8 *ram, u32 pointer, u32 size) {     /* where it leads,
     return at < 0x100000u || at + size > RAM || (at & 3u) ? 0u : at;
 }
 
+/* How far they have drifted, in metres, by the settings at `at`.  The wind blows at 25 m/s in most missions, but at 305 and
+   1004 in missions 4 and 11, so that light and shade sweep over the mountains there.  The game's own clouds fade out close
+   by; clouds that are seen as far as the horizon would race.  Here no wind is stronger than a storm. */
+static int drifted(const u8 *ram, u32 at, double moved[2]) {
+    const u32 drift = behind(ram, DRIFT, 0x30u);
+    float to[2], wind[2];
+    double fast, slower;
+    if (!drift) return 0;
+    memcpy(&to[0], ram + drift + 0x20u, 4);
+    memcpy(&to[1], ram + drift + 0x28u, 4);
+    memcpy(wind, ram + at + WIND, 8);
+    if (!(fabsf(to[0]) < 1e8f && fabsf(to[1]) < 1e8f)) return 0;
+    fast = 0.9 * hypot(wind[0], wind[1]) / UNITS;
+    slower = fast > STORM && fast < 1e6 ? STORM / fast : 1.0;
+    moved[0] = slower * (to[0] / UNITS);
+    moved[1] = slower * (to[1] / UNITS);
+    return 1;
+}
+
 /* As func_0019FFF0 of SLUS-20152 decides how many drops it draws: 280 lines over Crowne Beach (maps 8 and 28), which get
    fewer from 0.8 of the clouds' height on; up to 90 puffs in the first mission (1 and 31), as many as the cloud above is
    thick, from 0.9 on.  In all other missions it is dry, or it snows. */
 double ps2_cloud_game_rain(const u8 *ram, const double at[3]) {
     const u32 map = ram ? ram[MAP] : 0u;
     const int everywhere = map == 8u || map == 28u;
-    u32 clouds, cover, drift;
-    float height, moved[2];
-    double much = 1.0, x, y, a, b;
+    u32 clouds, cover;
+    float height;
+    double much = 1.0, moved[2], x, y, a, b;
     int i, k;
     if (!everywhere && map != 1u && map != 31u) return 0.0;
-    clouds = behind(ram, COLOURS, 0x130u);
+    clouds = behind(ram, COLOURS, 0x140u);
     if (!clouds) return 0.0;
     memcpy(&height, ram + clouds + HEIGHT, 4);
     if (!(height > 1000.0f && height < 100000.0f)) return 0.0;
     if (!everywhere) {
         cover = behind(ram, COVER, 65536u);
-        drift = behind(ram, DRIFT, 0x30u);
-        if (!cover || !drift) return 0.0;
-        memcpy(&moved[0], ram + drift + 0x20u, 4);
-        memcpy(&moved[1], ram + drift + 0x28u, 4);
-        x = (at[0] * UNITS + moved[0]) / 2048.0 + 128.0;
-        y = -(at[1] * UNITS + moved[1]) / 2048.0 + 128.0;        /* its rows run from north to south */
+        if (!cover || !drifted(ram, clouds, moved)) return 0.0;
+        x = (at[0] + moved[0]) * UNITS / 2048.0 + 128.0;
+        y = -(at[1] + moved[1]) * UNITS / 2048.0 + 128.0;        /* its rows run from north to south */
         if (!(fabs(x) < 1e6 && fabs(y) < 1e6)) return 0.0;
         a = x - floor(x);
         b = y - floor(y);
@@ -180,236 +198,252 @@ double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b
     return gap;
 }
 
-/* The game draws a cloud at twice the stored depth of its distance, so that it is never
-   cut by hills behind it. */
-static double card_distance(const ps2_cloud_camera *cam, float z) {
-    return cam->depth[0] / (0.5 * (double)z + cam->depth[1]) / UNITS;
+/* ---- the layer ----
+   func_001152D8 of SLUS-20152 scatters up to 400 cards over a square of 65536 units, which repeats, up to 2048 units
+   times SPREAD above and below HEIGHT.  Each is as solid as the map of the clouds says for its place, but fades out
+   nearer than 12288 units and farther than half of the 45,000 to 60,000 to which the game looks.  With 0.3 to 0.6 of
+   its half width it covers its neighbours, so that they are one layer with the shape of the map: that is what is drawn
+   here, near and far.  The clouds' shadows on the ground come from the same map. */
+#define KINDS 0xC0u             /* bits; 2: it draws these cards, 4: their shadows on the ground */
+#define CARDS 0x130u            /* how many cards: 196 to 400 in the missions, 100 in the opening */
+#define SIZE 0x134u             /* a card's half width: this times 2048 to 4095 times 4.033 units */
+#define SPREAD 0x138u
+#define STEPS 0x4D15E0u         /* steps of the scene, 60 a second */
+#define FIELD (2048.0 / UNITS)
+#define SIDE (256.0 * FIELD)
+#define FAR 60000.0             /* there the haze leaves 3 of 100 parts of them */
+#define THICK 0.012             /* how much of the light is lost in a metre of dense cloud, as in cloud_body.glsl */
+#define FLAT 1.5                /* the billows are so much wider than high; there, too */
+#define TALL 3.2                /* the highest towers reach so much higher than the rest of the layer; there, too */
+#define RISE 0.0015             /* so much of their width they rise in a second */
+#define CLEAR 2500.0f           /* the game's cards fade out as far as that before the camera; with few of them that leaves a clear sky */
+
+int ps2_cloud_layer_read(const u8 *ram, ps2_cloud_layer *layer) {
+    const u32 at = ram ? behind(ram, COLOURS, 0x140u) : 0u;
+    u32 kinds, steps;
+    float height, size, spread;
+    double half;
+    memset(layer, 0, sizeof *layer);
+    if (!at || !(layer->map = behind(ram, COVER, 65536u)) || !drifted(ram, at, layer->moved)) return 0;
+    memcpy(&kinds, ram + at + KINDS, 4);
+    memcpy(&height, ram + at + HEIGHT, 4);
+    memcpy(&size, ram + at + SIZE, 4);
+    memcpy(&spread, ram + at + SPREAD, 4);
+    memcpy(&steps, ram + STEPS, 4);
+    if (!(kinds & 6u) || !(height > 1000.0f && height < 100000.0f) || !(size > 0.1f && size < 4.0f) || !(spread >= 0.0f && spread < 8.0f)) return 0;
+    half = 3072.0 * 4.033 * size / UNITS;
+    layer->low = 0.12 * half;
+    layer->middle = height / UNITS + layer->low;
+    layer->high = 0.28 * half + 0.5 * FIELD * spread;
+    layer->wide = 1.8 * half;
+    layer->age = steps / 60.0;
+    layer->shades = (kinds & 4u) != 0u;
+    layer->few = ram[at + CARDS] + 256 * ram[at + CARDS + 1u] < 150;
+    return layer->any = (kinds & 2u) != 0u;
 }
 
-static float seed_of(const ps2_cloud *c) {      /* keeps its look when met again */
-    double r = floor(c->radius[0] / 40.0) * 0.6180339887 + floor(c->radius[1] / 40.0) * 0.7548776662;
-    return (float)(r - floor(r));
+static u8 byte_of(float v) { return (u8)(v <= 0.0f ? 0.0f : v >= 1.0f ? 255.0f : v * 255.0f + 0.5f); }
+
+static float smooth_at(int cells, u32 salt, float x, float y, float z);
+
+/* In mission 13 the map is made of blocks with borders as straight as a ruler: a ceiling over the ravine one flies through,
+   whose own clouds fade out before such a border is seen.  In all other missions less than half of the border goes straight
+   on from one field to the next. */
+static int made_of_blocks(const u8 *game) {
+    int x, y, border = 0, straight = 0;
+#define ON(x, y) (game[((y) & 255) * 256 + ((x) & 255)] > 127)
+    for (y = 0; y < 256; y++) for (x = 0; x < 256; x++) {
+        const int on = ON(x, y);
+        if (on != ON(x - 1, y)) { border++; straight += ON(x, y - 1) != ON(x - 1, y - 1); }
+        if (on != ON(x, y - 1)) { border++; straight += ON(x - 1, y) != ON(x - 1, y - 1); }
+    }
+#undef ON
+    return border > 200 && 10 * straight > 7 * border;
 }
 
-/* Where the cloud's card is on the screen.  Returns its distance. */
-static double card_of(const ps2_cloud *c, const ps2_cloud_camera *cam, double *x, double *y) {
-    double v[3], d;
+/* Bends and frays those borders.  b: the map, smoothed; x, y: a place on it, 0 to 256. */
+static float bent(const float (*b)[256], float x, float y) {
+    const float p = x / 256.0f, q = y / 256.0f;
+    float to[2], w[2][4], v = 0.0f;
+    int i, k, at[2];
+    to[0] = x + 5.0f * smooth_at(24, 33u, p * 24.0f, q * 24.0f, 0.5f) + 2.2f * smooth_at(64, 34u, p * 64.0f, q * 64.0f, 0.5f);
+    to[1] = y + 5.0f * smooth_at(24, 35u, p * 24.0f, q * 24.0f, 0.5f) + 2.2f * smooth_at(64, 36u, p * 64.0f, q * 64.0f, 0.5f);
+    for (i = 0; i < 2; i++) {
+        const float whole = floorf(to[i]), t = to[i] - whole, s = 1.0f - t;
+        at[i] = (int)whole;
+        w[i][0] = s * s * s / 6.0f;
+        w[i][1] = (4.0f - 6.0f * t * t + 3.0f * t * t * t) / 6.0f;
+        w[i][2] = (4.0f - 6.0f * s * s + 3.0f * s * s * s) / 6.0f;
+        w[i][3] = t * t * t / 6.0f;
+    }
+    for (i = 0; i < 4; i++) for (k = 0; k < 4; k++) v += w[1][i] * w[0][k] * b[(at[1] + i - 1) & 255][(at[0] + k - 1) & 255];
+    return v + 1.6f * v * (0.85f - fminf(v, 0.85f)) * smooth_at(128, 37u, p * 128.0f, q * 128.0f, 0.5f);
+}
+
+void ps2_cloud_map(const u8 *game, const u8 *swell, int few, u8 *map) {
+    static const float round[5] = { 1.0f / 16, 4.0f / 16, 6.0f / 16, 4.0f / 16, 1.0f / 16 };
+    static float a[256][256], b[256][256], c[256][PS2_CLOUD_MAP];
+    const int n = PS2_CLOUD_MAP, fine = n / 256, blocks = made_of_blocks(game);
+    float weight[PS2_CLOUD_MAP / 256][4];
+    int x, y, k, size;
+    for (y = 0; y < 256; y++) for (x = 0; x < 256; x++)         /* a card is wider than a field of the map */
+        for (a[y][x] = 0.0f, k = 0; k < 5; k++) a[y][x] += round[k] * game[y * 256 + ((x + k - 2) & 255)] / 255.0f;
+    for (y = 0; y < 256; y++) for (x = 0; x < 256; x++)
+        for (b[y][x] = 0.0f, k = 0; k < 5; k++) b[y][x] += round[k] * a[(y + k - 2) & 255][x];
+    for (k = 0; k < fine; k++) {        /* smooth between them; the game's values are those of the fields' corners */
+        const float t = ((float)k + 0.5f) / (float)fine, s = 1.0f - t;
+        weight[k][0] = s * s * s / 6.0f;
+        weight[k][1] = (4.0f - 6.0f * t * t + 3.0f * t * t * t) / 6.0f;
+        weight[k][2] = (4.0f - 6.0f * s * s + 3.0f * s * s * s) / 6.0f;
+        weight[k][3] = t * t * t / 6.0f;
+    }
+    for (y = 0; y < 256; y++) for (x = 0; x < n; x++)
+        for (c[y][x] = 0.0f, k = 0; k < 4; k++) c[y][x] += weight[x % fine][k] * b[y][(x / fine + k - 1) & 255];
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {
+        float v = 0.0f;
+        if (blocks) v = bent(b, ((float)x + 0.5f) / (float)fine, ((float)y + 0.5f) / (float)fine);
+        else for (k = 0; k < 4; k++) v += weight[y % fine][k] * c[(y / fine + k - 1) & 255][x];
+        map[2 * (y * n + x)] = byte_of((v - (few ? 0.34f : 0.04f)) / (few ? 0.30f : 0.60f));
+        map[2 * (y * n + x) + 1] = swell[y * n + x];
+    }
+    for (size = n / 2; size > 0; size /= 2) {
+        const u8 *of = map;
+        map += 8 * size * size;
+        for (y = 0; y < size; y++) for (x = 0; x < size; x++) for (k = 0; k < 2; k++) {
+            const u8 *p = of + 2 * (2 * y * 2 * size + 2 * x) + k, *q = p + 4 * size;
+            map[2 * (y * size + x) + k] = (u8)((p[0] + p[2] + q[0] + q[2] + 2) / 4);
+        }
+    }
+}
+
+double ps2_cloud_view(const ps2_cloud_layer *layer, const ps2_cloud_camera *cam,
+                      float w, float h, ps2_cloud_uniform *u) {
+    const double over = cam->at[2] - layer->middle - TALL * layer->high, under = layer->middle - layer->low - cam->at[2];
+    double at[3], steep = 0.0;
     int i;
-    for (i = 0; i < 3; i++) v[i] = c->at[i] - cam->at[i];
-    d = dot3(v, cam->ahead);
-    if (d > 1.0) {
-        *x = cam->cx + cam->fx * dot3(v, cam->right) / d;
-        *y = cam->cy + cam->fy * dot3(v, cam->down) / d;
-    }
-    return d;
-}
-
-void ps2_cloud_follow(ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
-                      const ps2_cloud_card *cards, u32 n, float w, float h) {
-    double step[3];
-    int seen[PS2_CLOUD_KNOWN] = {0};
-    int i, cut;
-    u32 k;
-    if (!cam->ok) return;
-    for (i = 0; i < 3; i++) step[i] = cam->at[i] - sky->at[i];
-    cut = !sky->any || dot3(step, step) > 1500.0 * 1500.0;     /* another scene, or moved by a script */
-    memcpy(sky->at, cam->at, sizeof sky->at);
-    sky->any = 1;
-    for (k = 0; k < n; k++) {
-        const ps2_cloud_card *c = &cards[k];
-        double d = card_distance(cam, c->z), at[3], radius[2], best = 1e30;
-        float solid = c->alpha / 128.0f;
-        int found = -1, spare = -1;
-        if (d < 50.0 || !(c->rx > 0.5f) || !(c->ry > 0.5f)) continue;
-        for (i = 0; i < 3; i++)
-            at[i] = cam->at[i] + d * (cam->ahead[i] + cam->right[i] * (c->x - cam->cx) / cam->fx
-                                      + cam->down[i] * (c->y - cam->cy) / cam->fy);
-        radius[0] = d * c->rx / cam->fx;
-        radius[1] = d * c->ry / cam->fy;
-        for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
-            ps2_cloud *o = &sky->cloud[i];
-            double v[3], gap;
-            if (!o->used) { if (spare < 0) spare = i; continue; }
-            if (seen[i] || fabs(o->radius[0] / radius[0] - 1.0) > 0.03) continue;
-            v[0] = o->at[0] - at[0]; v[1] = o->at[1] - at[1]; v[2] = o->at[2] - at[2];
-            gap = dot3(v, v);
-            if (gap < best && gap < (150.0 + 0.04 * d) * (150.0 + 0.04 * d)) { best = gap; found = i; }
-        }
-        if (found >= 0) {
-            ps2_cloud *o = &sky->cloud[found];
-            double d1 = d / radius[0];
-            for (i = 0; i < 3; i++) o->at[i] += 0.1 * (at[i] - o->at[i]);
-            o->radius[0] += 0.1 * (radius[0] - o->radius[0]);
-            o->radius[1] += 0.1 * (radius[1] - o->radius[1]);
-            /* the game fades a card out before the player reaches it: this one stays */
-            if (d1 > 2.5 || solid > o->solid) o->solid = solid;
-            o->missed = 0;
-            seen[found] = 1;
-            continue;
-        }
-        if (spare < 0) {        /* forget the one not seen for longest */
-            u32 longest = 0;
-            for (i = 0; i < PS2_CLOUD_KNOWN; i++)
-                if (!seen[i] && sky->cloud[i].missed > longest) { longest = sky->cloud[i].missed; spare = i; }
-            if (spare < 0) continue;
-        }
-        {   ps2_cloud *o = &sky->cloud[spare];
-            memset(o, 0, sizeof *o);
-            memcpy(o->at, at, sizeof at);
-            memcpy(o->radius, radius, sizeof radius);
-            o->solid = o->shown = solid;
-            o->seed = seed_of(o);
-            o->used = 1;
-            seen[spare] = 1;
-        }
-    }
-    for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
-        ps2_cloud *o = &sky->cloud[i];
-        double x = 0.0, y = 0.0, d;
-        if (!o->used) continue;
-        if (!seen[i]) {
-            o->missed++;
-            if (cut) { o->used = 0; continue; }
-            d = card_of(o, cam, &x, &y);
-            /* well inside the picture and not near, yet not drawn: the game dropped it */
-            if (d > 2.5 * o->radius[0] && x > 0.1 * w && x < 0.9 * w && y > 0.1 * h && y < 0.9 * h) {
-                o->solid = 0.0f;
-                if (o->shown < 0.01f) { o->used = 0; continue; }
-            }
-        }
-        o->shown += fminf(fmaxf(o->solid - o->shown, -0.02f), 0.02f);
-    }
-}
-
-u32 ps2_cloud_view(const ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
-                   float w, float h, ps2_cloud_uniform *u) {
-    struct { double d; int i; } list[PS2_CLOUD_KNOWN];
-    u32 n = 0, k;
-    int i;
-    double side = hypot(0.5 * w / cam->fx, 1.0), high = hypot(0.5 * h / cam->fy, 1.0);
-    if (!cam->ok) return 0;
-    for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
-        const ps2_cloud *c = &sky->cloud[i];
-        double v[3], r, z, d;
-        u32 at;
-        if (!c->used || c->shown <= 0.004f) continue;
-        for (k = 0; k < 3; k++) v[k] = c->at[k] - cam->at[k];
-        r = fmax(c->radius[0], c->radius[1]);
-        z = dot3(v, cam->ahead);
-        if (z < -r || fabs(dot3(v, cam->right)) > 0.5 * w / cam->fx * z + r * side
-            || fabs(dot3(v, cam->down)) > 0.5 * h / cam->fy * z + r * high) continue;
-        d = sqrt(dot3(v, v));
-        for (at = n++; at > 0 && list[at - 1].d > d; at--) list[at] = list[at - 1];
-        list[at].d = d;
-        list[at].i = i;
-    }
-    if (n > PS2_CLOUD_MOST) n = PS2_CLOUD_MOST;
-    for (k = 0; k < n; k++) {
-        const ps2_cloud *c = &sky->cloud[list[k].i];
-        for (i = 0; i < 3; i++) u->place[k][i] = (float)(c->at[i] - cam->at[i]);
-        u->place[k][3] = c->seed;
-        u->size[k][0] = (float)c->radius[0];
-        u->size[k][1] = (float)c->radius[1];
-        u->size[k][2] = c->shown;
-        u->size[k][3] = 0.0f;
-    }
+    if (!cam->ok || !layer->any) return -1.0;
     for (i = 0; i < 3; i++) {
         u->right[i] = (float)cam->right[i];
         u->down[i] = (float)cam->down[i];
         u->ahead[i] = (float)cam->ahead[i];
+        at[i] = (i < 2 ? cam->at[i] + layer->moved[i] : FLAT * cam->at[i]) / layer->wide - (i == 2 ? RISE * layer->age : 0.0);
+        u->from[i] = (float)(at[i] - 10.0 * floor(at[i] / 10.0));       /* the shaders use it 0.1 times a whole number of times */
     }
-    u->right[3] = (float)n;
     u->lens[0] = (float)cam->fx;
     u->lens[1] = (float)cam->fy;
     u->lens[2] = (float)cam->cx;
     u->lens[3] = (float)cam->cy;
-    return n;
+    u->layer[0] = (float)(layer->middle - cam->at[2]);
+    u->layer[1] = (float)layer->high;
+    u->layer[2] = (float)layer->low;
+    u->layer[3] = (float)(1.0 / layer->wide);
+    u->down[3] = layer->few ? CLEAR : 0.0f;
+    at[0] = (cam->at[0] + layer->moved[0]) / SIDE + 0.5;
+    at[1] = 0.5 - (cam->at[1] + layer->moved[1]) / SIDE;                /* its rows run from north to south */
+    u->map[0] = (float)(at[0] - floor(at[0]));
+    u->map[1] = (float)(at[1] - floor(at[1]));
+    u->map[2] = (float)(1.0 / SIDE);
+    u->map[3] = (float)FAR;
+    if (over <= 0.0 && under <= 0.0) return 0.0;
+    for (i = 0; i < 4; i++) {           /* the steepest line of sight towards it goes through a corner */
+        const double x = ((i & 1 ? w : 0.0) - cam->cx) / cam->fx, y = ((i & 2 ? h : 0.0) - cam->cy) / cam->fy,
+                     up = cam->ahead[2] + x * cam->right[2] + y * cam->down[2];
+        steep = fmax(steep, over > 0.0 ? -up : up);
+    }
+    return steep * FAR > fmax(over, under) ? fmax(over, under) / steep : -1.0;
 }
 
 /* ---- flying among the clouds ----
-   The same clouds as cloud.frag draws, without their finest billows. */
-static double noise_at(const u8 *noise, const double p[3]) {
+   The same clouds as cloud_body.glsl has. */
+static void noise_at(const u8 *noise, const double p[3], double is[4]) {
     const int n = PS2_CLOUD_NOISE;
     int i, k, c[3], d[3];
-    double f[3], sum = 0.0;
+    double f[3];
     for (i = 0; i < 3; i++) {
         double x = (p[i] - floor(p[i])) * n - 0.5, whole = floor(x);
         f[i] = x - whole;
         c[i] = ((int)whole + n) % n;
         d[i] = (c[i] + 1) % n;
     }
+    for (i = 0; i < 4; i++) is[i] = 0.0;
     for (k = 0; k < 8; k++) {
-        int x = k & 1 ? d[0] : c[0], y = k & 2 ? d[1] : c[1], z = k & 4 ? d[2] : c[2];
-        sum += (k & 1 ? f[0] : 1.0 - f[0]) * (k & 2 ? f[1] : 1.0 - f[1]) * (k & 4 ? f[2] : 1.0 - f[2])
-             * noise[4 * ((z * n + y) * n + x)];
+        const int x = k & 1 ? d[0] : c[0], y = k & 2 ? d[1] : c[1], z = k & 4 ? d[2] : c[2];
+        const double part = (k & 1 ? f[0] : 1.0 - f[0]) * (k & 2 ? f[1] : 1.0 - f[1]) * (k & 4 ? f[2] : 1.0 - f[2]) / 255.0;
+        for (i = 0; i < 4; i++) is[i] += part * noise[4 * ((z * n + y) * n + x) + i];
     }
-    return sum / 255.0;
 }
 
-static double full_wide(const ps2_cloud *c) { return 0.66 * c->radius[0]; }
-static double full_high(const ps2_cloud *c) { return 0.56 * c->radius[1]; }
+static double smooth(double from, double to, double v) {
+    v = fmin(fmax((v - from) / (to - from), 0.0), 1.0);
+    return v * v * (3.0 - 2.0 * v);
+}
 
-/* p: from the middle of the cloud */
-static double density_at(const ps2_cloud *c, const u8 *noise, const double p[3], double seconds) {
-    double r = full_wide(c), x = p[0] / r, y = p[1] / r, z = p[2] / full_high(c), inside, at[3], d;
-    if (z < 0.0) z *= 1.5;
-    inside = 1.0 - x * x - y * y - z * z;
+static double within(const ps2_cloud_layer *l, double z, const double much[2]) {
+    const double tower = fmin(fmax(2.3 * much[1] - 1.05, 0.0), 1.0) * fmin(fmax(1.6 * much[0] - 0.4, 0.0), 1.0);
+    z /= z > 0.0 ? l->high * (0.40 + 0.60 * much[1] + (TALL - 1.0) * tower) : l->low * (0.70 + 0.30 * much[1]);
+    return much[0] - z * z;
+}
+
+static double in_tower(const ps2_cloud_layer *l, double z) { return fmin(fmax(z / l->high - 0.6, 0.0), 1.0); }
+
+/* close: right at the camera, as if looked at from there; else as on the way to the sun. */
+static double density_at(const ps2_cloud_layer *l, const u8 *map, const u8 *noise, const double at[3], int close) {
+    const int n = PS2_CLOUD_MAP;
+    double x = ((at[0] + l->moved[0]) / SIDE + 0.5) * n - 0.5, y = (0.5 - (at[1] + l->moved[1]) / SIDE) * n - 0.5, z = at[2] - l->middle;
+    double much[2], p[3], finer[3], is[4], c4[4], inside, rise, d, a = x - floor(x), b = y - floor(y);
+    int i, k, c[2], e[2];
+    if (z > TALL * l->high || z < -l->low || !(fabs(x) < 1e9 && fabs(y) < 1e9)) return 0.0;
+    c[0] = (int)floor(x) & (n - 1); e[0] = (c[0] + 1) & (n - 1);
+    c[1] = (int)floor(y) & (n - 1); e[1] = (c[1] + 1) & (n - 1);
+    for (k = 0; k < 2; k++)
+        much[k] = ((1.0 - b) * ((1.0 - a) * map[2 * (c[1] * n + c[0]) + k] + a * map[2 * (c[1] * n + e[0]) + k])
+                 + b * ((1.0 - a) * map[2 * (e[1] * n + c[0]) + k] + a * map[2 * (e[1] * n + e[0]) + k])) / 255.0;
+    inside = within(l, z, much);
     if (inside <= 0.0) return 0.0;
-    at[0] = p[0] / (1.9 * r) + c->seed;
-    at[1] = p[1] / (1.9 * r) + c->seed * 7.13;
-    at[2] = p[2] / (1.9 * r) + c->seed * 3.71 - 0.0015 * seconds;
-    d = noise_at(noise, at) - (0.70 - 0.58 * sqrt(inside)) + 0.10;
-    d = fmin(fmax(2.4 * d, 0.0), 1.0);
-    return inside < 0.12 ? d * inside / 0.12 : d;
+    for (i = 0; i < 3; i++) p[i] = (i < 2 ? at[i] + l->moved[i] : FLAT * at[i]) / l->wide - (i == 2 ? RISE * l->age : 0.0);
+    if (close) {
+        for (i = 0; i < 3; i++) finer[i] = 3.1 * p[i] + 0.31;
+        noise_at(noise, finer, c4);
+        for (i = 0; i < 3; i++) p[i] += 0.07 * (c4[i + 1] - 0.5);
+        z += 0.035 * l->wide * (1.0 + in_tower(l, z)) * fmax(0.75 - (0.5 * c4[1] + 0.3 * c4[2] + 0.2 * c4[3]), 0.0) * smooth(0.0, 0.4, z / l->high);
+        inside = within(l, z, much);
+        if (inside <= 0.0) return 0.0;
+    }
+    noise_at(noise, p, is);
+    rise = in_tower(l, z);
+    d = is[0] - (0.70 - 0.58 * sqrt(inside * (1.0 - (close ? 0.45 : 0.95) * rise))) + (close ? 0.05 : 0.10 * (1.0 - 0.5 * rise));
+    if (d <= 0.0) return 0.0;
+    if (close) d -= (1.0 - 0.65 * (0.5 * c4[1] + 0.3 * c4[2] + 0.2 * c4[3]) - 0.175) * 0.50 * (1.0 - smooth(0.1, 0.6, d));
+    return fmin(fmax((close ? 4.56 : 2.4) * d, 0.0), 1.0) * smooth(0.0, 0.12, inside);
 }
 
 /* Sums up what the clouds hold back on the way to the sun. */
-static double sun_blocked(const ps2_cloud_sky *sky, const u8 *noise, const double at[3],
-                          const float sun[3], double seconds) {
-    double sum = 0.0;
-    int i, k, s;
-    for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
-        const ps2_cloud *c = &sky->cloud[i];
-        double v[3], a = 0.0, b = 0.0, e = -1.0, t0, t1, r[3], root;
-        if (!c->used || c->shown <= 0.02f) continue;
-        r[0] = r[1] = full_wide(c);
-        r[2] = full_high(c);
-        for (k = 0; k < 3; k++) {
-            v[k] = at[k] - c->at[k];
-            a += sun[k] * sun[k] / (r[k] * r[k]);
-            b += sun[k] * v[k] / (r[k] * r[k]);
-            e += v[k] * v[k] / (r[k] * r[k]);
-        }
-        root = b * b - a * e;
-        if (root <= 0.0) continue;
-        root = sqrt(root);
-        t0 = fmax((-b - root) / a, 0.0);
-        t1 = (-b + root) / a;
-        if (t1 <= t0) continue;
-        for (s = 0; s < 12; s++) {
-            double t = t0 + (t1 - t0) * (s + 0.5) / 12.0, p[3];
-            for (k = 0; k < 3; k++) p[k] = v[k] + sun[k] * t;
-            sum += density_at(c, noise, p, seconds) * (t1 - t0) / 12.0 * (3.0 + 22.0 * c->shown) / (2.0 * r[0]);
-        }
+static double sun_blocked(const ps2_cloud_layer *l, const u8 *map, const u8 *noise, const double at[3],
+                          const float sun[3]) {
+    const int steps = 24;
+    double sum = 0.0, t0, t1, p[3];
+    int k, s;
+    if (sun[2] < 0.05f) return 0.0;
+    t0 = fmax((l->middle - l->low - at[2]) / sun[2], 0.0);
+    t1 = fmin((l->middle + TALL * l->high - at[2]) / sun[2], t0 + 6000.0);
+    for (s = 0; s < steps && t1 > t0; s++) {
+        const double t = t0 + (t1 - t0) * (s + 0.5) / steps;
+        for (k = 0; k < 3; k++) p[k] = at[k] + sun[k] * t;
+        sum += density_at(l, map, noise, p, 0) * THICK * (t1 - t0) / steps;
     }
     return sum;
 }
 
-void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *noise,
+void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_layer *layer, const u8 *map, const u8 *noise,
                    const double at[3], const float sun[3], double seconds) {
-    double dt = seconds - f->seconds, inside = 0.0, water, falls, light, v[3], moved, past;
-    int i, k, cut;
+    double dt = seconds - f->seconds, inside, water, falls, light, v[3], moved, past;
+    int k, cut;
     for (k = 0; k < 3; k++) v[k] = at[k] - f->at[k];
     moved = sqrt(dot3(v, v));
     cut = !f->any || dt < 0.0 || dt > 1.0 || moved > 150.0;     /* another flight */
     if (!cut && dt <= 0.0) return;                              /* the same picture again */
-    for (i = 0; i < PS2_CLOUD_KNOWN; i++) {
-        const ps2_cloud *c = &sky->cloud[i];
-        if (!c->used) continue;
-        for (k = 0; k < 3; k++) v[k] = at[k] - c->at[k];
-        inside = fmax(inside, density_at(c, noise, v, seconds) * fmin(4.0 * c->shown, 1.0));
-    }
-    light = exp(-0.5 * sun_blocked(sky, noise, at, sun, seconds));
+    inside = layer->any && !layer->few ? density_at(layer, map, noise, at, 1) : 0.0;
+    light = layer->any && !layer->few ? exp(-0.5 * sun_blocked(layer, map, noise, at, sun)) : 1.0;
     f->inside = (float)inside;
     water = f->snow ? 0.0 : inside;
     falls = f->snow ? 0.0 : fmin(fmax(f->falls, 0.0), 1.0);
@@ -423,7 +457,6 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *nois
         memset(f->toward, 0, sizeof f->toward);
     } else {
         double wind, land, much;
-        for (k = 0; k < 3; k++) f->way[k] = moved > 0.2 ? (at[k] - f->at[k]) / moved : 0.0;
         f->speed += (fmin(moved / dt, 800.0) - f->speed) * (1.0 - exp(-dt / 0.3));
         wind = fmin(f->speed / 250.0, 2.0);
         f->light += (float)((light - f->light) * (1.0 - exp(-dt / 0.2)));
@@ -545,7 +578,15 @@ static float smooth_at(int cells, u32 salt, float x, float y, float z) {     /* 
     return v[0] + (v[2] - v[0]) * uz;
 }
 
-static u8 byte_of(float v) { return (u8)(v <= 0.0f ? 0.0f : v >= 1.0f ? 255.0f : v * 255.0f + 0.5f); }
+void ps2_cloud_swell(u8 *swell) {
+    const int n = PS2_CLOUD_MAP;
+    int x, y;
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) {       /* swells some 1700 m wide, others of half that on them, and groups of them */
+        const float a = ((float)x + 0.5f) / (float)n, b = ((float)y + 0.5f) / (float)n;
+        *swell++ = byte_of(0.45f + 0.55f * smooth_at(20, 30u, a * 20.0f, b * 20.0f, 0.5f) + 0.65f * smooth_at(64, 31u, a * 64.0f, b * 64.0f, 0.5f)
+                           + 0.35f * smooth_at(128, 32u, a * 128.0f, b * 128.0f, 0.5f));
+    }
+}
 
 void ps2_cloud_noise(u8 *rgba) {
     static float point[4][16 * 16 * 16][3];

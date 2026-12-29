@@ -11,6 +11,6 @@ void main() {
     vec4 w = sea_color(xy);
     vec3 v = normalize(look(xy));
     // of one piece with the water of the ground tiles; only right below the horizon it runs into the sky
-    if (sea.reach.w > 0.0) out_color = vec4(mix(haze_along(v), w.rgb, w.a), smoothstep(0.0, 0.004, -dot(v, sea.rise.xyz)));
+    if (sea.reach.w > 0.0) out_color = vec4(mix(haze_along(v), w.rgb, w.a) + grain(gl_FragCoord.xy), smoothstep(0.0, 0.004, -dot(v, sea.rise.xyz)));
     else out_color = vec4(w.rgb, w.a * sea.view.w);
 }

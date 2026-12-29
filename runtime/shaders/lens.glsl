@@ -176,7 +176,7 @@ vec3 lens_light(vec2 at, float strength, float pixel) {
             vec2 p = (at - middle) / r, a = abs(p + 0.04 * sin(3.0 * p.yx + 40.0 * g.xy));
             float d = max(max(a.x, a.y), 0.7071 * (a.x + a.y));
             if (d >= 1.0) continue;
-            vec3 way = normalize(vec3((middle / all * sea.g_area.xy - sea.g_lens.zw) / sea.g_lens.xy, 1.0));
+            vec3 way = normalize(vec3((mix(vec2(pc.left / pc.area.x * sea.g_area.x, 0.0), sea.g_area.xy, middle / all) - sea.g_lens.zw) / sea.g_lens.xy, 1.0));
             float light = (i == 0 ? 0.05 + 0.75 * pow(g.y, 2.0) : 0.04 + 0.12 * g.y) * exp(-9.0 * (1.0 - dot(way, sea.g_sun.xyz)));
             vec3 col = vec3(1.0, 0.92, 0.87);
             if (i == 0 && g.z < 0.38) {
@@ -207,7 +207,7 @@ vec4 lens_water(inout vec2 uv) {
     if (large.w == 0.0) large = lens_large(at + 90.0, 255.0, vec2(12.0, 26.0), 110.0, 0.36, 451, pixel);
     // the brightest that is near, and the light of the whole picture
     vec3 bright = vec3(0.0);
-    if (lens_rain > 0.0) bright = 1.10 * max(max(blurred(lens_uv(at + vec2(260.0, -220.0)), 5.0), blurred(lens_uv(at - vec2(260.0, 220.0)), 5.0)), blurred(0.5 * pc.area.xy, 8.0));
+    if (lens_rain > 0.0) bright = 1.10 * max(max(blurred(lens_uv(at + vec2(260.0, -220.0)), 5.0), blurred(lens_uv(at - vec2(260.0, 220.0)), 5.0)), blurred(0.5 * (pc.area.xy + vec2(pc.left, 0.0)), 8.0));
     if (large.w > 0.0) {
         large.rgb = mix(large.rgb, lens_two_sides(large.rgb, bright), lens_rain);
         result.x = large.w;

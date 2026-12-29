@@ -69,6 +69,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_texpack.c
     runtime/src/ps2_sea.c
     runtime/src/ps2_land.c
+    runtime/src/ps2_light.c
     runtime/src/ps2_flame.c
     runtime/src/ps2_model.c
     runtime/src/ps2_wreck.c
@@ -255,6 +256,7 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag l
     COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
             -o "${SHADER_OUT}/${SH}.spv"
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/sky.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/sea.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/cloud.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/cloud_body.glsl"
@@ -264,6 +266,7 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag l
             "${CMAKE_SOURCE_DIR}/runtime/shaders/oil.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/rain.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/wreck.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/ground.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/contact.glsl"
     COMMENT "glslc ${SH}")
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")

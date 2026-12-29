@@ -41,7 +41,22 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 w_hole[96];        // middle and radius
     vec4 w_mark[16];        // foam where something has fallen in: metres east and north of the camera, how far it reaches (0: no
                             // more of them), a number of its own and, behind the point, how much is left
+    // the light on everything (ps2_light.h)
+    vec4 l_lens;            // 1 / focal lengths, middle of the picture
+    vec4 l_east, l_north, l_up;         // the world's axes in the picture's; w: where the camera is on l_land; 1 when there is one
+    vec4 l_cast;            // where the camera is on l_clouds; how much of either map is a metre; how much sun a thick cloud holds back
+    vec4 l_slant;           // metres east and north for each metre up to the sun; middle of the clouds above the camera, and how far
+                            // they reach around it
+    vec4 l_sunny, l_shady;  // light from the sun and from the sky, together about 1; w: how much brighter lit ground gets, 0: all
+                            // stays as the game paints it
+    vec4 l_to;              // direction to the sun in the picture's axes; w: how torn the clouds' shadows are
+    vec4 l_glow;            // the haze around the sun
+    vec4 l_tone, l_white;   // see light.frag
 } sea;
+layout(set = 2, binding = 1) uniform sampler2D l_clouds;    // how thick the clouds are, how high they swell; from north to south
+layout(set = 2, binding = 2) uniform sampler2D l_land;      // half of how much sun the ground gets, how much of the sky it sees; from south to north
+
+#include "sky.glsl"
 
 #define SKY sea.depth.z             // stored depth of the sky and beyond
 const float CLEARER = 1.8;
@@ -65,6 +80,32 @@ float haze_gain(float z) {
     return (1.0 - pow(f, CLEARER)) / (1.0 - f);     // the fog as if raised to a power: gone nearby, full at its end
 }
 
+// How much of the sun the clouds let through to a place.  p: metres east, north and up from the camera, foot: metres a pixel covers.
+float past_clouds(vec3 p, float foot) {
+    float up = sea.l_slant.z - p.z, under = smoothstep(-sea.l_slant.w, sea.l_slant.w, up);
+    if (sea.l_cast.w <= 0.0 || under <= 0.0) return 1.0;
+    vec2 q = p.xy + sea.l_slant.xy * up, uv = sea.l_cast.xy + vec2(q.x, -q.y) * sea.l_cast.z;
+    float wide = foot * float(textureSize(l_clouds, 0).x) * sea.l_cast.z;
+    float much = textureLod(l_clouds, uv, log2(max(wide, 1.0))).r;
+    if (much <= 0.0) return 1.0;
+    // torn like the clouds themselves
+    if (sea.l_to.w > 0.0) much += 0.30 * (textureLod(l_clouds, uv * 5.0 + 0.37, log2(max(5.0 * wide, 1.0))).g - 0.5) + 0.20 * (textureLod(l_clouds, uv * 17.0 + 0.71, log2(max(17.0 * wide, 1.0))).g - 0.5);
+    return 1.0 - sea.l_cast.w * under * smoothstep(0.08, 1.0 - 0.55 * sea.l_to.w, much);
+}
+
+// What the light makes of the colour of the ground, or of a thing that stands on it, which the game has lit.
+vec3 in_the_light(vec3 p, float foot, bool ground) {
+    if (sea.l_sunny.w <= 0.0) return vec3(1.0);
+    float sun = past_clouds(p, foot);
+    if (!ground) return sqrt(sea.l_shady.rgb + sea.l_sunny.rgb * sun);
+    vec2 of = vec2(1.0);
+    if (sea.l_up.w > 0.0) of = textureLod(l_land, vec2(sea.l_east.w, sea.l_north.w) + p.xy * sea.l_cast.z, log2(max(foot * float(textureSize(l_land, 0).x) * sea.l_cast.z, 1.0))).rg * vec2(2.0, 1.0);
+    return sqrt(sea.l_sunny.w * (sea.l_shady.rgb * of.y + sea.l_sunny.rgb * sun * of.x));
+}
+
+// From the picture's axes to the world's.
+vec3 out_there(vec3 p) { return vec3(dot(p, sea.l_east.xyz), dot(p, sea.l_north.xyz), dot(p, sea.l_up.xyz)); }
+
 float sea_hash(ivec2 p) {
     uvec2 q = uvec2(p & 4095) * uvec2(1597334673u, 3812015801u);
     uint n = (q.x ^ q.y) * 1597334673u;
@@ -80,6 +121,65 @@ vec3 sea_noise(vec2 p) {
     return vec3(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, du * (vec2(b - a, c - a) + k * u.yx));
 }
 
+// The same for a wave, which must not show the squares of sea_noise: made of triangles, each corner with a slope of its own.
+vec3 sea_wave(vec2 p) {
+    p *= 0.396;
+    ivec2 i = ivec2(floor(p + 0.366025 * (p.x + p.y)));
+    vec2 a = p - vec2(i) + 0.211325 * float(i.x + i.y);
+    ivec2 k = a.x > a.y ? ivec2(1, 0) : ivec2(0, 1);
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < 3; j++) {
+        ivec2 c = j == 0 ? ivec2(0) : j == 1 ? k : ivec2(1);
+        vec2 d = a - vec2(c) + 0.211325 * float(c.x + c.y);
+        float w = max(0.5 - dot(d, d), 0.0), h = 4096.0 * sea_hash(i + c), q;
+        vec2 g = vec2(floor(h) / 2048.0 - 1.0, 2.0 * fract(h) - 1.0);
+        q = dot(g, d);
+        sum += w * w * w * vec3(w * q, w * g - 8.0 * q * d);
+    }
+    return vec3(0.5 + 51.4 * sum.x, 20.35 * sum.yz);
+}
+
+// Ripples: waves from 9 m down to 16 cm that run in many directions around the wind's.  How many of them there are in a metre,
+// east and north; how many pass by while the last of the waves above moves on by 256 of its lengths, a whole number, so that
+// nothing jumps when that begins anew; where it begins.
+const int RIPPLES = 39;
+const vec4 ripple[RIPPLES] = vec4[](
+    vec4(0.0744, 0.0266, 104.0, 0.103), vec4(-0.0083, 0.0832, 107.0, 0.155), vec4(0.0680, 0.0634, 113.0, 0.402),
+    vec4(0.0918, -0.0012, 112.0, 0.800), vec4(0.0260, 0.0967, 117.0, 0.222), vec4(0.0957, 0.0545, 123.0, 0.277),
+    vec4(0.1118, -0.0511, 130.0, 0.106), vec4(0.0755, 0.1078, 135.0, 0.927), vec4(0.1308, 0.0248, 135.0, 0.807),
+    vec4(-0.0037, 0.1435, 141.0, 0.193), vec4(0.1286, 0.0986, 149.0, 0.627), vec4(0.1630, -0.0363, 152.0, 0.855),
+    vec4(0.0623, 0.1657, 156.0, 0.087), vec4(0.1810, 0.0741, 164.0, 0.672), vec4(0.1751, -0.1424, 176.0, 0.178),
+    vec4(0.1710, 0.1942, 189.0, 0.089), vec4(0.2827, 0.0006, 197.0, 0.865), vec4(0.0230, 0.3347, 215.0, 0.300),
+    vec4(0.3110, 0.2007, 226.0, 0.572), vec4(0.3812, -0.1859, 242.0, 0.848), vec4(0.2291, 0.4475, 263.0, 0.414),
+    vec4(0.5547, 0.1286, 280.0, 0.431), vec4(-0.1753, 0.6573, 306.0, 0.305), vec4(0.5417, 0.4869, 317.0, 0.043),
+    vec4(0.8790, -0.1894, 352.0, 0.626), vec4(0.1806, 0.9867, 372.0, 0.535), vec4(1.0135, 0.4870, 393.0, 0.343),
+    vec4(0.9194, -0.8030, 410.0, 0.196), vec4(0.8339, 1.2194, 451.0, 0.203), vec4(1.6506, 0.0607, 477.0, 0.276),
+    vec4(-0.2927, 1.9184, 517.0, 0.747), vec4(1.8076, 1.2989, 553.0, 0.559), vec4(2.1560, -1.0570, 575.0, 0.101),
+    vec4(0.9113, 2.8435, 641.0, 0.229), vec4(3.0500, 0.8952, 661.0, 0.615), vec4(-1.9118, 3.3183, 726.0, 0.331),
+    vec4(2.9540, 3.2661, 779.0, 0.459), vec4(5.0174, -0.9362, 838.0, 0.697), vec4(-0.1248, 5.3530, 858.0, 0.955));
+
+// xy: the slope of all of them together, z: how many a pixel does not show.  from: metres from the camera; ex, ey: what a pixel covers.
+vec3 sea_ripples(vec2 from, vec2 bend, vec2 ex, vec2 ey) {
+    const float TURN = 6.28319;
+    float foot = dot(ex, ex) + dot(ey, ey), time = sea.drift[WAVES - 1].x / 256.0;
+    vec2 slope = vec2(0.0);
+    float lost = float(RIPPLES);
+    for (int i = 0; i < RIPPLES; i++) {
+        vec4 r = ripple[i];
+        float a = dot(ex, r.xy), b = dot(ey, r.xy), size = 1.0 / dot(r.xy, r.xy);
+        if (foot > 3.5 * size) break;                       // from here on they are all too short for a pixel
+        float seen = exp(-17.8 * (a * a + b * b + 0.0625 * foot / size));
+        lost -= seen * seen;
+        vec2 group = 0.45 * vec2(-r.y, r.x) + 0.13 * r.xy;  // no crest is longer than two waves, or one sees straight lines that cross
+        float t = TURN * (fract(dot(sea.eye.xy, r.xy) - time * r.z + r.w) + dot(from, r.xy) + 4.0 * dot(bend, r.xy) * sqrt(size));
+        float g = TURN * (fract(dot(sea.eye.xy, group) - time * r.z / 16.0 + 7.0 * r.w) + dot(from, group));
+        float c = cos(t) * (0.5 + 0.5 * cos(g));
+        slope += r.xy * (sqrt(size) * c * seen * exp(seen * (sin(t) - 0.35)));      // crests are narrow, troughs wide
+        from += r.xy * (0.026 * size * c);                  // it pushes all shorter ones to and fro, which bends them
+    }
+    return vec3(0.045 * slope, lost);
+}
+
 vec3 sea_sky(float up) {        // up: sine of the angle above the horizon
     return mix(sea.horizon.rgb, sea.high.rgb, smoothstep(0.0, 0.7071, up));
 }
@@ -90,7 +190,8 @@ vec3 look(vec2 xy) { return vec3((xy - sea.ray.zw) * sea.ray.xy, 1.0); }    // t
 vec3 haze_along(vec3 v) {
     float up = dot(v, sea.rise.xyz), at = clamp(up * 100.0 + float(HAZE_LOW), 0.0, float(HAZE) - 1.001);
     int i = int(at);
-    return mix(mix(sea.haze[i].rgb, sea.haze[i + 1].rgb, at - float(i)), sea.fog.rgb, smoothstep(0.09, 0.16, -up));
+    vec3 c = mix(mix(sea.haze[i].rgb, sea.haze[i + 1].rgb, at - float(i)), sea.fog.rgb, smoothstep(0.09, 0.16, -up));
+    return beside_sun(c, dot(v, sea.l_to.xyz), sea.shine.z, sea.high.rgb, sea.l_glow);
 }
 
 vec3 haze_there(vec2 xy) { return sea.reach.w > 0.0 ? haze_along(normalize(look(xy))) : sea.fog.rgb; }
@@ -184,46 +285,52 @@ vec4 sea_color(vec2 xy) {
     float foot = length(vec2(length(ex), length(ey))) / sea.view.z;
     vec2 slope = vec2(0.0);
     float rough = 0.0, crest = 0.5;
-    vec3 patches = sea_noise(at / 1700.0) * 0.6 + sea_noise(at / 610.0 + 37.0) * 0.4;   // stronger and weaker wind
+    vec3 big = sea_noise(at / 1700.0), small = sea_noise(at / 610.0 + 37.0), patches = 0.6 * big + 0.4 * small;     // stronger and weaker wind
     float wind = 0.55 + 0.9 * patches.x;
-    for (int i = 0; i < WAVES; i++) {
-        vec2 dir = sea.wave[i].xy, side = vec2(-dir.y, dir.x);
-        vec2 p = vec2(dot(at, dir), dot(at, side) * 0.55) * sea.wave[i].z - sea.drift[i].xy;
-        float seen = 1.0 - smoothstep(0.15, 0.6, foot * sea.wave[i].z), steep = sea.wave[i].w * wind;
+    vec2 bend = 0.05 * patches.yz, bent = vec2(0.0);
+    for (int i = 0; i < WAVES - 1; i++) {
+        vec2 dir = sea.wave[i].xy, side = vec2(-dir.y, dir.x), there = at + 4.0 / sea.wave[i].z * bend;     // longer waves bend the shorter ones: no grid shows
+        vec2 p = vec2(dot(there, dir), dot(there, side) * 0.55) * sea.wave[i].z - sea.drift[i].xy;
+        float seen = 1.0 - smoothstep(0.15, 0.6, foot * sea.wave[i].z), steep = i < 5 ? sea.wave[i].w * wind : 0.0;
         rough += steep * steep * (1.0 - seen * seen);
         if (seen <= 0.0) continue;
-        vec3 n = sea_noise(p);
-        slope += (dir * n.y + side * n.z * 0.55) * steep * seen;
+        vec3 n = sea_wave(p);
+        vec2 way = dir * n.y + side * n.z * 0.55;
+        bend += way * sea.wave[i].w;
+        if (i < 5) bent += way * sea.wave[i].w;
+        slope += way * steep * seen;
         crest += BREAKS[i] * (n.x - 0.5) * min(4.0 * seen, 1.0);
     }
-    if (foot < 0.6) for (int i = 0; i < 2; i++) {       // ripples of 1 m and 0.5 m, from close by
-        float per = i == 0 ? 0.95 : 2.1, seen = 1.0 - smoothstep(0.15, 0.6, foot * per);
-        if (seen <= 0.0) break;
-        vec2 w = sea.wave[i + 3].xy, dir = vec2(0.8 * w.x - 0.6 * w.y, 0.8 * w.y + 0.6 * w.x), side = vec2(-dir.y, dir.x);
-        vec3 n = sea_noise(vec2(dot(at, dir) * per - sea.drift[7].x * (i == 0 ? 1.4 : 2.1), dot(at, side) * 0.6 * per));
-        slope += (dir * n.y + side * n.z * 0.6) * 0.065 * wind * seen;
-    }
+    vec3 fine = sea_ripples(from + 12.0 * slope, bent, ex / sea.view.z, ey / sea.view.z);
+    slope += wind * fine.xy;
+    // a side that is turned away from the eye is hidden behind its own crest
+    slope -= view.xy * max(dot(slope, view.xy) - 0.85 * view.z, 0.0) / max(dot(view.xy, view.xy), 0.001);
     vec3 normal = normalize(vec3(-slope, 1.0));
+    // waves too small to see still tilt the water by this much (its square): it mirrors less at a flat angle, and higher parts of the sky
+    float tilt = 0.03 + 0.35 * rough;
     float facing = max(dot(normal, view), 0.0);
-    // waves too small to see still tilt the water: it mirrors less at a flat angle, and higher parts of the sky
-    facing = sqrt(facing * facing + 0.35 * rough);
+    facing = sqrt(facing * facing + tilt);
     float mirror = 0.02 + 0.98 * pow(1.0 - min(facing, 1.0), 5.0);
-    float up = abs(reflect(-view, normal).z);
+    vec3 away = reflect(-view, normal);
+    float up = abs(away.z);
+    float sunny = past_clouds(vec3(from, -sea.eye.z), foot);
     // light that has been in the water, brighter on the side of a wave that faces the open sky
     vec3 body = (sea.deep.rgb * (0.9 + 0.5 * patches.x) + 0.05 * sea.horizon.rgb + vec3(0.0, 0.016, 0.022))
-              * clamp(1.0 + 1.1 * dot(slope, sea.wave[0].xy), 0.6, 1.6);
-    vec3 c = mix(body, sea_sky(sqrt(up * up + 0.35 * rough)), mirror);
+              * clamp(1.0 + 1.1 * dot(slope, sea.wave[0].xy), 0.6, 1.6) * (0.6 + 0.4 * sunny);
+    // colours are for the screen; light itself, about their square, is what adds up
+    vec3 sky = beside_sun(sea_sky(sqrt(up * up + tilt)), dot(vec3(away.xy, up), sea.shine.xyz), sea.shine.z, sea.high.rgb, sea.l_glow), c = mix(body * body, sky * sky, mirror);
+    c *= 0.72 + 0.28 * sunny;       // where the sun does not get to, a cloud is what the water mirrors
     if (sea.glow.w > 0.0) {
-        // the sun: as much of it as there are waves, down to the smallest, that tilt so as to throw it here,
-        vec3 to = view + sea.shine.xyz, back = reflect(-view, normal);
+        // the sun: as much of it as there are waves, down to the smallest, that tilt so as to throw it here
+        vec3 to = view + sea.shine.xyz;
         vec2 off = to.xy / max(to.z, 0.02) + slope;
-        float some = 0.013 + 0.11 * rough;
-        // and the bright sky around it
-        float round = exp((dot(vec3(back.xy, abs(back.z)), sea.shine.xyz) - 1.0) / 0.05);
-        // water mirrors less, the steeper one looks at it
-        float much = mix(0.3, 1.0, smoothstep(0.2, 0.8, 1.0 - dot(view, normalize(to))));
-        c = 1.0 - (1.0 - min(c, 1.0)) * exp(-sea.glow.w * much * sea.glow.rgb * (0.8 * exp(-0.5 * dot(off, off) / some) + 0.25 * round));
+        float wide = 2.0 * (0.0015 + 0.06 * rough + 0.00015 * wind * wind * fine.z), there = wide / ((wide + dot(off, off)) * (wide + dot(off, off)));
+        float a = sqrt(wide), high = max(sea.shine.z, 0.02);
+        float open = 0.5 * high / (high * mix(a, 1.0, view.z) + view.z * mix(a, 1.0, high));      // not hidden by other waves
+        float much = 0.02 + 0.98 * pow(1.0 - clamp(dot(view, normalize(to)), 0.0, 1.0), 5.0);
+        c = 1.0 - (1.0 - min(c, 1.0)) * exp(-0.24 * sunny * sea.glow.w * sea.glow.rgb * much * open * there);
     }
+    c = sqrt(c);
     float seen = 1.0 - smoothstep(1.0, 4.0, foot);
     vec3 cap = seen > 0.0 ? sea_caps(at, crest, wind, foot) : vec3(0.0);
     vec2 wound = sea.w_mark[0].z > 0.0 ? sea_wound(from, foot) : vec2(0.0);
@@ -231,7 +338,7 @@ vec4 sea_color(vec2 xy) {
         // foam is as white as the light on it: that of the sky and, where this is darker above than at the horizon, the sun's
         const vec3 grey = vec3(0.3, 0.6, 0.1);
         float day = dot(sea.horizon.rgb, grey), clear = clamp(1.6 - 1.6 * dot(sea.high.rgb, grey) / max(day, 0.01), 0.0, 1.0);
-        vec3 white = 0.95 * sea.horizon.rgb + 0.8 * day * clear * sqrt(max(sea.shine.z, 0.0)) * vec3(1.0, 0.95, 0.85);
+        vec3 white = 0.95 * sea.horizon.rgb + 0.8 * day * clear * sunny * sqrt(max(sea.shine.z, 0.0)) * vec3(1.0, 0.95, 0.85);
         // and bubbles in the water have some of its colour, unless it is nearly black
         float most = max(max(sea.deep.r, sea.deep.g), max(sea.deep.b, 1e-4));
         vec3 bubbles = white * mix(vec3(1.0), max(sea.deep.rgb / most, 0.6), 0.75 * min(most / 0.06, 1.0));

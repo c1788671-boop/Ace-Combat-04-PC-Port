@@ -1,6 +1,6 @@
 /* Checks how the game's map is read (ps2_land.c), on a made-up one: its tiles, heights and pictures, what
    lies beyond its edge, whether it is still the same, which parts a camera can see, and whether the
-   corners of the ground fit a camera and are put where they belong. */
+   corners of the ground fit a camera and are put where they belong; and the shape of the whole map. */
 #include "ps2_land.h"
 #include <math.h>
 #include <stdio.h>
@@ -256,6 +256,25 @@ int main(void) {
     }
     CHECK(cut > 30, "only %d views of the ground from close above it", cut);
     CHECK(!ps2_land_lies(NULL, &(ps2_cloud_camera){ .ok = 1, .fx = 1, .fy = 1 }, &(ps2_sea_point){ .q = 1 }, 1), "something lies on the ground without a map");
+    {   /* the whole map at once is the same as place by place; each quarter of a picture gets a colour of its own for that */
+        static float high[PS2_LAND_PLACES * PS2_LAND_PLACES], bright[PS2_LAND_PLACES * PS2_LAND_PLACES];
+        const double apart = 1024 / 4.92, half = PS2_LAND_PLACES / 2;
+        ps2_land_spot s, mid;
+        u32 wet = 0;
+        for (int i = 0; i < 1024; i++) for (int k = 0; k < 256; k++) ram[PICTURES + 256 * i + k] = (u8)((i * 29 + (k % 16 / 8 + k / 128 * 2) * 61) % 256);
+        CHECK(!ps2_land_shape(NULL, high, bright), "a shape without a map");
+        CHECK(ps2_land_shape(ram, high, bright), "the map has no shape");
+        for (int z = 0; z < PS2_LAND_PLACES; z += 3) for (int x = 0; x < PS2_LAND_PLACES; x += 3) {
+            const int i = z * PS2_LAND_PLACES + x;
+            ps2_land_at(ram, (x - half) * apart, (z - half) * apart, &s);
+            ps2_land_at(ram, (x - half + 0.5) * apart, (z - half + 0.5) * apart, &mid);
+            wet += mid.water != 0;
+            CHECK(fabsf(high[i] - s.high) < 0.01f, "place %d, %d is %.1f m high, not %.1f", x, z, high[i], s.high);
+            CHECK(mid.water ? bright[i] < 0 : fabsf(bright[i] - (0.2126f * mid.colour[0] + 0.7152f * mid.colour[1] + 0.0722f * mid.colour[2])) < 0.002f,
+                  "place %d, %d is %.3f bright", x, z, bright[i]);
+        }
+        CHECK(wet > 100, "only %u places in water", wet);
+    }
     free(land.tile);
     free(land.texels);
     if (wrong) { printf("%d things wrong\n", wrong); return 1; }

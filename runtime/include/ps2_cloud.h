@@ -1,8 +1,8 @@
 #ifndef PS2_CLOUD_H
 #define PS2_CLOUD_H
 
-/* Clouds with volume in place of AC4's flat cloud cards: where each cloud is in the
-   world, followed from frame to frame, and the values cloud.frag needs to draw it.
+/* Clouds with volume in place of AC4's flat cloud cards: where there are clouds, by the
+   game's own map of them, and the values cloud.frag needs to draw them.
    Lengths are metres; the world's axes are east, north and up. */
 
 #include "ps2_runtime.h"
@@ -12,9 +12,9 @@
 extern "C" {
 #endif
 
-#define PS2_CLOUD_MOST  32      /* drawn at once; cloud.frag has the same number */
-#define PS2_CLOUD_KNOWN 96      /* remembered */
 #define PS2_CLOUD_NOISE 64      /* the noise is a cube with this side */
+#define PS2_CLOUD_MAP   512     /* the map of the clouds is a square with this side */
+#define PS2_CLOUD_LEVELS 10     /* so many sizes of it, each half as wide as the one before */
 
 typedef struct {
     int ok;
@@ -24,30 +24,32 @@ typedef struct {
     double depth[2];                        /* stored depth = [0] / distance in game units - [1] */
 } ps2_cloud_camera;
 
-/* A cloud card as the game draws it: middle and half size in game pixels, stored
-   depth, alpha 0..128. */
-typedef struct { float x, y, rx, ry, z, alpha; } ps2_cloud_card;
-
+/* The clouds over the map that is flown: one layer, thicker and thinner from place to place, which the wind carries on. */
 typedef struct {
-    double at[3], radius[2];    /* middle; half size sideways and upwards */
-    float seed;
-    float solid;                /* 0..1, how much of the light it stops */
-    float shown;                /* follows `solid` slowly, so nothing jumps */
-    u32 missed;                 /* frames since the game last drew it */
-    int used;
-} ps2_cloud;
-
-typedef struct { ps2_cloud cloud[PS2_CLOUD_KNOWN]; double at[3]; int any; } ps2_cloud_sky;
+    int any;
+    double middle, high, low;   /* how high its middle is, and how far it reaches above and below that where it is thickest; towers
+                                   rise higher */
+    double wide;                /* the billows repeat after so many metres */
+    double moved[2];            /* how far the wind has carried it, east and north */
+    double age;                 /* seconds of the scene, which stand still in a pause and come again in the replay */
+    u32 map;                    /* where the game's memory has how thick it is: 256 by 256 bytes */
+    int shades;                 /* the game lays its shadow on the ground, in some missions without drawing such clouds */
+    int few;                    /* it has fewer cards than in any mission: that is the opening, where aircraft fly before a clear sky */
+} ps2_cloud_layer;
 
 /* The uniform block of cloud.frag, std140. */
 typedef struct {
-    float right[4], down[4], ahead[4];      /* w: count, seconds, steps */
+    float right[4], down[4], ahead[4];      /* the picture's axes; w: -, how many metres around the camera are free of clouds, steps */
     float lens[4];                          /* fx, fy, cx, cy in game pixels */
-    float sun[4];                           /* direction to the sun; w here, in shade and in depth: the way the camera flies */
-    float shade[4], lit[4];                 /* the mission's cloud colours; lit w: 1 for wisps close by */
+    float sun[4];                           /* direction to the sun */
+    float shade[4], lit[4];                 /* the mission's cloud colours */
     float depth[4];                         /* as in ps2_sea_uniform */
-    float place[PS2_CLOUD_MOST][4];         /* middle, from the camera; w: seed */
-    float size[PS2_CLOUD_MOST][4];          /* half sizes sideways and upwards; z: how solid */
+    float layer[4];                         /* the middle's height above the camera, how far it reaches up and down, 1 / wide */
+    float map[4];                           /* where the camera is on the map, 0..1; how much of it is a metre; how far clouds are drawn */
+    float from[4];                          /* where the camera is among the billows, 0..10 */
+    float fog[4], high[4];                  /* the haze: below the horizon, and 45 degrees up; fog w: metres after which a third is left in it */
+    float haze[PS2_SEA_HAZE][4];            /* and around the horizon, as in ps2_sea_uniform */
+    float glow[4];                          /* as in ps2_light_uniform */
 } ps2_cloud_uniform;
 
 /* The game's own camera: its world-to-picture matrix (16 floats, world y down) and the
@@ -71,12 +73,18 @@ void ps2_cloud_camera_between(const ps2_cloud_camera *a, const ps2_cloud_camera 
 /* Largest difference between two cameras' axes. */
 double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b);
 
-/* Takes this frame's cards and updates the clouds that are known. */
-void ps2_cloud_follow(ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
-                      const ps2_cloud_card *cards, u32 n, float w, float h);
-/* Fills the uniform block with the clouds in view, nearest first; returns how many. */
-u32 ps2_cloud_view(const ps2_cloud_sky *sky, const ps2_cloud_camera *cam,
-                   float w, float h, ps2_cloud_uniform *u);
+/* The clouds as the game's memory has them now.  Returns 0 where it has none. */
+int ps2_cloud_layer_read(const u8 *ram, ps2_cloud_layer *layer);
+/* Makes the game's map finer and smooth, two bytes for each place: how thick the layer is, and how high it swells up.
+   `map` holds PS2_CLOUD_LEVELS sizes one behind the other, PS2_CLOUD_MAP_BYTES in all; `swell` is from ps2_cloud_swell, `few`
+   from the layer: then only the thickest places have clouds. */
+#define PS2_CLOUD_MAP_BYTES (2u * (4u * PS2_CLOUD_MAP * PS2_CLOUD_MAP - 1u) / 3u)
+void ps2_cloud_map(const u8 *game, const u8 *swell, int few, u8 *map);
+void ps2_cloud_swell(u8 *swell);            /* PS2_CLOUD_MAP squared bytes, the same for every map */
+/* Fills the uniform block for a picture of w by h game pixels.  Returns how many metres ahead the layer begins in it,
+   0 inside, and less than 0 if it is not to be seen. */
+double ps2_cloud_view(const ps2_cloud_layer *layer, const ps2_cloud_camera *cam,
+                      float w, float h, ps2_cloud_uniform *u);
 
 /* What the clouds do to an aircraft that flies among them. */
 typedef struct {
@@ -89,7 +97,6 @@ typedef struct {
     float lens, dry;            /* 0..1, drops on a camera without a canopy; seconds since the last cloud or rain */
     float mist;                 /* 0..1, how many of those have come out of a cloud: they are small */
     double at[3], seconds;
-    double way[3];              /* where it is going; length 1, or 0 when it hardly moves */
     int any;
     int snow;                   /* set by the caller: these clouds hold snow, which leaves everything dry */
     float falls;                /* set by the caller: how hard it rains here outside of the clouds, 0..1 */
@@ -117,8 +124,8 @@ typedef struct {
     float air[4];               /* x: how dense the cloud around it is; y: how much of the water on the lens is from one */
 } ps2_glass_uniform;
 
-/* `noise`: the values of ps2_cloud_noise.  Moves the flight on to this frame. */
-void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_sky *sky, const u8 *noise,
+/* `map` and `noise`: the values of ps2_cloud_map and ps2_cloud_noise.  Moves the flight on to this frame. */
+void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_layer *layer, const u8 *map, const u8 *noise,
                    const double at[3], const float sun[3], double seconds);
 /* `craft`: the aircraft's right, down and nose, east, north, up. */
 void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,

@@ -290,7 +290,7 @@ static const cfg_field fields[] = {
     FI("postfx", "scene_aircraft", scene_aircraft, "with scene_lighting: 1 aircraft lit for every pixel, with reflections and shadows"),
     FI("postfx", "scene_wrecks", scene_wrecks, "with scene_lighting: 1 aircraft that are shot down break apart, burning and losing oil"),
     FI("postfx", "scene_clouds", scene_clouds, "with scene_lighting: 0 the game's flat clouds, 1 low, 2 medium, 3 high quality clouds with volume"),
-    FI("postfx", "scene_flight", scene_flight, "with scene_clouds: 1 flying through a cloud wets the canopy, wisps rush past and its shadow darkens the aircraft"),
+    FI("postfx", "scene_flight", scene_flight, "with scene_clouds: 1 clouds and rain wet the canopy or the camera's lens, and a cloud before the sun darkens the aircraft"),
     FI("postfx", "fxaa", fxaa, "1 on"),
     FF("postfx", "sharpen", sharpen, "0..1"),
     FF("postfx", "brightness", brightness, "-0.5..0.5"),

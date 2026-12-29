@@ -5,26 +5,43 @@
 - The modern look described below is on by default, with clouds at High. Each part can be switched
   off in **F4 > Post-processing**; without **Modern lighting** the picture is that of the original
   game. A settings file that already names an option keeps its value. Only the first mission has been played
-  with it; the opening, the demonstration flights and short flights in all 18 missions were looked at.
-- New option **F4 > Post-processing > Modern lighting** (`[postfx] scene_lighting`): waves that
-  move and mirror the sky on the sea, thinner haze, contact shadows, glow around bright areas and
+  with it; the opening, the demonstration flights and short flights in all 18 missions and on all maps for two players
+  were looked at.
+- New option **F4 > Post-processing > Modern lighting** (`[postfx] scene_lighting`): waves and ripples
+  that move and mirror the sky on the sea, thinner haze, contact shadows, glow around bright areas and
   deeper contrast. It is applied to the 3D scene before the HUD is drawn.
   With it off, six captured scenes replay byte for byte as before.
 - With modern lighting, sea and land reach to the horizon. The original draws its map only up to 12 km
   ahead, so islands popped up there. The rest of the map is now read from the game's memory and drawn behind
   it, and far away all of it sinks into one haze that has the colours of the sky.
+- With modern lighting, the whole scene stands in the light of the mission's sun. Slopes that face it are warm and
+  bright, others lie in cooler shade, and mountains throw shadows. Clouds throw theirs on land and sea, torn like the
+  clouds themselves, and they drift with them; the original has none in some missions, and faint ones in most. Haze
+  glows around a low sun, and a sky that the original paints white all over gets darker away from the sun, which was
+  lost in it. Clouds are whiter, with grey undersides. The purple cast of sky and sea is gone, clear water is a deeper
+  blue, and light and dark are further apart. Every aircraft gets darker in the shadow of a cloud. Dark ones stay as
+  bright as the original shows them, and the light from all around draws a thin bright line on their edges, so they still
+  stand out over the sea. Nights are as dark as before.
+- With modern lighting, the ground is no longer a blur when you fly low. The original has one dot for three metres of
+  it. Now woods have trees that the sun shines on, bare land has folds and stones, and snow has drifts. From high up
+  nothing changes.
 - With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
   ground to a sixteenth of a pixel, which showed at higher resolutions as flickering patterns on the sea and
   as hair-thin gaps between tiles. They are now put where they belong.
-- With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as
-  volumes: lit by the mission's sun in its own cloud colours, in the same places, and solid enough
-  to fly into and out of. Smoke, missile trails, explosions and afterburners in or behind a cloud are
-  hidden by as much of it as lies in front of them. **Modern explosions and smoke** (`scene_effects`) gives fire a white-hot
-  core that cools to red, and lights smoke and missile trails. It also draws each afterburner as one
-  slender flame that can be seen through, instead of a row of glowing discs; from straight behind one looks
-  at the ring of flames that burns deep in the nozzle. It lights up, streams and goes out, and follows the
-  nozzle as that opens and closes. The F-22 and the F-15S/MTD have flat nozzles: there the light goes from wall
-  to wall, and the flame behind them is a flat sheet, as wide as the nozzle.
+- With modern lighting, **Clouds** (`[postfx] scene_clouds`, 0 to 3) draws the game's clouds as volumes: lit by the
+  mission's sun in its own cloud colours, and solid enough to fly into and out of. They are where the original's own
+  map has them, and drift with its wind. The original draws them as flat pictures that fade away 2.5 km to 400 m
+  before the aircraft and a few kilometres out; now they go on from right around it to the horizon, and tower up where
+  they are thickest. In missions 4 and 11 the original's race along at 300 and 1000 m/s; here no wind is stronger than
+  70 m/s. They stand still
+  in a pause and are the same in the replay. Smoke, missile trails, explosions, afterburners and falling meteors in or
+  behind a cloud are hidden by as much of it as lies in front of them. **Modern explosions and smoke**
+  (`scene_effects`) gives fire a white-hot core that cools to red, and lights smoke and missile trails. It also draws
+  each afterburner as one slender flame that can be seen through, instead of a row of glowing discs; from straight
+  behind one looks at the ring of flames that burns deep in the nozzle. It lights
+  up, streams and goes out, and follows the nozzle as that opens and closes. The F-22 and the F-15S/MTD have
+  flat nozzles: there the light goes from wall to wall, and the flame behind them is a flat sheet, as wide as
+  the nozzle.
   The original's shimmer of hot air behind the engines is left out: at higher resolutions it blurred the
   flame, doubled the edges of the wings, and drew bands and flickering hair lines over the sea.
 - With modern lighting, **Modern aircraft lighting** (`[postfx] scene_aircraft`)
@@ -53,6 +70,7 @@
   590 m away and leaves it behind; the replay looked down from 640 m, and now does as the flight.
 - With modern lighting, sea, land, clouds and light no longer fall back to the original's picture in the last half
   second above the ground, when hardly any of the map is in view.
+- The opening has all of this too: sea, sunlight, and clouds behind the aircraft where the original has them.
 - With clouds drawn as volumes, they no longer get lighter or darker all at once when you turn towards the sun or away from it.
 - With modern lighting, the sky and the sea no longer have a pale band beside dark cockpit frames, nor a rim around aircraft.
 - The modern look is there in every mission. In missions 5, 6, 9, 10, 12 and 15 to 18 the map, and the sky with
@@ -70,10 +88,10 @@
   with and without the modern look.
 - So are the lines at the left and at the top edge, and the one between the two pictures of a split screen, where what
   lies behind the cockpit or the ground close by showed through.
-- In split screen, sea, clouds, distant land and the light on aircraft stay those of the original game, as there are
-  two cameras in one picture.
-- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud the
-  view whites out and wisps rush past; in the cockpit, rain comes in gusts and water gathers on the canopy: it
+- In split screen each player has the modern look, with sea, clouds, land and light, and rain on glass of their own.
+  Only aircraft that are shot down fall as in the original.
+- With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud
+  everything around is an even grey; in the cockpit, rain comes in gusts and water gathers on the canopy: it
   patters, the many small drops sit trembling, the larger ones creep away from a point below the nose, faster
   the farther out they are, soak away or gather water until they let go, a few shoot across with a thin line
   behind them, and at the sides the wind tears them off as threads. Towards the sun they glow as soft discs; the
@@ -151,6 +169,9 @@
 - Controllers: thrust and brakes (R1, L1) are on the triggers by default and follow how far they are
   pressed, as with the console's pressure-sensitive buttons; the rudder (L2, R2) is on the shoulder
   buttons. A settings file from an earlier version keeps its bindings.
+- The map in flight goes one step on with each press of Square: the radar, the map around the aircraft, the whole map,
+  the radar again. It stays as it is until the next press. The original shows the map only while Square is held, and more
+  of it the harder it is pressed; other controllers and the keyboard only had the radar and the whole map.
 - Release packages include all shaders again, not only those of the first release.
 - The sea and islands behind a cloud no longer show through it as an outline and a line across the
   picture, and that line is gone from high cockpit views too: the clearing of the haze now leaves
@@ -160,6 +181,11 @@
   picture or none of it, and clouds in the opening changed shape from frame to frame.
 - Modern lighting stays on when only the sky is in view, and no longer takes the sun's glint on the
   sea for the HUD, which left explosions out of the lighting in some frames.
+- With modern lighting, a replay or a landing begins in black and fades in evenly. Before, its first picture could
+  flash up at full brightness, and the haze lay on top of the black.
+- Music and speech no longer stop for a moment every 2.6 seconds. The game marks a channel while it reads its next
+  block from the disc, and that mark was taken for a pause: a gap of 30 to 70 ms at every block, in menus, flights and
+  briefings. A tune that repeats now joins its beginning without a gap; before, its end was cut off.
 - Movie sound no longer skips and repeats in the intro and story cutscenes (#5). It was read by
   the audio device on the PC's clock, so when the game fell behind real time, or the device
   asked for a large block at once, playback ran into the part the game had not refilled yet. It

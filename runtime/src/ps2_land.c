@@ -208,6 +208,40 @@ int ps2_land_settle(const ps2_cloud_camera *cam, float *x, float *y, float q) {
     return 1;
 }
 
+int ps2_land_shape(const u8 *ram, float *high, float *bright) {
+    static float quarter[PS2_LAND_LAYERS][4];       /* of each picture; brighter than 1: not known yet */
+    tables t;
+    s32 x, z;
+    u32 i, k;
+    if (!ram || !find(ram, &t)) return 0;
+    for (i = 0; i < PS2_LAND_LAYERS; i++) quarter[i][0] = 2.0f;
+    for (z = 0; z < PS2_LAND_PLACES; z++) for (x = 0; x < PS2_LAND_PLACES; x++) {
+        const u32 tx = (u32)x >> 1, tz = (u32)z >> 1;
+        const u32 to = t.tiles + ram[t.groups + (tx >> 4) + (tz >> 4) * 16u] * 512u + ((tx & 15u) + (tz & 15u) * 16u) * 2u;
+        u32 from, id;
+        u16 entry;
+        if (to + 2u > RAM) return 0;
+        memcpy(&entry, ram + to, 2);
+        id = entry & 0x3FFu;
+        if (quarter[id][0] > 1.0f) {
+            float sum[4] = { 0, 0, 0, 0 }, dry[4] = { 0, 0, 0, 0 };
+            from = word(ram, t.pictures + id * 4u) & 0x1FFFFFFFu;
+            if (from < 0x100000u || from + PS2_LAND_TEXELS * PS2_LAND_TEXELS > RAM) return 0;
+            for (k = 0; k < PS2_LAND_TEXELS * PS2_LAND_TEXELS; k++) {
+                const u8 *rgba = colour(ram, &t, ram[from + k]);
+                const u32 q = (k % PS2_LAND_TEXELS) / (PS2_LAND_TEXELS / 2u) + 2u * (k / PS2_LAND_TEXELS / (PS2_LAND_TEXELS / 2u));
+                if (rgba[3] <= WATER) continue;
+                sum[q] += (0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2]) / 255.0f;
+                dry[q] += 1.0f;
+            }
+            for (k = 0; k < 4u; k++) quarter[id][k] = dry[k] > PS2_LAND_TEXELS * PS2_LAND_TEXELS / 8u ? sum[k] / dry[k] : -1.0f;
+        }
+        high[z * PS2_LAND_PLACES + x] = (float)(STEP * half_high(ram, &t, x, z));
+        bright[z * PS2_LAND_PLACES + x] = quarter[id][(((u32)x ^ entry >> 10) & 1u) + 2u * (((u32)z ^ entry >> 11) & 1u)];
+    }
+    return 1;
+}
+
 /* Close by the game draws four squares for each tile and cuts each from the middle of the tile to its corner. */
 int ps2_land_at(const u8 *ram, double east, double north, ps2_land_spot *s) {
     const double x = east / (0.5 * TILE) + PS2_LAND_SIDE, z = north / (0.5 * TILE) + PS2_LAND_SIDE;       /* in halves of a tile */

@@ -62,17 +62,17 @@ Missions 8, 11, 3 and 17: the same moment with **Modern lighting** off and on.
 
 Shot down over the sea. The camera stays close when the aircraft is your own.
 
-![A turn in the rain, seen from the cockpit: drops on the canopy, threads of water in the air, and grey clouds over the sea](docs/images/rain-on-the-canopy.jpg)
+![A turn in the rain, seen from the cockpit: drops on the canopy, threads of water in the air, and clouds over the sea](docs/images/rain-on-the-canopy.jpg)
 
 Rain in mission 1, seen from the cockpit.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/missile-launch.jpg" alt="The flight display, with a missile that leaves the aircraft and another one close to its target"><br>A missile on its way.</td>
+    <td width="50%"><img src="docs/images/missile-launch.jpg" alt="The flight display, with one missile on its way and another that has just left the aircraft"><br>A missile on its way.</td>
     <td width="50%"><img src="docs/images/out-of-a-cloud.jpg" alt="An F-22 comes out of a cloud; drops of water lie on the picture"><br>Out of a cloud, with water on the lens.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from above, with two flat pink flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
+    <td width="50%"><img src="docs/images/f22-afterburner.jpg" alt="An F-22 seen from below against a blue sky, with two flat flames behind it"><br>Light on an F-22, with its afterburners lit.</td>
     <td width="50%"><img src="docs/images/crash-on-land.jpg" alt="A ball of fire over a cloud of dust in a forest, with sparks flying off on all sides"><br>A crash on land.</td>
   </tr>
 </table>
@@ -82,9 +82,9 @@ flight display is hidden in them.
 
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
-| **Light, sea and land** | Waves that move and mirror the sky, contact shadows, a soft glow around bright areas and thinner haze. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
-| **Clouds** | Thick clouds, lit by the mission's sun, that you can fly through. They hide the smoke, missile trails and explosions behind them. | Post-processing > Clouds |
-| **Inside a cloud** | The view whites out and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
+| **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees, folds in the ground and snow drifts instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
+| **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They are where the original has them, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. | Post-processing > Clouds |
+| **Inside a cloud** | The view turns grey and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
 | **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
 | **Aircraft** | Smooth light, reflections of the sky and the sun that follow the panel lines, and shadows of its own wings and tail. | Post-processing > Modern aircraft lighting |
@@ -105,7 +105,7 @@ everything on. If the game slows down on yours, lower the internal resolution fi
 Known limits:
 
 - Only the first mission has been played with all of this. All 18 were looked at in short flights.
-- Split screen keeps the original's sea, clouds, distant land, light on aircraft and falling aircraft.
+- In split screen, aircraft that are shot down fall as in the original.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
 - In a replay, aircraft that were shot down before it begins fall in one piece.
 
@@ -294,7 +294,7 @@ controller to defaults**.
 
 ### Controls and the settings menu
 
-Controllers go through SDL; buttons map by position (bottom face = Cross, right = Circle, left = Square, top = Triangle; triggers L1/R1, which are brakes and thrust in flight and work by degrees, bumpers L2/R2, the rudder). Keyboard defaults:
+Controllers go through SDL; buttons map by position (bottom face = Cross, right = Circle, left = Square, top = Triangle; triggers L1/R1, which are brakes and thrust in flight and work by degrees, bumpers L2/R2, the rudder). In flight, each press of Square goes on from the radar to the map around the aircraft, to the whole map and back. Keyboard defaults:
 
 | PS2 | Keyboard |
 | --- | --- |
@@ -337,6 +337,7 @@ Implementation details and diagnostic switches are in the [technical notes](docs
 This fork also corrects:
 
 - **Movies and briefings**: their sound is read on the game's clock, and their pictures are held to 30 a second (sound skipped in the intro and story movies, and briefings ran ahead of their voice).
+- **Music and speech**: they no longer stop for 30 to 70 ms every 2.6 seconds, and a tune that repeats joins its beginning without a gap.
 - **Ground corners**, with modern lighting: the GS rounds them to a sixteenth of a pixel; they are put back on their places on the map (the sea flickered, and hair-thin gaps opened between tiles).
 - **Mirrored ground tiles** near the aircraft (the land was black in places).
 - **Pictures copied in strips** (a fine line down the middle of the picture at higher resolutions).
@@ -366,7 +367,7 @@ This fork also corrects:
 - `runtime/`: everything that stands in for the console, plus the settings menu; `runtime/src/ps2_hle_ac4.c` is AC4's sound system
 - `runtime/shaders/`: the GLSL shaders, compiled at build time
 - `runtime/sounds/`: the recordings of the modern sound effects; `tools/make_sounds.py` cuts them
-- The modern look in `runtime/src/`: `ps2_sea.c`, `ps2_land.c`, `ps2_cloud.c`, `ps2_craft.c` (light on aircraft), `ps2_flame.c` (afterburners), `ps2_model.c` and `ps2_wreck.c` (shot-down aircraft); with `ps2_camera.c`, `ps2_hud.c` and `ps2_sfx.c` for cameras, flight display and sound
+- The modern look in `runtime/src/`: `ps2_sea.c`, `ps2_land.c`, `ps2_cloud.c`, `ps2_light.c` (sunlight and shadows), `ps2_craft.c` (light on aircraft), `ps2_flame.c` (afterburners), `ps2_model.c` and `ps2_wreck.c` (shot-down aircraft); with `ps2_camera.c`, `ps2_hud.c` and `ps2_sfx.c` for cameras, flight display and sound
 - `config/ac4/`: AC4's function entries, jump tables, symbols, overrides and hooks
 - `packaging/ac4/`: the launcher source, `DIAGNOSTICS.bat`, `MAKE_HD_TEXTURES.bat` and the player README
 - `docs/`: technical notes, validation evidence, optional texture-work checkpoints and, in `docs/images/`, the pictures on this page
@@ -391,6 +392,7 @@ python tools/test_hud.py
 python tools/test_sea.py
 python tools/test_land.py
 python tools/test_cloud.py
+python tools/test_light.py
 python tools/test_craft.py
 python tools/test_flame.py
 python tools/test_wreck.py

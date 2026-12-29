@@ -62,6 +62,10 @@ u32 ps2_land_lies(const u8 *ram, const ps2_cloud_camera *cam, const ps2_sea_poin
 /* What lies at one place, metres east and north, just as the game draws it close by: how high, which way it faces (east,
    north, up), its colour around there, 0..1, and whether it is water. */
 typedef struct { float high, way[3], colour[3]; int water; } ps2_land_spot;
+/* The shape of the whole map: places half a tile apart, row after row from the south, each from the west: how high it is, in
+   metres, and how bright its picture is around there, 0..1, or -1 where that is water.  Returns 0 if there is no map. */
+#define PS2_LAND_PLACES (2 * PS2_LAND_SIDE)
+int ps2_land_shape(const u8 *ram, float *high, float *bright);
 /* Returns 0 if there is no map. */
 int ps2_land_at(const u8 *ram, double east, double north, ps2_land_spot *s);
 

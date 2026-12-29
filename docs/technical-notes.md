@@ -51,7 +51,9 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
     and the transfer-status/voice-status replies the EE polls.
   - **VAG.IRX** (RPC 81000102): music and voice streaming. The EE reads blocks into IOP buffers;
     the native module decodes the ADPCM from IOP RAM and mixes it, advancing the buffer index
-    that drives the EE's refills.
+    that drives the EE's refills. A cleared bit of the play-enable mask stops a channel only at
+    the end of its buffer, and a stream that begins while another plays waits for its end
+    (`audio-and-rendering.md`, "Music without holes").
 - `ps2_hle_pad.c` — the original libpad (state machine, modes, actuators, pressure mode).
 - `ps2_game.h` — window title, settings/pipeline file names, serial for mods.
 - AC5's native VU1 renderer (it implemented AC5's microcode) has been removed; everything is
@@ -138,6 +140,14 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
   it used 390 KB at most in the flights measured. `tools/test_hud.py` checks the sums and the notes in made-up lists.
   The game takes one sign from the wrong place in the HUD's font, the red TGT beside a target: from column 104 on
   instead of 107, which cut off an arm of its last letter. `sign` puts that right; all the others fit.
+- **The map** (`map_button` in `ps2_hle_hud.c`): the PlayStation 2's buttons feel how hard they are pressed, 0 to 255.
+  While Square is held `func_0015EAE0` shows the map in place of the radar: a quarter of it around the aircraft up to
+  80, half of it from 88 to 184, all of it above 192. Now a press goes one step on, radar, quarter, whole map, radar, and
+  stays, as in a modern flight game: a hook in front of that function writes 0, 0x40 or 0xFF where it reads how hard the
+  button is pressed. That place is filled anew for every picture, so nothing else sees it. Which button it is comes from
+  the player's own key settings (`GAME_KEYS`). A press in the pause menu does nothing, and a mission begins with the
+  radar. Two who fight each other see speed and altitude, the radar, and half the map: the game asks for these with the
+  same three values.
 - **Windows in the middle** (`PS2_HUD_WINDOW`): `func_0017EA08` draws the pause menu of every kind of flight with
   what opens from it, the menu after a lost mission, and that of the base. In a wide picture its pieces were sorted by
   where they stand: CEL of CANCEL and the right borders of the small boxes went to the edge with the weapons, and the
@@ -304,7 +314,11 @@ General fixes that AC4 exposed:
   a frame before the first HUD draw, or at the end of the list if there is no HUD. A flight's HUD lies at the
   nearest depth, the lines of a replay (blend 0x48, additive) at depth 0; nothing in a flight lies there but the
   sun's glint on the sea (0x58) and two passes of the cockpit (0x4a, 0x56), and nothing solid follows such lines in
-  a menu or a hangar. AC4 stores depth
+  a menu or a hangar. The black cover of a fade lies there too (0x64, its strength in FIX). At the start of a mission it
+  comes after the HUD, in a replay and a landing before the captions, so it counts as HUD: light on top of it would leave
+  the haze in front of the black. A pass of its own binds pipelines without `VK_DYNAMIC_STATE_BLEND_CONSTANTS`, which sets
+  the constants to 0; the next draw of the game has to set its FIX again even if that is the last one's, or a cover of
+  full strength shows the whole scene for one picture (`FORGET_STATE`). AC4 stores depth
   as `z = A / distance - B` and its fog is linear in distance, so the haze can be thinned. A and B
   change with the lens and from mission to mission (5.71 and 8.65e-5 in mission 1, 1.0 and 1.4e-5 in
   the opening); `scene_depth_find` fits them to each picture's vertices, whose q is 1 / distance. The
@@ -312,12 +326,15 @@ General fixes that AC4 exposed:
   missions, 35000 to 57000 in the others. It was looked for at 60000 only, and so in missions 5, 6, 9, 10, 12 and
   15 to 18 nothing of the modern look was ever drawn. (The byte at `0x29F377` is a map's number, not the
   mission's: 4 to 9 are missions 5 to 10, 10 is 12, 11 is 13, 12 to 15 are 15 to 18, 16 is 4, 17 is 11, 18 is 14.)
-  A unit is 1 / 4.92 metre. In split screen both views share one picture and
-  one depth buffer, and the second follows the first without a clear of its own: its first solid draw right of the
-  middle starts another pass (`light_half`), and each pass samples its own half only (`left`), as the
-  blurs of the glow otherwise carry the brighter view across the line. Each view has its own camera there, so all
-  that needs one stays as the game draws it (`scene_halves`): sea, land, clouds, flames, the light on aircraft, and
-  those that are shot down.
+  A unit is 1 / 4.92 metre.
+  In split screen both views share one picture and one depth buffer: the game draws all of the left half, with its
+  display, and then all of the right, without a clear in between. So the list of draws is cut where the right half begins
+  (`view_second`), and each part is recorded as if it were a picture (`render_view`). Each has its own camera, aircraft
+  and seat, which the second player has 0x440 bytes further on in the game's memory, its own blocks for the shaders
+  (`right_half`), and its own memory of the pictures before (`view_turn`). What is drawn over a whole picture ends at the
+  border (`view_part`), with 4 pixels more where neighbours are read, and what reads the finished picture keeps to its
+  half (`left`), as the blurs of the glow otherwise carry the brighter view across the line. Only aircraft that are shot
+  down fall as the game draws them: their pieces would have to go into both parts of the list.
   Contact shadows (`contact.frag`) are laid over the solid scene before clouds, smoke and fire are drawn: they
   read the depth, which has none of these in it, and showed through them as dots. In a cockpit, which comes
   last, `light.frag` adds them. They look at 12 pairs of places around each pixel. Turned at random from pixel
@@ -336,6 +353,13 @@ General fixes that AC4 exposed:
   tips, which so few places hit or miss. The four taps stay a whole pixel of their level away from the edges of what
   a player sees: at three quarters the next smaller level brought in what lies unused beside the picture, and its
   last 5 % on the right were a little too bright.
+  The game's wings are as thin as paper. A real one has round edges, on which a thin line shines in the light from all
+  around; without it a dark aircraft was lost in the haze over the sea. `on_edges` finds them in the depth, from the cockpit
+  to 70 metres away: where it jumps within less than half of one of the game's pixels, a pixel takes on some of the light
+  and of the mirrored sky from the side it faces there. It only ever gets brighter.
+  The light comes before the display. It also comes before the opening's titles, which it made bold, and before two things
+  that cover the whole picture and stand for light themselves: the white flash of an explosion, and the white cloud through
+  which the opening passes from one scene to the next. They turned grey in it, and what lies behind them stood out.
   The sea (`sea.glsl`, `sea.frag`) needs the camera, which the GS never sees. The game's own is in its memory
   (below). That is read when a picture is shown, and by then the game has gone on by a step or two, or by none when
   it is slow and its last picture is shown once more. So the last five states that differ are kept (`game_state`:
@@ -360,7 +384,13 @@ General fixes that AC4 exposed:
   taken from it (`ps2_sea_glow`), and `sea.glsl` mirrors the sun itself, as much of it as there are waves that throw
   it to the eye, up to the horizon. The colour of deep water is that of the game's tiles, texture
   times vertex colour, which is the same in every view; the sky below the horizon, used at first, is black at
-  its lowest. Whitecaps (`sea_caps`): the pattern of the foam (`sea_torn`) lies still on the water, six layers of
+  its lowest. The waves are noise in triangles (`sea_wave`), as the squares of the other kind showed as a grid.
+  They end at 9 m, and from less than 100 m above the water it looked smooth and blurred. So 39 ripples from 9 m down to
+  16 cm lie on them (`sea_ripples`): plain waves, each in groups, as endless straight crests that cross look like cloth;
+  each is bent by the longer ones and pushes the shorter ones to and fro, which sharpens crests. What is too short for a
+  pixel is left out, and how much it would have tilted the water spreads the sun's reflection instead. A side of a wave
+  that is turned away from the eye is hidden behind its crest, so no slope counts for more than the eye can see of it.
+  Whitecaps (`sea_caps`): the pattern of the foam (`sea_torn`) lies still on the water, six layers of
   noise from 1.4 m down to 5 cm, each turned against the one before, as their grid would show otherwise. What moves is how
   much of it comes through: the height of four of the waves together (`BREAKS`) and two layers of gusts. So a
   whitecap goes with the crests that made it, its outline changes all the time, and at the end only the thickest
@@ -368,8 +398,7 @@ General fixes that AC4 exposed:
   have torn it: the mean stays the same, and nothing flashes. About 1.5 % of the sea has some foam on it, and
   0.6 % is clearly white.
   The end of the log counts lit scenes, those with the whole map (next point), those whose camera was solved, and
-  those without any. `tools/test_sea.py` checks the solver. The water's constants were measured in mission 1; the
-  opening keeps the game's sea.
+  those without any. `tools/test_sea.py` checks the solver. The water's constants were measured in mission 1.
 - **Land to the horizon** (`ps2_land.c`, `land.vert`, `land.frag`; with modern lighting): AC4 draws its map only
   up to a certain distance, 60000 units (12.2 km) in half of the missions and as little as 35000 in the others (at
   +0xA4 of the map, whose address is at `0x410694`), and its fog hides the
@@ -386,67 +415,142 @@ General fixes that AC4 exposed:
   few degrees apart, so a height takes its colour from the two rings next to it.
   The game rounds the corners of its ground to 1/16 of a pixel, each on its own. At four times the resolution
   that is a quarter of a pixel: the pattern on the water trembled, and hair-thin gaps opened and closed between
-  tiles. `ps2_land_settle` finds the place on the map a corner is meant to be and puts it exactly there. In
-  split screen neither is done, as two cameras share a picture. `tools/test_land.py` checks the reading, the
+  tiles. `ps2_land_settle` finds the place on the map a corner is meant to be and puts it exactly there.
+  `tools/test_land.py` checks the reading, the
   search for what is in view, and the corners, on a made-up map. `ps2_land_at` tells what lies at one place: how high,
   which way it faces, its colour, and whether it is water. Close by the game draws four squares for each tile, with
   heights in between that the distant land does without, and cuts each from the middle of the tile to its corner.
-- **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and draws
-  that as a card facing the camera, at twice the stored depth of its distance (`z / 2 = A / distance - B`),
-  and fades it out before the player reaches it. `ps2_cloud.c` turns the cards into places in the world,
-  follows them from frame to frame, and keeps one that fades nearby. `cloud.frag` walks through them at up
-  to four pixels per game pixel, whatever the internal resolution, in a number of steps that need not be
-  whole, or faint straight edges run where it changes. Four pixels that lie together begin their steps at
-  different places; `cloud_mix.frag` lays the result over the scene and blends exactly these four, whatever
-  the scale, so that nothing is left of their pattern: one part in 255 of it is not seen, but a film of the
-  game showed upright stripes. In the game the camera comes from its view matrix at `0x4D0050` (one frame
-  ahead of the picture; focal lengths at `0x4D0090` and `0x4D00A4`) and the sun from `0x2A2A60`, both with y
-  down. That matrix is checked against the camera solved over the sea whenever there is one. A replay has
-  them too when its capture holds the game's memory (`--capture` does); without, it uses the solved camera
-  and a fixed sun, and keeps the game's cards where that camera is missing. `tools/test_cloud.py` checks the
-  following and the noise. The colours are the mission's own, middle, shadow and light, three bytes each at +0x120 of
-  what `0x4104D4` points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is
-  behind you, and paints light and shadow over it as the way you look asks for; what would not be seen it leaves out.
-  Taken from that picture, as at first, the colour of the lit side jumped when one of the two was left out.
-  Smoke, trails and fire of the game (far away mere lines and points), the flames of engines and the smoke of wrecks are
-  drawn after the clouds, and would show as if there were none. So `cloud_way.frag` walks along the line of sight of each of
-  the game's pixels once more, without light and past everything solid, as far as the farthest of these things
-  (`farthest_effect`), in steps that grow with the distance. Clouds overlap, so it goes through all of them at once: one after
-  the other, what the second hides was put behind the first, and a hit in the middle of a bank of clouds showed twice as
-  much as it should. How much is left of a thing the farther away it is, it keeps as
-  five points with straight lines between them; of six, that one goes which the line misses least. Each has 12 bits for the
-  root of its distance and 8 for what is hidden from one to the next. `clouds_before` (`cloud_way.glsl`) reads the four
-  pixels around a place, each by itself, as they may look through different clouds, and gives what is left there of a thing
-  so far away, and the light of the clouds in front of it, which it takes from the picture of `cloud.frag` wherever nothing
-  solid hides them. Smoke takes on that light and covers what is behind it as before: if it only got thinner, many layers of
-  it behind a thin cloud would still cover everything. Light that is added is only dimmed. With fire and trails in clouds
-  this is off by 3 of 255 levels on average, and by less than 14 in 99 of 100 places, against a walk with sixteen times as
-  many steps. It costs 0.3 to 0.7 ms at 4x, inside three thin clouds at once 1.5 ms, and nothing where no cloud can be in
-  front of any of it (`cloud_near`). The number of steps is limited, or a step lost in rounding would keep it from ever
-  ending. Points in an array came out wrong with a driver, so `note` works on whole vectors.
+- **The ground close by** (`ground.glsl`, in `gs.frag`; with modern lighting): one dot of the game's pictures of the
+  ground is 3.25 m wide near the aircraft and 6.5 m farther out, which is a blur from low above. `close_ground` adds what is
+  smaller, and goes by the colour alone. Where it is green and dark, or its dots differ much from each other (`mixed`), it
+  is wood: crowns of trees with bushes between them (`trees`), bright on the side of the sun. Where it is bare there are
+  folds and stones (`folds`); on snow, which is known by its white, or by its blue in shade and at night, drifts, and
+  ripples across the wind. Down a steep side the pattern runs on instead of being drawn out. All of it stays where it is on
+  the map. It is made of layers from 11 m down to 30 cm, each turned against the one before, as their grid would show
+  otherwise, and a layer that is finer than the pixels is left out, so that nothing glitters: the ground trembles no more
+  than the game's own did. A crown seen from above is flat, which shows right before the camera, as after a crash: from
+  260 m on, leaves without an outline take its place. Where a pixel covers 2 to 4 m it fades out. It costs 0.3 to 0.45 ms at 4x, near the ground only.
+- **Sunlight and shade** (`ps2_light.c`, the names with `l_` in `sea.glsl`; with modern lighting): AC4 paints light
+  into its colours. Ground, sky and clouds have their own for each mission; lit are only aircraft and what stands on
+  the ground, by a sun, a second light and one from everywhere (`0x2A2AF0`, +0x10 and +0x40, the direction at
+  `0x2A2A60`). From these three the light on all the rest is made now. Its square root is what the screen shows, and
+  sun and sky together give 1, so the ground stays about as bright as it was painted.
+  `ps2_light_land` turns the heights of the map (`ps2_land_shape`, 512 x 512 places 208 m apart) into a picture of how
+  much sun each place gets, with the shadows of mountains, and of how much of the sky it sees. Many of the game's
+  pictures of the ground have such light in them already, from the same side: on a slope of 45 degrees towards the sun
+  they are up to twice as bright as on flat ground. How much it is gets measured, and the more there is, the less is
+  added. A sun lower than 20 degrees passes for one of 20, as nearly all ground would lie in shade otherwise, in
+  colours that were not made for it.
+  `past_clouds` goes from a place towards the sun up to the middle of the layer of clouds, and reads how thick it is
+  there from the same map that the clouds are made from, torn by two finer copies of its second value. The game's own
+  shadows of clouds are left out then (`sea_shadow`). Some missions draw such shadows, but no clouds: there ours are
+  soft and half as strong. In dim light all of them are fainter. Ground, distant land, all that stands on it and the
+  sea read the same two pictures (`in_the_light`), so nothing gives away where one ends.
+  In the haze the sun is seen as a glow (`sun_in_haze` in `light.frag`), as strong as the depth says there is haze.
+  When one looks towards the sun, the game makes the whole sky brighter, in missions 17 and 18 up to plain white, and
+  the sun is lost in it. `beside_sun` (`sky.glsl`) darkens such a sky with the angle from the sun; sky, haze, mirrored
+  sky and far clouds all go through it, or their edges would show. Below 9 degrees the sun gathers the light around itself,
+  above that less and less, up to 20 degrees: how bright the sky can be at most follows from the angle, as measured in a
+  still of such an evening, and the whiter the game paints it high up, the more of this there is. What is much darker stays
+  as it is. The sky's colours change so slowly that each of the
+  256 steps is seen as a line; half a step of noise hides them (`grain`).
+  At the end the picture is developed (`developed`): white is made neutral against a green sky, purple turns blue and
+  pink sandy, unless it is as strong as paint or fire, and contrast and colour grow with the daylight. That would
+  leave dark paint black, so aircraft and what breaks off them get it back beforehand (`before_light` in `gs.frag`),
+  and the cockpit is left out. The game's second pass over aircraft, a shine that modern aircraft lighting does
+  without, made dark paint a good deal brighter. `with_sheen` gives it that back by day, or a dark blue aircraft could
+  hardly be told from the sea. The shade of a cloud lies on every aircraft where it is itself (`craft_shade`), looked up
+  as for the ground; what stands in it keeps 42 % of its light.
+  The colours of the clouds, of deep water and of the light on aircraft are set for this in `ps2_light_clouds`,
+  `ps2_light_water` and `ps2_light_craft`. All of it was compared with stills from a modern flight game, by the
+  brightness and tint of sky, sunlit and shaded cloud, sand, trees, snow and sea. What is known of the light stays
+  while no sky is in view. `tools/test_light.py` checks slopes, shadows, day and night.
+- **Clouds** (`scene_clouds`, `gsreplay --clouds N`): AC4 paints a cloud into a 128x128 target and draws that as cards
+  facing the camera. `func_001152D8` scatters up to 400 of them over a square of 65536 units, which repeats, each as
+  solid as a map of the clouds says for its place: 256 x 256 bytes (`0x4104EC`), one for every 2048 units, rows from
+  north to south, which repeat too. The clouds' shadows on the ground come from the same map. A card fades out between
+  2.5 km and 400 m, before the player reaches it, and again from half of the distance to which the game looks. Each
+  covers a good part of its neighbours, so together they are one layer with the shape of the map. `ps2_cloud.c` takes
+  that layer from the game's memory (`ps2_cloud_layer_read`), and it is drawn near and far. Its height is at +0xC4 of
+  what `0x4104D4` points to; how far it reaches up and down and how wide its billows are follows from the size
+  (+0x134) and the spread (+0x138) of the cards; where the 2 is missing in +0xC0, the mission has none. It drifts as
+  the game's does (+0x20 and +0x28 of what `0x4104D0` points to), and its billows rise by the steps of the scene
+  (`0x4D15E0`): in a pause they stand still, and in the replay they are the same again. The wind blows at 25 m/s in most
+  missions, but at 305 and 1004 in missions 4 and 11, where light and shade sweep over the mountains. The game's own clouds
+  fade out close by, but clouds that are seen as far as the horizon raced. So no wind is stronger than a storm of 70 m/s:
+  the way they have drifted is made shorter in the same proportion (`drifted`). `ps2_cloud_map` makes the map
+  smooth and twice as fine, in smaller and smaller sizes for the distance, with a second value that says how high the
+  layer swells up there. Where both are high it towers up to 3.2 times as high as elsewhere (`TALL`, `within`). A tower is
+  filled less, so that its outline is that of its billows and not that of a smooth cone.
+  In mission 13 the map is made of blocks with borders as straight as a ruler, a ceiling over the ravine one flies through;
+  the game's clouds fade out before such a border is seen. `made_of_blocks` knows such a map by how much of its borders
+  goes straight on, and `bent` bends and frays them. The opening has 100 cards where the missions have 196 to 400, single
+  clouds far behind the aircraft. For such a layer (`few`) the map counts only where it is thick, no cloud is nearer to
+  the camera than 1.5 to 2.5 km, and none throws a shadow.
+  `cloud_body.glsl` tells how dense a cloud is at a place: noise against a limit that falls from the bounds of the
+  layer to its middle. The noise is a cube of 64 values a side for 2.7 to 4.9 km, and close by this grid showed as
+  straight, upright edges; so its own finer parts bend it. They also push the upper bound down between the billows, as
+  whatever reached it ended in a plain white dome, and they eat into the edges. Within 450 m of the camera the finest
+  are left out and the light gets more even: whoever flies through a cloud sees veils and no edges.
+  `cloud.frag` walks through the layer at up to four pixels per game pixel, whatever the internal resolution, in steps
+  that grow with the distance, and five at once where the map has no cloud. From each place it looks five times
+  towards the sun, which gives lit and shaded sides; thin veils throw back less light than a thick cloud. Far away the
+  clouds sink into the same haze as sea and land, in the colours of the sky there (`scene_air`, `scene_reach`). In
+  front of the sky that haze is the sky itself, as it is drawn: those colours differ from it by up to 34 of 255
+  levels, and that showed as thin lines along far clouds. But the meteors of the last mission are drawn into the sky
+  too, and shone through every cloud with some haze before it. The game draws them right after the sky, so before the
+  first `sky_keep` makes a copy of it, and what comes into the sky later, the game's highest clouds and the sun, is
+  drawn into the copy as well (`sky_too`). Where the two differ is a meteor, and there the haze of a cloud takes the
+  copy (`meteor` in `cloud.frag`). Looking for thin bright lines in the picture instead, as at first, left traces of up
+  to 18 of 255 levels in thick clouds. Four pixels that lie together begin their steps at different places;
+  `cloud_mix.frag` lays the result over the scene and blends exactly these four, whatever the scale, so that nothing
+  is left of their pattern: one part in 255 of it is not seen, but a film of the game showed upright stripes. In the
+  game the camera comes from its view matrix at `0x4D0050` (one frame ahead of the picture; focal lengths at
+  `0x4D0090` and `0x4D00A4`) and the sun from `0x2A2A60`, both with y down. That matrix is checked against the camera
+  solved over the sea whenever there is one. A replay has all this when its capture holds the game's memory
+  (`--capture` does); without, it uses the solved camera and a fixed sun, and keeps the game's cards.
+  `tools/test_cloud.py` checks the layer, where its clouds are, how the map and the noise are made, and a flight
+  through them. The colours are the mission's own, middle, shadow and light, three bytes each at +0x120 of what
+  `0x4104D4` points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is behind
+  you, and paints light and shadow over it as the way you look asks for; what would not be seen it leaves out. Taken
+  from that picture, as at first, the colour of the lit side jumped when one of the two was left out.
+  Smoke, trails and fire of the game (far away mere lines and points), the flames of engines and the smoke of wrecks
+  are drawn after the clouds, and would show as if there were none. So `cloud_way.frag` walks along the line of sight
+  of each of the game's pixels once more, without light and past everything solid, as far as the farthest of these
+  things (`farthest_effect`). How much is left of a thing the farther away it is, it keeps as five points with
+  straight lines between them; of six, that one goes which the line misses least. Each has 12 bits for the root of its
+  distance and 8 for what is hidden from one to the next. `clouds_before` (`cloud_way.glsl`) reads the four pixels
+  around a place, each by itself, as they may look through different clouds, and gives what is left there of a thing
+  so far away, and the light of the clouds in front of it, which it takes from the picture of `cloud.frag` wherever
+  nothing solid hides them. Smoke takes on that light and covers what is behind it as before: if it only got thinner,
+  many layers of it behind a thin cloud would still cover everything. Light that is added is only dimmed. With fire
+  and trails in clouds this is off by 3 of 255 levels on average, and by less than 14 in 95 of 100 places, against a
+  walk with sixteen times as many steps; the flash of a hit deep in a cloud, much brighter than the picture can show,
+  by up to 60. It costs 0.2 to 0.5 ms at 4x, and nothing where no cloud can be in front of any of it (`cloud_near`).
+  The number of steps is limited, or a step lost in rounding would keep it from ever ending. Points in an array came
+  out wrong with a driver, so `note` works on whole vectors.
   The game draws its explosions nearer than they are, so that no aircraft hides its own: `func_001F1678` leaves a stored depth
   (24 bits) as it is up to 4000, adds a quarter to it from 10000 on, and in between `z * (z - 4000) / 24000`; with the
   cameras 3 and 24 (the byte 0x62594 after what `0x4106B4` points to) it adds half. At 1500 m that makes 270 m, and a cloud
   right before an explosion did not hide it. For the clouds `drawn_nearer` and `depth_before` take it back, for all that is
   on the sheet of pictures at block 0x3000 of the video memory. The dust that a hit raises from the ground is moved as well,
-  but shares its sheet with smoke that is not, so it is hidden as if it were that much nearer.
+  but shares its sheet, and its draws, with smoke that is not. There it is taken back only for what shows the picture of
+  the dust, a square of 32 texels (`in_dust`).
 - **The weather** is one function of the game (`func_0019FFF0`) and goes by the number of the map, the byte at
-  `0x29F377`. On 8 (Crowne Beach, mission 9) and 28 it draws 280 lines of rain around the camera, all in one
-  command (`falling_rain`); they fade out between 0.8 and 1.0 times the height of the clouds, which is at +0xC4
-  of what `0x4104D4` points to. On 1 (the first mission) and 31 it is rain as well, but drawn as up to 90 small
-  puffs, 20 to 250 m ahead (`falling_flakes`): as many as the clouds are thick there, by a map of 256 x 256
-  bytes (`0x4104EC`) with one for every 2048 units, rows from north to south. It drifts with the wind (+0x20 and
-  +0x28 of what `0x4104D0` points to), and the puffs fade out between 0.9 and 1.0 times the clouds' height. On
-  11 (Safe Return) and 20 the same puffs are snow and fall everywhere. All other maps are dry; the three with
-  snow on the ground (3 The Northern Eye, 18 Breaking Arrows, 23 Goose Hunt) have no clouds at all. With the
-  camera held still, the puffs sink straight down by 0.84 m in each of the game's frames. In flight each is in
-  another place in every picture, by 50 pixels and more: lined up on the water, 11 of 10,000 pixels of the sea
-  flashed by more than 10 levels with the puffs, none without. With `scene_flight` both kinds of rain are left
-  out, `ps2_cloud_game_rain` says by the same rule how hard it rains, and what is seen of it is drawn as below.
-  The snow stays the game's (`snow_map`).
+  `0x29F377`. On 8 (Crowne Beach, mission 9) and 28 it draws 280 lines of rain around the camera, all in one command
+  (`falling_rain`); they fade out between 0.8 and 1.0 times the height of the clouds, which is at +0xC4 of what
+  `0x4104D4` points to. On 1 (the first mission) and 31 it is rain as well, but drawn as up to 90 small puffs, 20 to
+  250 m ahead (`falling_flakes`): as many as the clouds are thick there, by their map, which drifts with the wind. The
+  puffs fade out between 0.9 and 1.0 times the clouds' height. On 11 (Safe Return) and 20 the same puffs are snow and
+  fall everywhere. All other maps are dry; the three with snow on the ground (3 The Northern Eye, 18 Breaking Arrows,
+  23 Goose Hunt) have no clouds at all. With the camera held still, the puffs sink straight down by 0.84 m in each of
+  the game's frames. In flight each is in another place in every picture, by 50 pixels and more: lined up on the
+  water, 11 of 10,000 pixels of the sea flashed by more than 10 levels with the puffs, none without. With
+  `scene_flight` both kinds of rain are left out, `ps2_cloud_game_rain` says by the same rule how hard it rains, and
+  what is seen of it is drawn as below. The snow stays the game's (`snow_map`).
 - **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the same
-  clouds as the shader, without their finest billows, where the camera is and on 12 steps through each
-  towards the sun. That gives how wet the glass is, how far the wind has pushed the water, and how much sun
+  clouds as the shader, where the camera is and, without their finer parts, on 24 steps through the layer towards
+  the sun. That gives how wet the glass is, how far the wind has pushed the water, and how much sun
   arrives. `glass.glsl` (in `light.frag`) places the drops by the direction they are seen in, in axes fixed
   to the aircraft, so they stay on the glass when the pilot looks around; the attitude is at `0x4CFF90` (x,
   y, z, 1, pitch, yaw, roll of the aircraft flown or watched), and the view matrix of the same frame gives
@@ -467,7 +571,7 @@ General fixes that AC4 exposed:
   a cloud a drop is a grey flake with darker strokes, dark on one side and running out on the other (a small
   one has a dark spot), and some of the large ones are even, with a dark rim; in the sun it shows the
   picture upside down inside a dark edge, darkest away from the light. Drops need at least three parts of a
-  cockpit in the picture (`scene_seat`). `cloud.frag` adds wisps in the nearest 420 m. The game lights a cockpit
+  cockpit in the picture (`scene_seat`). The game lights a cockpit
   at its corners, so `flight_shade` scales those colours. In all other views the water is on the lens of the
   camera (`lens.glsl`): it lies on the picture and hardly moves. This
   too was measured in a player's recording. A small drop is there at once, stays for a third of a second to a
