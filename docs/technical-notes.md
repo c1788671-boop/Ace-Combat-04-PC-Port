@@ -525,7 +525,12 @@ General fixes that AC4 exposed:
   first `sky_keep` makes a copy of it, and what comes into the sky later, the game's highest clouds and the sun, is
   drawn into the copy as well (`sky_too`). Where the two differ is a meteor, and there the haze of a cloud takes the
   copy (`meteor` in `cloud.frag`). Looking for thin bright lines in the picture instead, as at first, left traces of up
-  to 18 of 255 levels in thick clouds. Four pixels that lie together begin their steps at different places;
+  to 18 of 255 levels in thick clouds.
+  The sun's star and the pale streaks of the highest clouds shone through in the same way. A cloud that is not yet
+  lost in the haze takes the sky around instead (`sky_about`): the mean of ten pairs of places that lie opposite each
+  other, so light that grows evenly towards one side stays as it is. A pair counts only where both are sky, away from
+  the edges of the picture and from the middle of a split screen.
+  Four pixels that lie together begin their steps at different places;
   `cloud_mix.frag` lays the result over the scene and blends exactly these four, whatever the scale, so that nothing
   is left of their pattern: one part in 255 of it is not seen, but a film of the game showed upright stripes. In the
   game the camera comes from its view matrix at `0x4D0050` (one frame ahead of the picture; focal lengths at

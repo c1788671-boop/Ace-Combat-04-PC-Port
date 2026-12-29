@@ -36,6 +36,25 @@ float meteor() {
     return smoothstep(0.001, 0.003, most);
 }
 
+// The sky around here without what is small in it: the sun's star, and the pale streaks of the highest clouds.  Two places opposite each
+// other at a time, both of them sky: so whatever gets evenly brighter towards one side stays as it is.  w: how many of them there are.
+vec4 sky_about(vec2 xy) {
+    vec4 sum = vec4(0.0);
+    // not the outermost dots, which are not always sky; and in split screen half of the picture is another player's
+    float wide = min(cloud.lens.z, pc.game.x - cloud.lens.z) - 6.0;
+    for (int k = 0; k < 10; k++) {
+        float far = 0.012 * exp2(0.36 * float(k)), turn = 2.4 * float(k);
+        vec2 off = far * vec2(cos(turn), sin(turn)) * cloud.lens.xy, a = xy + off, b = xy - off;
+        bool sky = max(abs(a.x - cloud.lens.z), abs(b.x - cloud.lens.z)) < wide && min(a.y, b.y) > 6.0 && max(a.y, b.y) < pc.game.y - 6.0;
+        a /= pc.game.xy;
+        b /= pc.game.xy;
+        vec4 there = max(textureGather(depth, a), textureGather(depth, b));     // and nothing right beside them
+        if (sky && max(max(there.x, there.y), max(there.z, there.w)) <= cloud.depth.z)
+            sum += vec4(0.5 * (textureLod(scene, a, 0.0).rgb + textureLod(scene, b, 0.0).rgb), 1.0);
+    }
+    return 0.1 * sum;
+}
+
 void main() {
     vec2 xy = v_uv * pc.game.xy;
     vec3 dir = cloud.ahead.xyz + cloud.right.xyz * (xy.x - cloud.lens.z) / cloud.lens.x
@@ -86,6 +105,10 @@ void main() {
     if (z <= cloud.depth.z) {
         // Before the sky the haze is the sky itself.  But a cloud hides the meteors in it: there it is the sky without them.
         float hidden = pc.game.z > 0.0 && haze > 0.004 ? haze * meteor() : 0.0;
-        out_color = vec4(light + hidden * textureLod(plain, v_uv, 0.0).rgb, through + haze - hidden);
+        // And as long as it is not lost in the haze itself, it hides the sun's star and the highest clouds: there it is the sky around.
+        float part = haze > 0.004 ? (haze - hidden) * (1.0 - smoothstep(0.80, 0.98, haze / max(1.0 - through, 0.004))) : 0.0;
+        light += hidden * textureLod(plain, v_uv, 0.0).rgb;
+        vec4 around = part > 0.0 ? part * sky_about(xy) : vec4(0.0);
+        out_color = vec4(light + around.rgb, through + haze - hidden - around.a);
     } else out_color = vec4(light + haze * haze_along(way), through);
 }
