@@ -114,10 +114,16 @@ AC4-specific (formerly `#ifdef PS2_GAME_AC4`, or AC4-only files):
   Pillarboxing is restricted to a displayed width of at least 640 columns:
   flight's 512-column viewport cannot trigger menu bars, even if HUD sprites
   disappear during camera changes or the 640-column backing target retains
-  earlier menu coverage. The hangar's full-width/full-height line guides are
+  earlier menu coverage. The hangar's full-height line guides are
   transformed with its selector; copies, fades and clearing strips retain
   full coverage. Full-width indexed Z-zero UI sprites, including the objectives
   scan, use the centered transform and scissor even on a 512-column display.
+  The hangar is a scene that goes on at the sides, and its menu lies over all of it: ten strips of a pattern of
+  16 x 16 texels, which write only alpha, then a tint that is blended with that alpha and has always kept its full
+  width, then a band of light that moves down. With the strips squeezed into the middle, the sides got all of the
+  tint. So where something of a scene (path 1, with a real depth) was drawn beyond both sides of the middle in this
+  field or the last (`ws_scene`), the strips, the band and the horizontal guides keep the full width too. The pattern's
+  coordinates are changed so that it stays as fine as it was, and no pixel of the middle changes.
   See [the regression notes](widescreen.md) for recorded evidence.
 - **Smaller flight display** (`ps2_hud.c`, `ps2_hle_hud.c`): AC4's flight HUD is drawn at 0.72 of its size
   (`PS2_HUD_SIZE`), as small as that of a modern game of the series: in pictures of both, the way from SPEED

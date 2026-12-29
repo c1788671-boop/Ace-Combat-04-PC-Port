@@ -124,6 +124,60 @@ int main(void) {
         ws_hud(&st,clear,6); assert(clear[0].x==0 && clear[2].x==64);
     }
     {
+        /* The hangar goes on at the sides of a wide screen, and what the menu lays over all of it does so too.
+           Its pattern, 16 texels that repeat in strips of 64 columns, stays where it is in the middle. */
+        ps2_vk_state st={0}; st.fb_w=640; st.fb_h=448; st.tme=st.fst=1; st.tex_w=st.tex_h=16;
+        st.scissor[1]=639; st.scissor[3]=447;
+        for(int scene=0;scene<2;scene++) {
+            ps2_gs_frame_count=300+scene*10;
+            if(scene) {
+                ps2_vk_vertex wall[3]={{0}};
+                ps2_gif_path=1;
+                for(int side=0;side<2;side++) {     /* one side alone is not enough */
+                    for(int k=0;k<3;k++) { wall[k].x=side?600+k*10:-40+k*30; wall[k].z=0.3f; }
+                    if(side) {
+                        ps2_vk_vertex half[6]={{0}};
+                        texture_reg=0x2007D02511407E80ull; ps2_gif_path=2;
+                        half[2].x=half[2].s=64; half[2].y=half[2].t=448.5f;
+                        ws_hud(&st,half,6); assert(fabsf(half[0].x-80.125f)<0.001f);
+                        st.scissor[0]=0; st.scissor[1]=639; ps2_gif_path=1;
+                    }
+                    ws_hud(&st,wall,3); assert(wall[0].x==(side?600:-40));
+                }
+                ps2_gif_path=2;
+            }
+            texture_reg=0x2007D02511407E80ull;
+            for(int i=0;i<10;i++) {
+                ps2_vk_vertex strip[6]={{0}};
+                for(int k=0;k<6;k++) { int right=k==1||k==2||k==4, low=k==2||k==4||k==5;
+                    strip[k].x=64.0f*(i+right); strip[k].s=64.0f*right; strip[k].y=0.5f+448*low; strip[k].t=0.5f+448*low; }
+                ws_hud(&st,strip,6);
+                /* where the first corner's texel lies in the picture, 0 to 16 */
+                float x=strip[0].x, per=(strip[2].s-strip[0].s)/(strip[2].x-strip[0].x);
+                float at=320.5f+(64.0f*i-320.5f)*0.75f, texel=strip[0].s+(at-x)*per;
+                assert(fabsf(per-4.0f/3.0f)<0.0001f);
+                assert(fabsf(texel-16.0f*floorf(texel/16.0f+0.5f))<0.01f);
+                assert(scene ? x==64.0f*i && strip[2].x==64.0f*(i+1) : fabsf(x-at)<0.001f);
+                assert(strip[0].y==0.5f && strip[2].y==448.5f);
+                st.scissor[0]=0; st.scissor[1]=639;
+            }
+            texture_reg=0x2007D082A9307E90ull;
+            ps2_vk_vertex band[6]={{0}}, guide[2]={{0}};
+            band[0].y=200; band[2].x=640; band[2].y=314;
+            ws_hud(&st,band,6);
+            assert(scene ? band[0].x==0 && band[2].x==640 : fabsf(band[0].x-80.125f)<0.001f);
+            st.scissor[0]=0; st.scissor[1]=639; st.tme=0;
+            guide[1].x=640; guide[0].y=guide[1].y=200;
+            ws_hud(&st,guide,2);
+            assert(scene ? guide[0].x==0 && guide[1].x==640 : fabsf(guide[0].x-80.125f)<0.001f);
+            guide[0].x=guide[1].x=185.5f; guide[0].y=0.5f; guide[1].y=448.5f;     /* it goes with the menu's selector */
+            ws_hud(&st,guide,2);
+            assert(fabsf(guide[0].x-219.25f)<0.001f && guide[1].x==guide[0].x);
+            st.scissor[0]=0; st.scissor[1]=639; st.tme=1;
+        }
+        texture_reg=0;
+    }
+    {
         /* The opening's cloud layer: a rotated quad larger than the screen, as
            two triangles. One half spans the screen and the other does not;
            both must keep their coverage and their shared diagonal. */

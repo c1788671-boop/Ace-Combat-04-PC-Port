@@ -124,7 +124,7 @@ The [change history](CHANGELOG.md) describes each part in full, the
   step with their sound.
 - **Widescreen:** an AC4 camera correction widens the 3D view while menus and
   movies retain their 4:3 layout. HUD placement is configurable. Target diamonds,
-  hangar selector guides, downward-view effects and the objectives screen's scan
+  hangar selector guides and overlay, downward-view effects and the objectives screen's scan
   overlay have received separate fixes. Original 4:3 presentation remains available.
 - **Windows controls and display:** keyboard/controller rebinding, analog settings,
   vibration, fullscreen, an original 04 application icon and an F4 settings menu.

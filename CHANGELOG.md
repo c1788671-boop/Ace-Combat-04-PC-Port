@@ -89,7 +89,8 @@
 - So are the lines at the left and at the top edge, and the one between the two pictures of a split screen, where what
   lies behind the cockpit or the ground close by showed through.
 - In split screen each player has the modern look, with sea, clouds, land and light, and rain on glass of their own.
-  Only aircraft that are shot down fall as in the original.
+- On a wide screen the picture of the hangar is the same from side to side. The fine pattern and the band of light
+  that the menu lays over it covered only the 4:3 middle, so the sides were lighter and bluer.
 - With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud
   everything around is an even grey; in the cockpit, rain comes in gusts and water gathers on the canopy: it
   patters, the many small drops sit trembling, the larger ones creep away from a point below the nose, faster

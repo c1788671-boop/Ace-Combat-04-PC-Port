@@ -3824,6 +3824,19 @@ int ps2_gs_ws_pillar(u32 display_w) {
         && ps2_gs_frame_count - ws_flight_frame > 1u;
 }
 
+/* Whether a scene goes on at the left and at the right of the 4:3 middle: when it was last drawn there. */
+static u32 ws_side_frame[2] = { 0x80000000u, 0x80000000u };
+static void ws_scene(const ps2_vk_state *st, const ps2_vk_vertex *v, int n) {
+    float aspect, half = (float)st->fb_w * 0.5f, reach;
+    if ((ws_side_frame[0] == ps2_gs_frame_count && ws_side_frame[1] == ps2_gs_frame_count) || st->tex_rt || st->fb_w < 480u || st->fb_h < 400u
+        || !((aspect = ps2_vk_game_aspect()) > 1.34f)) return;
+    reach = half * (4.0f / 3.0f) / aspect;
+    for (int k = 0; k < n; k++) if (v[k].z > 0.0f && v[k].z < 0.99999f) {
+        if (v[k].x < half - reach) ws_side_frame[0] = ps2_gs_frame_count;
+        if (v[k].x > half + reach) ws_side_frame[1] = ps2_gs_frame_count;
+    }
+}
+
 #define WS_MARKERS 256
 static float ws_marker[2][WS_MARKERS][4];
 static u32 ws_nmarker[2], ws_mcur, ws_marker_frame = ~0u, ws_bigmap_frame = 0x80000000u;
@@ -3907,6 +3920,7 @@ static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
     int k, edge;
     if (hud_part(st, v, n)) return;
     if (!ps2_cfg.widescreen || ps2_cfg.hud_layout == PS2_HUD_STRETCHED) return;
+    if (ps2_gif_path == 1) ws_scene(st, v, n);
     if (ps2_gif_path == 1 || st->tex_rt || st->fb_w < 480u || st->fb_h < 400u) return;
     /* High-plane indexed formats reinterpret framebuffer alpha, including
        haze/shadow passes whose current decode can fall back to VRAM. They
@@ -4010,12 +4024,28 @@ static void ws_hud(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
        presentation pillarbox for 512-column flight to hide this UI effect. */
     int menu_sprite = n == 6 && st->tme && st->fst && v[0].z == 0.0f
                       && (psm == 19u || psm == 20u); /* PSMT8 / PSMT4 */
+    s = (4.0f / 3.0f) / aspect;
+    cx = gx + 0.5f;
+    if (ps2_gs_frame_count - ws_side_frame[0] <= 1u && ps2_gs_frame_count - ws_side_frame[1] <= 1u) {
+        /* The hangar is a scene that reaches the sides, and there a menu lies over all of it: a fine pattern that says
+           how much of the tint after it is seen, in strips from top to bottom, a band of light that moves down, and
+           guides from side to side.  They go on to the sides like the tint, which would be brighter there without
+           the pattern.  That stays as fine as it is in the middle. */
+        if ((menu_sprite || menu_line) && x0 <= 1.0f && x1 >= (float)st->fb_w - 0.5f) return;
+        if (menu_sprite && y0 <= 1.0f && y1 >= (float)st->fb_h - 0.5f && !st->wms && st->tex_w < x1 - x0) {
+            const float finer = (1.0f / s - 1.0f) * (v[2].s - v[0].s) / (v[2].x - v[0].x);
+            for (k = 0; k < n; k++) {
+                v[k].s += (v[k].x - cx) * finer;
+                v[k].round_uv &= PS2_VK_RUV_SPRITE;
+            }
+            if (st->tex_point) st->tex_point = 2;
+            return;
+        }
+    }
     if (x0 <= 1.0f && x1 >= (float)st->fb_w - 0.5f
         && !menu_sprite && !(menu_line && y1 - y0 < 0.5f)) return;
     if (!st->tme && y0 <= 1.0f && y1 >= (float)st->fb_h - 0.5f
         && !(menu_line && x1 - x0 < 0.5f)) return;
-    s = (4.0f / 3.0f) / aspect;
-    cx = gx + 0.5f;
     /* "corners at the edges": the flight HUD's corner blocks keep their 4:3
        shape but sit against the screen's sides: score and target count and
        the radar on the left, time, weapons and damage on the right.  The
