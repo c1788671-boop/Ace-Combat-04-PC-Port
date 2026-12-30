@@ -13,8 +13,10 @@
 #define DRIFT 0x4104D0u         /* holds where it is kept how far they have drifted: at 0x20 to the east, at 0x28 to the north */
 #define WIND 0xD0u              /* and in the settings: how far to the east and to the north it blows in a second; they drift 0.9 times that */
 #define BRIEFINGS 0x3A5330u     /* where the texts beside the map of each mission's briefing are: date, place, operation, coordinates, condition */
+#define RAVINES 11u             /* the map of mission 13 */
 #define STORM 70.0              /* metres a second */
 #define FALLS 9.0               /* metres a second at which large drops fall */
+#define FLAKES 1.5              /* and snow */
 
 static double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -66,9 +68,9 @@ static u32 behind(const u8 *ram, u32 pointer, u32 size) {     /* where it leads,
     return at < 0x100000u || at + size > RAM || (at & 3u) ? 0u : at;
 }
 
-/* How far they have drifted, in metres, by the settings at `at`.  The wind blows at 25 m/s in most missions, but at 305 and
-   1004 in missions 4 and 11, so that light and shade sweep over the mountains there.  The game's own clouds fade out close
-   by; clouds that are seen as far as the horizon would race.  Here no wind is stronger than a storm. */
+/* How far they have drifted, in metres, by the settings at `at`.  The wind blows at up to 25 m/s in most missions, but at 168 to
+   305 in missions 4, 6, 12 and 15 and at 1004 in 11, so that light and shade sweep over the mountains there.  The game's own clouds
+   fade out close by; clouds that are seen as far as the horizon would race.  Here no wind is stronger than a storm. */
 static int drifted(const u8 *ram, u32 at, double moved[2]) {
     const u32 drift = behind(ram, DRIFT, 0x30u);
     float to[2], wind[2];
@@ -88,11 +90,11 @@ static int drifted(const u8 *ram, u32 at, double moved[2]) {
 /* How high the clouds are by the settings at `at`, in game units; 0 if that cannot be.  The game has them 2 to 5 km up in most
    missions, and its aircraft fight at 1 to 2 km, so that one hardly ever met them.  In these maps, 28 and 31 are for two players,
    their undersides are so many metres up instead: where the enemies fly, or a little above where one begins, as long as that is not
-   inside of a cloud.  In the others they are among them already (7, 9, 16, 17, 25; in 17 the airliners fly at 6500 m), snow falls
-   out of them (11, 20), which the game draws, or there are none. */
+   inside of a cloud.  In the others they are among them already (7, 9, 16, 17, 25; in 17 the airliners fly at 6500 m), or there are
+   none.  Over the ravines (11, and 20 for two players) they stay about where they are: airships hang under them. */
 static double how_high(const u8 *ram, u32 at) {
-    static const struct { u8 map; u16 to; } lower[] = { { 1, 1900 }, { 2, 1750 }, { 5, 1500 }, { 8, 1300 }, { 10, 1450 }, { 12, 1300 },
-                                                        { 15, 2150 }, { 28, 2600 }, { 31, 2500 } };
+    static const struct { u8 map; u16 to; } lower[] = { { 1, 1900 }, { 2, 1750 }, { 5, 1500 }, { 8, 1300 }, { 10, 1450 }, { RAVINES, 1300 },
+                                                        { 12, 1300 }, { 15, 2150 }, { 28, 2600 }, { 31, 2500 } };
     float height;
     u32 i;
     memcpy(&height, ram + at + HEIGHT, 4);
@@ -235,11 +237,17 @@ double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b
 #define FAR 60000.0             /* there the haze leaves 3 of 100 parts of them */
 #define THICK 0.012             /* how much of the light is lost in a metre of dense cloud, as in cloud_body.glsl */
 #define FLAT 1.5                /* the billows are so much wider than high; there, too */
-#define TALL 3.2                /* the highest towers reach so much higher than the rest of the layer; there, too */
+#define TALL 3.2                /* the highest towers reach so much higher than the rest of the layer */
 #define RISE 0.0015             /* so much of their width they rise in a second */
 #define CLOSED 0.995            /* a cover from which on there is no hole at all */
 #define CLEAR 2500.0f           /* the game's cards fade out as far as that before the camera; with few of them that leaves a clear sky */
 
+static double tall(const ps2_cloud_layer *l) { return l->ice || l->flat ? 1.0 : TALL; }
+
+/* In mission 13 one has to find airships that jam the radar, so no frames show where they are.  Its clouds lie over the three ravines
+   and nowhere else, without any wind: a quarter of the airships hang under them or in them, and none above.  All around, the sky is
+   the pale one that the game paints, which is what the briefing calls overcast.  So they stay where its artists put them, as a sheet
+   that one is through within seconds. */
 int ps2_cloud_layer_read(const u8 *ram, ps2_cloud_layer *layer) {
     const u32 at = ram ? behind(ram, COLOURS, 0x140u) : 0u;
     ps2_cloud_briefing says;
@@ -263,7 +271,10 @@ int ps2_cloud_layer_read(const u8 *ram, ps2_cloud_layer *layer) {
     layer->shades = (kinds & 4u) != 0u;
     layer->few = ram[at + CARDS] + 256 * ram[at + CARDS + 1u] < 150;
     layer->any = (kinds & 2u) != 0u;
-    if (layer->any && ps2_cloud_briefing_read(ram, &says)) layer->cover = says.cover;
+    if (layer->any && ram[MAP] == RAVINES) {
+        layer->flat = layer->showers = 1;
+        layer->high = 380.0;
+    } else if (layer->any && ps2_cloud_briefing_read(ram, &says)) layer->cover = says.cover;
     return layer->any;
 }
 
@@ -310,7 +321,7 @@ static u8 byte_of(float v) { return (u8)(v <= 0.0f ? 0.0f : v >= 1.0f ? 255.0f :
 
 static float smooth_at(int cells, u32 salt, float x, float y, float z);
 
-/* In mission 13 the map is made of blocks with borders as straight as a ruler: a ceiling over the ravine one flies through,
+/* In mission 13 the map is made of blocks with borders as straight as a ruler: a ceiling over each of the ravines one flies through,
    whose own clouds fade out before such a border is seen.  In all other missions less than half of the border goes straight
    on from one field to the next. */
 static int made_of_blocks(const u8 *game) {
@@ -442,12 +453,43 @@ void ps2_cloud_map(const u8 *game, const u8 *swell, const u8 *more, double cover
     }
 }
 
+/* ---- snow showers ----
+   They fall out of the pale sky over mission 13, some 3 km wide, slant and drift: where the map of the swells is high, taken 1.3 times
+   as small, with edges that billows make uneven.  In a modern flight game rain far away is like that, too: broad and even,
+   with soft edges.  Mission 13 always begins with the same ones, by its own clock: the first seconds and the way to the first airships are
+   clear.  cloud_body.glsl has the same. */
+#define SNOW_SIZE 1.3
+#define SNOW_FIRST 0.035        /* where the middle of the map is among the swells */
+#define SNOW_EAST 9.0           /* metres a second that they drift */
+#define SNOW_NORTH 4.0
+#define SNOW_LEAN_EAST 0.45     /* so many metres for each that they fall */
+#define SNOW_LEAN_SOUTH -0.22
+#define SNOW_TOP 2450.0         /* metres above the sea */
+#define SNOW_THICK 0.0009       /* how much of the light is lost in a metre where it snows hardest */
+#define SNOW_LEVEL 3            /* in the fourth size of the map they are smooth */
+#define SNOW_LEAST 0.45         /* no snow where the swells and what the billows add are lower, */
+#define SNOW_MOST 0.80          /* and no more where they are higher */
+#define SNOW_UNEVEN 0.35
+#define SNOW_BILLOW 5200.0      /* metres; so they are drawn out from top to bottom */
+
+/* Where a place is among the swells, from west to east and from north to south, 0..1 and on. */
+static void among_showers(const ps2_cloud_layer *l, const double at[3], double to[2]) {
+    to[0] = SNOW_SIZE * ((at[0] - SNOW_EAST * l->age + SNOW_LEAN_EAST * (at[2] - 2300.0)) / SIDE + 0.5) + SNOW_FIRST;
+    to[1] = SNOW_SIZE * ((SNOW_NORTH * l->age - at[1] + SNOW_LEAN_SOUTH * (at[2] - 2300.0)) / SIDE + 0.5) + SNOW_FIRST;
+}
+
 double ps2_cloud_view(const ps2_cloud_layer *layer, const ps2_cloud_camera *cam,
                       float w, float h, ps2_cloud_uniform *u) {
-    const double over = cam->at[2] - layer->middle - (layer->ice ? 1.0 : TALL) * layer->high, under = layer->middle - layer->low - cam->at[2];
+    const double top = layer->middle + tall(layer) * layer->high,
+                 over = cam->at[2] - (layer->showers ? fmax(top, SNOW_TOP) : top), under = layer->showers ? 0.0 : layer->middle - layer->low - cam->at[2];
     double at[3], steep = 0.0;
     int i;
     if (!cam->ok || !layer->any) return -1.0;
+    among_showers(layer, cam->at, at);
+    for (i = 0; i < 2; i++) u->snow[i] = (float)(at[i] - floor(at[i]));
+    u->snow[2] = (float)cam->at[2];
+    u->snow[3] = layer->showers ? (float)SNOW_THICK : 0.0f;
+    u->lit[3] = (float)tall(layer);
     for (i = 0; i < 3; i++) {
         u->right[i] = (float)cam->right[i];
         u->down[i] = (float)cam->down[i];
@@ -514,7 +556,7 @@ static double smooth(double from, double to, double v) {
 
 static double within(const ps2_cloud_layer *l, double z, const double much[2]) {
     const double tower = fmin(fmax(2.3 * much[1] - 1.05, 0.0), 1.0) * fmin(fmax(1.6 * much[0] - 0.4, 0.0), 1.0);
-    z /= z > 0.0 ? l->high * (0.40 + 0.60 * much[1] + (TALL - 1.0) * tower) : l->low * (0.70 + 0.30 * much[1]);
+    z /= z > 0.0 ? l->high * (0.40 + 0.60 * much[1] + (tall(l) - 1.0) * tower) : l->low * (0.70 + 0.30 * much[1]);
     return much[0] - z * z;
 }
 
@@ -527,7 +569,7 @@ static double density_at(const ps2_cloud_layer *l, const u8 *map, const u8 *nois
     double x = ((at[0] + l->moved[0]) / SIDE + 0.5) * n - 0.5, y = (0.5 - (at[1] + l->moved[1]) / SIDE) * n - 0.5, z = at[2] - l->middle;
     double much[2], p[3], finer[3], is[4], c4[4], inside, rise, d, a = x - floor(x), b = y - floor(y);
     int i, k, c[2], e[2];
-    if (z > TALL * l->high || z < -l->low || !(fabs(x) < 1e9 && fabs(y) < 1e9)) return 0.0;
+    if (z > tall(l) * l->high || z < -l->low || !(fabs(x) < 1e9 && fabs(y) < 1e9)) return 0.0;
     c[0] = (int)floor(x) & (n - 1); e[0] = (c[0] + 1) & (n - 1);
     c[1] = (int)floor(y) & (n - 1); e[1] = (c[1] + 1) & (n - 1);
     for (k = 0; k < 2; k++)
@@ -562,7 +604,7 @@ static double sun_blocked(const ps2_cloud_layer *l, const u8 *map, const u8 *noi
     int k, s;
     if (sun[2] < 0.05f) return 0.0;
     t0 = fmax((l->middle - l->low - at[2]) / sun[2], 0.0);
-    t1 = fmin((l->middle + TALL * l->high - at[2]) / sun[2], t0 + 6000.0);
+    t1 = fmin((l->middle + tall(l) * l->high - at[2]) / sun[2], t0 + 6000.0);
     for (s = 0; s < steps && t1 > t0; s++) {
         const double t = t0 + (t1 - t0) * (s + 0.5) / steps;
         for (k = 0; k < 3; k++) p[k] = at[k] + sun[k] * t;
@@ -571,9 +613,32 @@ static double sun_blocked(const ps2_cloud_layer *l, const u8 *map, const u8 *noi
     return sum;
 }
 
+/* How hard it snows at a place, 0 to 1. */
+static double snowing(const ps2_cloud_layer *l, const u8 *map, const u8 *noise, const double at[3]) {
+    const int n = PS2_CLOUD_MAP >> SNOW_LEVEL;
+    const u8 *swell = map;
+    double to[2], p[3], is[4], x, y, a, b, much;
+    int c[2], e[2], i;
+    if (!l->showers || at[2] >= SNOW_TOP) return 0.0;
+    for (i = 0; i < SNOW_LEVEL; i++) swell += 2 * (PS2_CLOUD_MAP >> i) * (PS2_CLOUD_MAP >> i);
+    among_showers(l, at, to);
+    if (!(fabs(to[0]) < 1e6 && fabs(to[1]) < 1e6)) return 0.0;
+    x = to[0] * n - 0.5;
+    y = to[1] * n - 0.5;
+    a = x - floor(x);
+    b = y - floor(y);
+    c[0] = (int)floor(x) & (n - 1); e[0] = (c[0] + 1) & (n - 1);
+    c[1] = (int)floor(y) & (n - 1); e[1] = (c[1] + 1) & (n - 1);
+    much = ((1.0 - b) * ((1.0 - a) * swell[2 * (c[1] * n + c[0]) + 1] + a * swell[2 * (c[1] * n + e[0]) + 1])
+          + b * ((1.0 - a) * swell[2 * (e[1] * n + c[0]) + 1] + a * swell[2 * (e[1] * n + e[0]) + 1])) / 255.0;
+    for (i = 0; i < 3; i++) p[i] = i < 2 ? (at[i] + l->moved[i]) / l->wide : at[2] / SNOW_BILLOW;
+    noise_at(noise, p, is);
+    return smooth(SNOW_LEAST, SNOW_MOST, much + SNOW_UNEVEN * (is[0] - 0.5)) * smooth(SNOW_TOP, SNOW_TOP - 250.0, at[2]);
+}
+
 void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_layer *layer, const u8 *map, const u8 *noise,
                    const double at[3], const float sun[3], double seconds) {
-    double dt = seconds - f->seconds, inside, water, falls, light, v[3], moved, past;
+    double dt = seconds - f->seconds, inside, water, falls, light, v[3], moved, past, snows;
     int k, cut;
     for (k = 0; k < 3; k++) v[k] = at[k] - f->at[k];
     moved = sqrt(dot3(v, v));
@@ -581,6 +646,7 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_layer *layer, const u8 *
     if (!cut && dt <= 0.0) return;                              /* the same picture again */
     inside = layer->any && !layer->few ? density_at(layer, map, noise, at, 1) : 0.0;
     light = layer->any && !layer->few ? exp(-0.5 * sun_blocked(layer, map, noise, at, sun)) : 1.0;
+    snows = layer->any ? snowing(layer, map, noise, at) : 0.0;
     f->inside = (float)inside;
     water = f->snow ? 0.0 : inside;
     falls = f->snow ? 0.0 : fmin(fmax(f->falls, 0.0), 1.0);
@@ -591,12 +657,14 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_layer *layer, const u8 *
             f->rain = f->mist = 0.0f;
         }
         f->light = (float)light;
+        f->flakes = (float)snows;
         memset(f->toward, 0, sizeof f->toward);
     } else {
         double wind, land, much;
         f->speed += (fmin(moved / dt, 800.0) - f->speed) * (1.0 - exp(-dt / 0.3));
         wind = fmin(f->speed / 250.0, 2.0);
         f->light += (float)((light - f->light) * (1.0 - exp(-dt / 0.2)));
+        f->flakes += (float)((snows - f->flakes) * (1.0 - exp(-dt / 0.3)));
         /* rain wets like a cloud; in a light one the glass is half dry again before the next drops land */
         f->shower += (float)((falls - f->shower) * (1.0 - exp(-dt / 0.5)));
         land = fmax(water, f->shower);
@@ -615,7 +683,7 @@ void ps2_cloud_fly(ps2_cloud_flight *f, const ps2_cloud_layer *layer, const u8 *
         /* the air is full of drops that sink slowly while the aircraft rushes through */
         if (!f->held) {
             const int fresh = dot3(f->toward, f->toward) < 0.5;
-            for (k = 0; k < 3; k++) v[k] = (at[k] - f->at[k]) / dt + (k == 2 ? FALLS : 0.0);
+            for (k = 0; k < 3; k++) v[k] = (at[k] - f->at[k]) / dt + (k == 2 ? (f->snow ? FLAKES : FALLS) : 0.0);
             past = fmax(sqrt(dot3(v, v)), 0.1);
             f->through = fmod(f->through + past * dt, 4096.0);
             for (k = 0; k < 3; k++) f->toward[k] += (v[k] / past - f->toward[k]) * (fresh ? 1.0 : 1.0 - exp(-dt / 0.08));
@@ -648,6 +716,7 @@ void ps2_cloud_glass(const ps2_cloud_flight *f, const ps2_cloud_camera *cam,
         u->light[k] = (float)dot3(toward, axis[k]);
     }
     for (k = 0; k < 3; k++) u->up[k] = (float)axis[k][2];
+    u->up[3] = f->flakes;
     /* level, and across the way the rain comes; anything when it falls straight down */
     across[0] = level > 0.05 ? f->toward[1] / level : 1.0;
     across[1] = level > 0.05 ? -f->toward[0] / level : 0.0;

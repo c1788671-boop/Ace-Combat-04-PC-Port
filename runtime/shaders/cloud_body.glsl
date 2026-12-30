@@ -4,14 +4,13 @@
 
 const float THICK = 0.012;      // light lost per metre where they are densest; ps2_cloud.c has it too
 const float FLAT = 1.5;         // the billows are so much wider than high; there, too
-const float TALL = 3.2;         // the highest towers reach so much higher than the rest of the layer; there, too
 bool of_ice = cloud.right.w > 0.0;
 float wisps = 0.5;              // the finest billows at the last place looked at closely
 float soft = 0.0;               // 1 for what is close by: whoever flies through sees veils, no edges
 
 // From where to where a line of sight is in the layer.  way: its direction, most: how far it goes.
 vec2 layer_on(vec3 way, float most) {
-    float top = cloud.layer.x + (of_ice ? 1.0 : TALL) * cloud.layer.y, bottom = cloud.layer.x - cloud.layer.z;
+    float top = cloud.layer.x + cloud.lit.w * cloud.layer.y, bottom = cloud.layer.x - cloud.layer.z;
     float z = abs(way.z) < 1e-5 ? 1e-5 : way.z;
     vec2 t = vec2(bottom, top) / z;
     return vec2(max(min(t.x, t.y), 0.6 * cloud.down.w), min(max(t.x, t.y), min(most, cloud.map.w)));
@@ -42,7 +41,7 @@ vec2 cover(vec3 p, float wide) { return textureLod(map, place(p), log2(max(wide 
 float within(float z, vec2 much) {
     if (of_ice) return much.g + 0.25 - cloud.right.w;       // with the finest of its streaks
     float tower = clamp(2.3 * much.g - 1.05, 0.0, 1.0) * clamp(1.6 * much.r - 0.4, 0.0, 1.0);
-    z /= z > 0.0 ? cloud.layer.y * (0.40 + 0.60 * much.g + (TALL - 1.0) * tower) : cloud.layer.z * (0.70 + 0.30 * much.g);
+    z /= z > 0.0 ? cloud.layer.y * (0.40 + 0.60 * much.g + (cloud.lit.w - 1.0) * tower) : cloud.layer.z * (0.70 + 0.30 * much.g);
     return much.r - z * z;
 }
 
@@ -103,4 +102,31 @@ float density(vec3 p, float fine, float wide) {
     // its underside begins gradually and ragged: a mountain would end in a straight line there
     if (cloud.sun.w > 0.0) d *= smoothstep(0.0, 0.3, z / cloud.layer.z + (0.70 + 0.30 * much.g) * sqrt(much.r) + (fine > 0.0 ? dot(c, vec3(0.2, 0.3, 0.5)) - 0.5 : 0.0));
     return cloud.down.w > 0.0 ? d * smoothstep(0.6, 1.0, length(p) / cloud.down.w) : d;
+}
+
+// How hard it snows there, 0 to 1; as in ps2_cloud.c.
+const float SNOW_TOP = 2450.0, SNOW_FAR = 12000.0;      // metres above the sea; and behind so much of it there is only haze
+const vec2 SNOW_LEAN = vec2(0.45, -0.22);
+float snowing(vec3 p) {
+    float up = cloud.snow.z + p.z;
+    float much = textureLod(map, cloud.snow.xy + 1.3 * cloud.map.z * (vec2(p.x, -p.y) + SNOW_LEAN * p.z), 3.0).g;
+    much += 0.35 * (textureLod(noise, vec3(cloud.from.xy + cloud.layer.w * p.xy, up / 5200.0), 0.0).r - 0.5);
+    return smoothstep(0.45, 0.80, much) * (1.0 - smoothstep(SNOW_TOP - 250.0, SNOW_TOP, up));
+}
+
+// Snow along a line of sight: how far it has been followed, up to where that is needed, and what comes through it up to there.
+float snow_at = 0.0, snow_end = 0.0, snow_left = 1.0;
+void snow_begin(vec3 way, float most) {
+    if (cloud.snow.w <= 0.0) return;
+    float top = (SNOW_TOP - cloud.snow.z) / (abs(way.z) < 1e-5 ? 1e-5 : way.z);     // there it goes through where the snow begins
+    bool above = cloud.snow.z > SNOW_TOP;
+    if (above && way.z >= 0.0) return;
+    if (above) snow_at = top;
+    snow_end = min(min(most, snow_at + SNOW_FAR), !above && way.z > 0.0 ? top : 1e9);
+}
+// One step on, or less, if that is far enough.  turn: where in it to look.
+void snow_step(vec3 way, float far, float turn) {
+    float part = min(max(90.0, 0.14 * snow_at), min(far, snow_end) - snow_at);
+    snow_left *= exp(-cloud.snow.w * part * snowing(way * (snow_at + turn * part)));
+    snow_at += part;
 }

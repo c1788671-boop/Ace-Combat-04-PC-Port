@@ -83,7 +83,7 @@ flight display is hidden in them.
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
 | **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees that stand up from the ground, folds and stones, and snow drifts instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
-| **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They stand where the original's do, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. They cover as much of the sky as the briefing says: few in mission 15, all of it in missions 9 and 13. In seven missions they lie lower than in the original, where you fight. Missions 5, 7, 14, 16 and 17 have thin streaks high up, as high as their briefings say. | Post-processing > Clouds |
+| **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They stand where the original's do, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. They cover as much of the sky as the briefing says: few in mission 15, all of it in mission 9. In mission 13, where you search for airships that no frame shows, they lie over the ravines as in the original, in mist, and snow showers drift by. In seven missions they lie lower than in the original, where you fight. Missions 5, 7, 14, 16 and 17 have thin streaks high up, as high as their briefings say. | Post-processing > Clouds |
 | **Inside a cloud** | The view turns grey and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
 | **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
@@ -106,8 +106,8 @@ Known limits:
 
 - Nobody has played the whole campaign with all of this yet. All 18 missions were looked at in short flights.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
-- Mission 13 is overcast, as its briefing says, and about a third of the jamming airships float in the clouds or above
-  them: from the ravine you see only the frames around them.
+- In mission 13 you have to find the jamming airships by eye, as in the original: nothing marks them. Clouds and snow showers hide
+  some of them until you are close.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.

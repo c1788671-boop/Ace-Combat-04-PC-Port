@@ -3417,6 +3417,10 @@ static u32 scene_nsky;
 static float scene_haze[3] = {0.52f, 0.57f, 0.66f};     /* the fog's colour */
 static float scene_air[PS2_SEA_HAZE + 1][4];    /* the haze around the horizon as in sea.glsl, and what the sky has 45 degrees up */
 static float scene_reach = 18000.0f;    /* the haze's length in metres */
+/* In mission 13 one searches for airships that no frame shows.  In the original's haze the mountains behind them are lost after some
+   6 km, so that they stand out dark; with ours, which is thinner everywhere, they were lost before dark mountains. */
+#define RAVINES 11u
+#define MIST 0.4f
 static int air_known;
 static int light_known;     /* the light of this mission is; a picture without the sky does not change that */
 static int scene_sky_draw(const vk_draw *d) {
@@ -5377,6 +5381,10 @@ static void sea_prepare(vk_frame *fr) {
                 uniform.reach[1] = (float)land_from();
                 uniform.reach[2] = (float)land_to();
                 uniform.reach[3] = 1.0f;
+                if (ps2_ram && ps2_ram[GAME_MAP] == RAVINES) {
+                    uniform.reach[0] *= MIST;
+                    uniform.reach[3] = 2.0f;
+                }
                 memcpy(uniform.fog, scene_haze, sizeof scene_haze);
                 uniform.fog[3] = 1.0f;
             }

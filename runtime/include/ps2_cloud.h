@@ -37,6 +37,8 @@ typedef struct {
     int few;                    /* it has fewer cards than in any mission: that is the opening, where aircraft fly before a clear sky */
     double cover;               /* how much of the sky it should cover, 0..1, by the mission's briefing; 0: as much as in the game */
     int ice;                    /* it is a layer of ps2_cloud_ice_read */
+    int flat;                   /* no towers rise out of it */
+    int showers;                /* and snow falls in showers, from above it to the ground */
 } ps2_cloud_layer;
 
 /* What the briefing of a mission says about its sky. */
@@ -52,7 +54,8 @@ typedef struct {
                                                free of clouds; steps */
     float lens[4];                          /* fx, fy, cx, cy in game pixels */
     float sun[4];                           /* direction to the sun; w: 1 for a layer without a hole */
-    float shade[4], lit[4];                 /* the mission's cloud colours; w of the first: from ps2_light_through */
+    float shade[4], lit[4];                 /* the mission's cloud colours; w: from ps2_light_through; how much higher than the rest of the layer
+                                               its towers reach, 1: none */
     float depth[4];                         /* as in ps2_sea_uniform */
     float layer[4];                         /* the middle's height above the camera, how far it reaches up and down, 1 / wide */
     float map[4];                           /* where the camera is on the map, 0..1; how much of it is a metre; how far clouds are drawn */
@@ -60,6 +63,8 @@ typedef struct {
     float fog[4], high[4];                  /* the haze: below the horizon, and 45 degrees up; fog w: metres after which a third is left in it */
     float haze[PS2_SEA_HAZE][4];            /* and around the horizon, as in ps2_sea_uniform */
     float glow[4];                          /* as in ps2_light_uniform */
+    float snow[4];                          /* showers: where the camera is on the map of the swells, 0..1; how high above the sea; how much light a
+                                               metre of the hardest takes, 0: none */
 } ps2_cloud_uniform;
 
 /* The game's own camera: its world-to-picture matrix (16 floats, world y down) and the
@@ -127,6 +132,7 @@ typedef struct {
     float shower;               /* `falls`, followed within a second */
     double toward[3];           /* where the rain comes from, seen from the aircraft; length 1 */
     double through;             /* metres that it has come nearer, up to 4096 */
+    float flakes;               /* 0..1, how hard it snows around it; that comes the same way */
 } ps2_cloud_flight;
 
 /* Light on the canopy glass, the end of the block in sea.glsl.  Directions are in the
@@ -139,7 +145,7 @@ typedef struct {
     float light[4];             /* direction to the sun; w: how much of it arrives */
     float area[4];              /* the picture's size in game pixels; z: stored depth of the cockpit and nearer;
                                    w: how wet the lens of a camera outside is */
-    float up[4];                /* upwards in the world */
+    float up[4];                /* upwards in the world; w: how hard it snows */
     float oil[4];               /* of an aircraft that was shot down (ps2_wreck.h): how much of it, for how many seconds,
                                    a number of its own; w: 1 on the canopy, 0 on the lens of a camera outside */
     float rain[4];              /* where the rain in the air comes from; w: how hard it rains */

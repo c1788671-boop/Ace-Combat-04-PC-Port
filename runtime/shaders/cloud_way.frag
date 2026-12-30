@@ -13,6 +13,7 @@ layout(push_constant) uniform PC { vec4 game; } pc;     // xy: size of the pictu
 
 float begin;        // how far ahead the first of them is
 vec4 at, left;      // the others, and what is left there
+float noted = -1.0, last = 1.0;     // up to where they reach, and what is left there
 
 // Takes in one more.  Of all but the first and the new one, that one goes which the line misses least.
 void note(float far, float now) {
@@ -23,13 +24,31 @@ void note(float far, float now) {
     left = mix(left, y2, bvec4(x, y, z, true));
 }
 
+// From here to there what is left has become so little.
+void lose(float from, float to, float now) {
+    if (noted < 0.0) { begin = from; at = vec4(begin); left = vec4(1.0); }
+    else if (from > noted) note(from, last);            // there was a gap up to here
+    note(to, now);
+    noted = to;
+    last = now;
+}
+
+void snow_up_to(vec3 way, float stretch, float far, float through) {
+    while (snow_at < min(far, snow_end)) {
+        float from = snow_at, before = snow_left;
+        snow_step(way, far, 0.5);
+        if (snow_left < before) lose(from / stretch, snow_at / stretch, through * snow_left);
+    }
+}
+
 void main() {
     vec2 xy = v_uv * pc.game.xy;
     vec3 dir = cloud.ahead.xyz + cloud.right.xyz * (xy.x - cloud.lens.z) / cloud.lens.x + cloud.down.xyz * (xy.y - cloud.lens.w) / cloud.lens.y;
     float stretch = length(dir);
     vec3 way = dir / stretch;
     vec2 t = layer_on(way, pc.game.z * stretch);
-    float through = 1.0, noted = -1.0, from = t.x;      // noted: up to where the points reach
+    float through = 1.0, from = t.x;
+    snow_begin(way, pc.game.z * stretch);
     int near = 0;                                       // steps until there may be no cloud any more
     for (int k = 0; k < 900 && from < t.y && through > 0.015; k++) {
         float part = stride(from), far = from + 0.5 * float(LEAP) * part;
@@ -41,14 +60,14 @@ void main() {
         vec3 p = way * far;
         float d = density(p, detail(far), part);
         if (d > 0.0) {
-            if (noted < 0.0) { begin = from / stretch; at = vec4(begin); left = vec4(1.0); }
-            else if (from > noted) note(from / stretch, through);       // there was a gap up to here
+            snow_up_to(way, stretch, from, through);
             through *= exp(-d * THICK * part);
-            note(to / stretch, through);
-            noted = to;
+            lose(from / stretch, to / stretch, through * snow_left);
         }
         from = to;
     }
+    snow_up_to(way, stretch, snow_end, through);
+    through *= snow_left;
     if (noted < 0.0) { out_way = vec4(0.0); return; }
     vec4 hides = floor(255.0 * clamp((1.0 - left) / (through < 0.015 ? 1.0 - through : 1.0), 0.0, 1.0) + 0.5);
     hides.yzw -= hides.xyz;

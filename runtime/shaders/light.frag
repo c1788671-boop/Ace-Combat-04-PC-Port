@@ -136,11 +136,13 @@ void main() {
     }
     if (sea.l_glow.w > 0.0) c = mix(c, sun_in_haze(c, z), 0.3 + 0.7 * cloud.a);
     if (sea.g_rain.w > 0.0) c = max(c + rain_air(uv, here.rgb), 0.0);
+    if (sea.g_up.w > 0.0) c = snow_air(uv, c, sea.g_up.w);
     c = min(c * (1.0 - water.x) + water.yzw, 1.0);
     // clouds, waves and folds in the ground stand out from what is around them
-    // (but clouds that close the sky are bright enough beside a dark mountain)
+    // (but clouds that close the sky, and thick mist, are bright enough beside a dark mountain)
     float y = dot(here.rgb, LUMA), about = around(uv, nearness(z), y);
-    c *= 1.0 + LOCAL * clamp((y - about) / max(about, 0.15), -0.15, mix(0.4, 0.1, (1.0 - cloud.a) * sea.l_shady.w));
+    float misty = sea.reach.w < 1.5 ? 0.0 : z > SKY ? 1.0 - clear_after(1.0 / (4.92 * max(nearness(z), 1e-6))) : 1.0;
+    c *= 1.0 + LOCAL * clamp((y - about) / max(about, 0.15), -0.15, mix(0.4, 0.1, (1.0 - cloud.a) * sea.l_shady.w + misty));
     vec3 halo = vec3(0.0);
     for (int i = 1; i <= 5; i++) {
         vec3 b = blurred(uv, float(i));

@@ -38,15 +38,18 @@
   before the aircraft and a few kilometres out; now they go on from right around it to the horizon, and tower up where
   they are thickest. They cover as much of the sky as the briefing of the mission says, which the original's do not: its
   clouds shrink or grow for that, and new ones come where it has too few. So the night over San Salvacion (mission 15) is
-  nearly clear now, with 10 % instead of 69 %, and over Crowne Beach and Gnome Ravine (missions 9 and 13) the sky is
+  nearly clear now, with 10 % instead of 69 %, and over Crowne Beach (mission 9) the sky is
   closed. A closed sky is as bright as the one that the original paints, brighter where it is thin and darker where it is
   thick, the ground below gets its light from all over the sky, and the star of the sun does not shine through. In
   missions 1, 2, 6, 9, 12, 15 and 18, and on two maps for two players, the clouds lie lower than in the original, where
   one fights: there they were up to 2 km above all aircraft. Missions 5, 7, 14, 16 and 17 have none in the original but
   those painted on the sky, and their briefings promise a few thin ones high up: now there are streaks of ice that one can
-  fly up to, as many and as high as the briefing says. In missions 4 and 11 the original's race along at 300 and 1000 m/s;
-  here no wind is stronger than 70 m/s. They stand still in a pause and are the same in the replay. Smoke, missile trails,
+  fly up to, as many and as high as the briefing says. In missions 4, 6, 11, 12 and 15 the original's race along at 170 to
+  1000 m/s; here no wind is stronger than 70 m/s. They stand still in a pause and are the same in the replay. Smoke, missile trails,
   explosions, afterburners and falling meteors in or behind a cloud are hidden by as much of it as lies in front of them.
+  Mission 13, where one has to find airships that no frame shows, keeps the weather that was made for the search: low clouds
+  over the three ravines only, with airships under and in them, and mist as thick as the original's, before which they stand out
+  dark. New there are snow showers that drift over the land: they hide what is behind them, and flakes fly past inside.
   **Modern explosions and smoke**
   (`scene_effects`) gives fire a white-hot core that cools to red, and lights smoke and missile trails. It also draws
   each afterburner as one slender flame that can be seen through, instead of a row of glowing discs; from straight

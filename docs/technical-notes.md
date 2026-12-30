@@ -602,8 +602,8 @@ General fixes that AC4 exposed:
   high the clouds are, see below; missions 1, 6, 12 and 15 come within 90 m of that.) The rain of missions 1 and 9
   begins below the new height (`ps2_cloud_game_rain`). The game's own number stays as it is, and so does the original look. It drifts as
   the game's does (+0x20 and +0x28 of what `0x4104D0` points to), and its billows rise by the steps of the scene
-  (`0x4D15E0`): in a pause they stand still, and in the replay they are the same again. The wind blows at 25 m/s in most
-  missions, but at 305 and 1004 in missions 4 and 11, where light and shade sweep over the mountains. The game's own clouds
+  (`0x4D15E0`): in a pause they stand still, and in the replay they are the same again. The wind blows at up to 25 m/s in most
+  missions, but at 168 to 305 in missions 4, 6, 12 and 15 and at 1004 in 11, where light and shade sweep over the mountains. The game's own clouds
   fade out close by, but clouds that are seen as far as the horizon raced. So no wind is stronger than a storm of 70 m/s:
   the way they have drifted is made shorter in the same proportion (`drifted`). `ps2_cloud_map` makes the map
   smooth and twice as fine, in smaller and smaller sizes for the distance, with a second value that says how high the
@@ -628,18 +628,18 @@ General fixes that AC4 exposed:
   | 10 | 30 % | 27 % | 34 % |
   | 11 | 55 % | 30 % | 61 % |
   | 12 | 30 % | 31 % | 22 % |
-  | 13 | 100 % | 28 % | 100 % |
   | 15 | 10 % | 69 % | 8 % |
   | 18 | 90 % | 65 % | 93 % |
 
-  Maps without a briefing, for two players, in training and in the opening, stay as the game has them. In missions 9 and 13
+  Maps without a briefing, for two players, in training and in the opening, stay as the game has them, and so does that of
+  mission 13, although its briefing says 100 % (see The search in mission 13). In mission 9
   nothing may be open: there the layer is at least half as thick everywhere as it can be, and below its billows the noise can
   leave no hole (`filled`; 1 of 1000 places still lets half of the light through). Its underside is ragged and begins
   gradually, or a mountain that stands in it would end in a line as straight as a ruler. From below such a layer was one even
   grey. So light comes through it (`ps2_light_through`), more where it is thin: on the whole as much as makes it as bright as
   the sky that the game has painted for the mission. The finished picture's contrast with the surroundings (`LOCAL` in
   `light.frag`) counts less for it: next to dark rock it was so bright that peaks in the clouds seemed to have snow on them.
-  In mission 13 the map is made of blocks with borders as straight as a ruler, a ceiling over the ravine one flies through;
+  In mission 13 the map is made of blocks with borders as straight as a ruler, a ceiling over each of its three ravines;
   the game's clouds fade out before such a border is seen. `made_of_blocks` knows such a map by how much of its borders
   goes straight on, and `bent` bends and frays them. The opening has 100 cards where the missions have 196 to 400, single
   clouds far behind the aircraft. For such a layer (`few`) the map counts only where it is thick, no cloud is nearer to
@@ -734,6 +734,37 @@ General fixes that AC4 exposed:
   too thin to wet, shake or shade an aircraft and to throw a shadow. Compared with a recording of a modern flight game:
   soft streaks, up to 25 of 255 levels brighter than a blue sky. How the game's own layers are made to keep to their briefings
   is told above.
+- **The search in mission 13** (Safe Return): one has to find airships that jam the radar, so the game shows no frames around
+  them, and its weather is made for that. Its map of the clouds has nothing but three bands, right over the three ravines, and
+  the wind is 0, so they stay there: 39 of the 158 airships hang under or in them, none above. The other 119 float over the
+  plateau, before a haze that takes all of the light after 11.6 km. With the thinner haze that all missions have here
+  (`scene_reach`), dark airships were lost before dark mountains, and a closed layer after the briefing hid half of them for
+  good. So on this map (11, `RAVINES`)
+  - the clouds stay where the game's map has them (`ps2_cloud_layer_read`), from 1300 m on, as a sheet of 400 m without
+    towers (`flat`), so that one is through within seconds;
+  - the haze is 0.4 times as long (`MIST`): a third is left after 6.7 km. That is what it takes for the land to fade as fast as in
+    the original picture; by the numbers alone it would be 7.3 km. The contrast with the surroundings (`LOCAL`) counts less for
+    such a mist, or it glowed beside dark ridges;
+  - snow falls in showers, 1 to 4 km wide, from 2450 m to the ground (`snowing` in `cloud_body.glsl` and in `ps2_cloud.c`): where the map
+    of the swells is high, in its fourth size, with edges that billows make uneven. They slant, and drift at 10 m/s by the mission's
+    clock, so that the mission always begins with the same ones: clear at first, with showers from 5 km on. In a modern flight game
+    rain far away is as broad and even, with soft edges; with finer threads in it, the gaps looked smeared.
+    `cloud.frag` follows the snow along each line of sight in steps of 90 m and more, and adds it up in between the pieces of cloud, as
+    they come. `cloud_way.frag` does the same, so that smoke and fire fade in it like everything else;
+  - in a shower, flakes fly past (`snow_air` in `rain.glsl`), as many as it snows there. The game's own go on everywhere.
+
+  How many airships can be made out, wherever no mountain is in the way, calculated for 24 lines of sight to each and three heights:
+
+  | | From 1 km | 2 km | 3 km |
+  |---|---|---|---|
+  | With the game's haze alone | 100 % | 100 % | 100 % |
+  | A closed layer from 1380 m on | 56 % | 54 % | 53 % |
+  | As it is | 86 % | 72 % | 61 % |
+
+  Each airship is worth 100 points and the mission needs 1300 within seven minutes. A model of a pilot, who sees only what is ahead, flies to
+  the nearest airship in sight and otherwise searches, has 13 of them within 3:34 in half of the flights with the game's haze and
+  within 3:53 with this weather, and in time in 97 and 94 of 100. With snow a third thicker it was 5:11 and 81.
+
 - **The weather** is one function of the game (`func_0019FFF0`) and goes by the number of the map, the byte at
   `0x29F377`. On 8 (Crowne Beach, mission 9) and 28 it draws 280 lines of rain around the camera, all in one command
   (`falling_rain`); they fade out between 0.8 and 1.0 times the height of the clouds, which is at +0xC4 of what
@@ -746,7 +777,7 @@ General fixes that AC4 exposed:
   water, 11 of 10,000 pixels of the sea flashed by more than 10 levels with the puffs, none without. With
   `scene_flight` both kinds of rain are left out, `ps2_cloud_game_rain` says by the same rule how hard it rains (but in the
   first mission never where the clouds that are drawn leave the sky open), and
-  what is seen of it is drawn as below. The snow stays the game's (`snow_map`).
+  what is seen of it is drawn as below. The snow stays the game's (`snow_map`), and mission 13 has showers besides.
 - **Clouds and the aircraft** (`scene_flight`, `gsreplay --flight`): `ps2_cloud_fly` looks up the same
   clouds as the shader, where the camera is and, without their finer parts, on 24 steps through the layer towards
   the sun. That gives how wet the glass is, how far the wind has pushed the water, and how much sun

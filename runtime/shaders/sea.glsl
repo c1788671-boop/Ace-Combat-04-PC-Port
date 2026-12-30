@@ -14,7 +14,7 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 ray;               // 1 / focal lengths, middle of the picture
     vec4 rise;              // upwards in the picture's axes: right, down, ahead
     vec4 reach;             // x: metres after which a third is left in the haze; yz: from where to where, in game units
-                            // ahead, the game's ground gives way to land.frag's; w: 1 when one haze lies over all
+                            // ahead, the game's ground gives way to land.frag's; w: 1 when one haze lies over all, 2 when it is thick mist
     vec4 shine, glow;       // direction to the sun: east, north, up; w: 1 in country with woods; the colour of its reflection, w: how much of it
     vec4 haze[HAZE];        // the sky's colours around the horizon, 0.01 apart in the sine of the angle
     // light on aircraft (ps2_craft.h), directions in the camera's axes: right, down, ahead
@@ -28,7 +28,7 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 g_lens, g_sun;     // focal lengths and middle; direction to the sun, w: how much of it arrives
     vec4 g_area;            // the picture's size in the game's pixels; z: stored depth of the cockpit; w: how wet
                             // the lens of a camera outside is
-    vec4 g_up;              // upwards in the world
+    vec4 g_up;              // upwards in the world; w: how hard it snows, from where the rain would come
     vec4 g_oil;             // oil on it: how much, for how many seconds, a number of its own; w: 1 on the canopy
     vec4 g_rain, g_fall;    // where the rain in the air comes from, w: how hard it rains; across that, w: how far it has come
     vec4 g_air;             // x: how dense the cloud around the aircraft is; y: how much of the water on the lens is from one
