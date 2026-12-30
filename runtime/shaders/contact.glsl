@@ -31,7 +31,7 @@ float contact(vec2 uv, float q) {
         vec2 u0 = uv + step, u1 = uv - step;
         if (any(greaterThan(max(u0, u1), pc.area.xy)) || any(lessThan(min(u0, u1), vec2(pc.left, 0.0)))) continue;
         float z0 = textureLod(depth, u0, 0.0).r, z1 = textureLod(depth, u1, 0.0).r;
-        if (min(z0, z1) <= SKY) continue;                         // open sky blocks nothing
+        if (min(z0, z1) <= SKY || is_tree(z0) || is_tree(z1)) continue;     // open sky blocks nothing, and trees have shadows of their own (ground.glsl)
         float q0 = nearness(z0), q1 = nearness(z1);
         float bend = (0.5 * (q0 + q1) - q) / (q * r);
         float jump = max(q0, q1) / q - 1.0;                       // something else in front, not a crease
@@ -41,4 +41,4 @@ float contact(vec2 uv, float q) {
 }
 
 // What is left of the light at a place with this stored depth, before of_four.
-float contact_shade(vec2 uv, float z) { return 1.0 - SHADOW * (1.0 - fog_at(z)) * contact(uv, nearness(z)); }
+float contact_shade(vec2 uv, float z) { return is_tree(z) ? 1.0 : 1.0 - SHADOW * (1.0 - fog_at(z)) * contact(uv, nearness(z)); }

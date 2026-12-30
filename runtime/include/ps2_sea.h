@@ -29,7 +29,7 @@ typedef struct {
     float ray[4];               /* 1 / focal lengths, middle of the picture */
     float rise[4];              /* upwards in the picture's axes */
     float reach[4];             /* the haze's length in metres; where the game's ground gives way to ps2_land's; w: 1 when one haze lies over all */
-    float shine[4];             /* direction to the sun: east, north, up */
+    float shine[4];             /* direction to the sun: east, north, up; whether this is country with woods */
     float glow[4];              /* the colour of its reflection; w: how much of it */
     float haze[PS2_SEA_HAZE][4];        /* what things turn to in the haze, by the angle they are seen at */
 } ps2_sea_uniform;

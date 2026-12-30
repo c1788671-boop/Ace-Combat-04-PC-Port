@@ -146,7 +146,7 @@ typedef struct {
 
 typedef struct {
     int used, follow, still, waiting;
-    u32 slot, seed, order, number;      /* number: its own, the same in a replay */
+    u32 slot, seed, oil, order, number; /* oil: chance has numbers of its own for that; number: its own, the same in a replay */
     u8 type, mine, crash;       /* mine: a player's own; crash: it was not shot down but has flown into the ground */
     float age, half, length, body, grown, glow;     /* body: half the width of the fuselage; grown: size against a fighter's */
     double home[3], was[3];
@@ -189,16 +189,19 @@ static u32 begun;
 enum { SOOT, WATER, EARTH, LIT = 4 };         /* LIT goes with one of the others */
 #define MADE(m) ((u32)(m) << 25)
 typedef struct { double at[3]; vec speed, along, aside, out; float age, life, r0, grow, widen, cool, solid, slow, lift, tongue, quick, next, earth; u32 seed, whose; u8 used, trail, burst, brief, late, made, lit; } puff;
-typedef struct { double at[3]; vec speed; float age, life, r, slow; u32 seed; u8 used; } drop;
+typedef struct { double at[3]; vec speed; float age, life, r, slow; u32 seed; u8 used, ran; } drop;       /* ran: out of a strand */
 typedef struct { double at[3]; vec speed; float age, life, r, slow; u8 used; } spark;
-typedef struct { double at[3]; vec speed; float r; } bead;
-#define BEADS 26
+typedef struct { double at[3]; vec speed; float r, knot, born; } bead;      /* r 0: no oil; knot: here it will gather, up to 1, or tear, down to -1 */
+#define BEADS 36
 typedef struct {
     bead b[BEADS];
     u32 head, beads;            /* head: the newest */
     vec root, aside;            /* on its piece, in the aircraft's axes; aside: metres a second, so that they spread out */
-    float flow, r, far, wave[4], age;       /* flow: for so many seconds; far: how long it gets */
-    u8 used, piece;
+    vec lean, bend;             /* what is added to that: by each spurt, and right now, as no strand is quite straight */
+    vec went;                   /* how fast its root was at the last step */
+    float flow, r, far, age;    /* flow: for so many seconds; far: how long it gets */
+    float turn, knot, to;       /* turn: seconds until this spurt is over, or the next one comes; knot goes on towards `to` */
+    u8 used, piece, on;         /* on: some comes out right now */
     u16 wreck;
 } strand;
 typedef struct { double at[3]; vec speed, way; float age, life, far, r, earth; u32 seed; u8 used, made, lit; } jet;
@@ -210,9 +213,9 @@ typedef struct { double at[3]; float age, size; u8 used, water; } thud;     /* i
 
 #define PUFFS 8192
 #define BRIEF 1.1f      /* seconds; by then a trail is so wide that half of its puffs are enough */
-#define DROPS 3072
+#define DROPS 4096
 #define SPARKS 1024
-#define STRANDS 288
+#define STRANDS 448
 #define JETS 192
 #define BRANDS 48
 #define FLASHES 8
@@ -289,6 +292,7 @@ static float float_at(const u8 *p) { float v; memcpy(&v, p, 4); return v; }
 
 #define NO_STEPS 99
 #define STILL 5                 /* what stays in one place for so many readings is not on its way */
+#define UNSEEN 255u             /* `gone` of what this round of the replay has not shown yet */
 #define BESIDE 40.0             /* metres: an explosion that near to an aircraft is its own */
 #define AT_IT 20.0              /* and one on the ground that near: when its nose touches that, its middle is still up to 15 above */
 
@@ -377,6 +381,21 @@ int ps2_wreck_torn(const u8 *ram, u32 record) {
     return __atomic_load_n(&torn[i / OBJECT], __ATOMIC_RELAXED) && is_down(ram + table + i, replay);
 }
 
+u32 ps2_wreck_placed(const u8 *ram, double (*at)[3], u32 most) {
+    u32 table, i, n = 0;
+    int replay;
+    if (!ram || !(table = objects_of(ram, &replay)) || table > 0x2000000u - 256u * OBJECT) return 0;
+    for (i = 0; i < 256u && n < most; i++) {
+        const u8 *r = ram + table + i * OBJECT;
+        const float x = float_at(r), y = float_at(r + 4), z = float_at(r + 8);
+        if (!r[0x69] || !isfinite(x + y + z) || fabsf(x) + fabsf(y) + fabsf(z) > 4e6f || (x == 0.0f && z == 0.0f)) continue;
+        at[n][0] = x / UNITS;
+        at[n][1] = z / UNITS;
+        at[n++][2] = -y / UNITS;
+    }
+    return n;
+}
+
 void ps2_wreck_read(const u8 *ram, ps2_wreck_world *w) {
     u32 table, i, k, now, key, votes[31] = {0};
     int replay, same;
@@ -400,9 +419,18 @@ void ps2_wreck_read(const u8 *ram, ps2_wreck_world *w) {
         if (!replay) o->hp = hp > 0 ? hp : 0;
         else {      /* there the hit points are what was left at the end: 0 for all that were shot down */
             if (key != w->key) o->hp = 0;
-            if (how & 0x20000u) o->hp = 0;              /* it falls */
+            if (!same) o->gone = UNSEEN;
+            if (how & 0x20000u) {                       /* it falls */
+                const int moves = (is & 0x31000000u) && fabsf(float_at(r + 32)) + fabsf(float_at(r + 36)) + fabsf(float_at(r + 40)) > 0.0f;
+                /* and did so when this began: it is whole for some readings, as not each gets into a picture, and then breaks apart */
+                if (o->gone == UNSEEN ? moves : o->gone > UNSEEN - 6u) o->gone--;
+                o->hp = o->gone < UNSEEN && o->gone > UNSEEN - 6u;
+            }
             else if (is & 0x1000000u) { o->hp = 1; o->gone = 0; }
-            else if (o->hp && !hp && !is && ++o->gone > 3u) o->hp = 0;      /* taken away; now and then it says so for one picture */
+            else if (o->hp && !hp && !is) {             /* taken away; now and then it says so for one picture */
+                o->gone = o->gone > UNSEEN - 9u ? 1u : (u8)(o->gone + 1u);
+                if (o->gone > 3u) o->hp = 0;
+            }
         }
         o->type = r[0x69];
         o->kind = r[0x6A];
@@ -1124,6 +1152,7 @@ static void new_drop(const double at[3], vec speed, float life, float r, float s
     p->slow = slow;
     p->seed = seed;
     p->used = 1;
+    p->ran = 0;
 }
 
 /* A sheet of skin with its paint, or a piece of a rib. */
@@ -1177,19 +1206,28 @@ static void new_shard(wreck *w, const piece *p, u32 tri, vec at, float push, flo
 static void new_strand(u32 no, u8 piece_, vec root, float flow, float r, float far, u32 *s) {
     strand *t;
     u32 i;
-    int k;
     for (i = 0; i < STRANDS && strands[next_strand % STRANDS].used; i++) next_strand++;     /* if none is free the next one gives way */
     t = &strands[next_strand++ % STRANDS];
     memset(t, 0, sizeof *t);
     t->wreck = (u16)no;
     t->piece = piece_;
     t->root = root;
-    t->aside = mul(unit(v3(root.x + from_to(s, -1.5f, 1.5f), root.y + from_to(s, -1.5f, 1.5f), 0.0f)), far * from_to(s, 0.06f, 0.42f));
+    t->aside = mul(unit(v3(root.x + from_to(s, -1.5f, 1.5f), root.y + from_to(s, -1.5f, 1.5f), 0.0f)), far * from_to(s, 0.03f, 0.25f));
     t->flow = flow;
     t->r = r;
     t->far = far;
-    for (k = 0; k < 4; k++) t->wave[k] = rnd(s) * 6.28f;
+    t->turn = from_to(s, 0.0f, 0.08f);
     t->used = 1;
+}
+
+/* It runs from a place in a bunch: a few broad strands, more that are thin, and some like a hair.  wide: along the edge, how far apart
+   they begin. */
+static void new_bunch(u32 no, u8 piece_, vec root, vec wide, float flow, u32 many, float g, u32 *s) {
+    u32 i;
+    for (i = 0; i < many; i++) {
+        const float kind = rnd(s), r = kind < 0.20f ? from_to(s, 0.045f, 0.085f) : kind < 0.70f ? from_to(s, 0.020f, 0.042f) : from_to(s, 0.008f, 0.016f);
+        new_strand(no, piece_, more(root, wide, from_to(s, -1.0f, 1.0f)), flow * from_to(s, 0.35f, 1.0f), r * sqrtf(g), (kind < 0.20f ? from_to(s, 13.0f, 28.0f) : from_to(s, 7.0f, 22.0f)) * sqrtf(g), s);
+    }
 }
 
 /* Where the air leaves the aircraft so far out from its middle: the rearmost place of all that is there, and the piece that has it. */
@@ -1687,12 +1725,13 @@ static void open_cut(wreck *w, u32 no) {
     to->soot = from->soot * from_to(s, 0.3f, 0.75f);
     scatter(w, c, from, no ? 14u : 26u, 14.0f + 9.0f * g);
     if (no) blast(w, from, mid, heavy ? 0.6f : 0.35f, 0);
-    for (i = 0; i < 12u && c->rims; i++) {          /* a few long strands of oil and some short ones */
-        const int stump = i < 7u, long_ = i % 5u < 2u;
+    s = &w->oil;
+    for (i = 0; i < 6u && c->rims; i++) {           /* oil, at a few places on both sides of the tear */
+        const int stump = i < 4u;
         u32 r = (u32)(rnd(s) * 0.9999f * (float)c->rims);
         if (!holder(w, c, &r, stump)) continue;
-        new_strand(index, c->rim[r].on[stump], edge_of(c, r, stump, 0.1f), c->leak * (stump ? from_to(s, 0.9f, 2.0f) : from_to(s, 0.4f, 1.0f)),
-                   (long_ ? from_to(s, 0.11f, 0.23f) : from_to(s, 0.05f, 0.10f)) * sqrtf(g) * (stump ? 1.0f : 0.7f), (long_ ? from_to(s, 14.0f, 27.0f) : from_to(s, 4.0f, 10.0f)) * sqrtf(g), s);
+        new_bunch(index, c->rim[r].on[stump], edge_of(c, r, stump, 0.1f), mul(c->v, 0.35f * c->size), c->leak * (stump ? from_to(s, 0.9f, 2.0f) : from_to(s, 0.4f, 1.0f)),
+                  2u + (u32)(rnd(s) * 3.0f), g * (stump ? 1.0f : 0.6f), s);
     }
     great_fire(w);
 }
@@ -1707,7 +1746,7 @@ static void choose_mesh(wreck *w, const known_craft *k) {
 }
 
 static void build(wreck *w) {
-    u32 i;
+    u32 i, *s = &w->oil;
     vec hit = v3(0, 0, 0);
     measure(w);
     plan(w);
@@ -1728,15 +1767,12 @@ static void build(wreck *w) {
     if (w->crash) return;
     blast(w, &w->pieces[0], hit, 1.0f, 1);
     for (i = 0; i < w->nholes; i++)
-        new_strand((u32)(w - wrecks), 0, w->holes[i].at, from_to(&w->seed, 3.0f, 9.0f), from_to(&w->seed, 0.08f, 0.20f) * sqrtf(w->grown),
-                   from_to(&w->seed, 8.0f, 20.0f) * sqrtf(w->grown), &w->seed);
-    for (i = 0; i < (u32)(16.0f * powf(w->grown, 0.6f)); i++) {      /* and it runs off the rear edges of wings and tail, clear of the smoke */
-        const int long_ = i % 2u == 0u;
+        new_bunch((u32)(w - wrecks), 0, w->holes[i].at, v3(0.5f * w->holes[i].r, 0.0f, 0.5f * w->holes[i].r), from_to(s, 3.0f, 9.0f), 1u + (u32)(rnd(s) * 2.5f), w->grown, s);
+    for (i = 0; i < (u32)(11.0f * powf(w->grown, 0.6f)); i++) {     /* and it runs off the rear edges of wings and tail, clear of the smoke */
         vec at = v3(0, 0, 0);
         u8 on = 0;
-        if (rear_of(w, from_to(&w->seed, 0.97f * w->m.low.x, 0.97f * w->m.high.x), &at, &on))
-            new_strand((u32)(w - wrecks), on, at, from_to(&w->seed, 2.5f, 8.0f), (long_ ? from_to(&w->seed, 0.10f, 0.22f) : from_to(&w->seed, 0.04f, 0.09f)) * sqrtf(w->grown),
-                       (long_ ? from_to(&w->seed, 12.0f, 26.0f) : from_to(&w->seed, 5.0f, 13.0f)) * sqrtf(w->grown), &w->seed);
+        if (rear_of(w, from_to(s, 0.97f * w->m.low.x, 0.97f * w->m.high.x), &at, &on))
+            new_bunch((u32)(w - wrecks), on, at, v3(0.35f * w->grown, 0.0f, 0.0f), from_to(s, 2.5f, 8.0f), 2u + (u32)(rnd(s) * 3.5f), w->grown, s);
     }
 }
 
@@ -1757,7 +1793,13 @@ static const known_craft *model_of(u32 slot, u8 type, int (*fresh)(int)) {
     return best;
 }
 
-static int flies(u32 slot) { return dot(flew[slot], flew[slot]) >= 30.0f * 30.0f; }
+/* The others are parked: on the ground, or on a ship. */
+static int flies(u32 slot, const ps2_wreck_object *o) {
+    ps2_land_spot on;
+    if (dot(flew[slot], flew[slot]) >= 30.0f * 30.0f) return 1;
+    below(o->at[0], o->at[1], &on);
+    return o->at[2] - on.high > 40.0;
+}
 
 /* Whether a makes room for another wreck rather than b: one that is down before one that still falls, and then the older. */
 static int makes_room(const wreck *a, const wreck *b) {
@@ -1779,7 +1821,7 @@ static void begin(u32 slot, const ps2_wreck_object *o, const ps2_wreck_object *n
     wreck *w = NULL;
     piece *b;
     u32 i;
-    if (!flies(slot)) return;   /* parked */
+    if (!flies(slot, o)) return;
     for (i = 0; i < PS2_WRECK_MOST; i++) {
         if (wrecks[i].used && wrecks[i].slot == slot) wrecks[i].slot = 0xFFFFFFFFu;
         if (!w || makes_room(&wrecks[i], w)) w = &wrecks[i];
@@ -1799,6 +1841,7 @@ static void begin(u32 slot, const ps2_wreck_object *o, const ps2_wreck_object *n
     w->seed = slot * 7919u + (u32)(s32)floor(o->at[0] * 0.5) * 31u + (u32)(s32)floor(o->at[1] * 0.5) * 17u + 12345u;
     for (i = 0; i < 4u; i++) rnd(&w->seed);
     w->number = w->seed >> 20;
+    w->oil = w->seed ^ 0x5A5A5A5Au;
     w->half = 5.0f;
     w->length = 15.0f;
     w->grown = 1.0f;
@@ -2042,6 +2085,19 @@ static void tick_air(void) {
     }
 }
 
+/* What tears off a strand. */
+static void shed(const bead *b, float apart, float life, float r, u32 *s) {
+    new_drop(b->at, more(b->speed, any_way(s), apart), life, r, from_to(s, 0.8f, 3.0f), (u32)(rnd(s) * 65535.0f));
+    drops[(next_drop - 1u) % DROPS].ran = 1;
+}
+
+/* How thick a strand is at a bead of this age, 0 where it has torn.  A thin strand of any liquid gathers where there is more of it, and where
+   there is less it gets ever thinner, until it tears. */
+static float thick_at(const bead *b, float age) {
+    const float f = 1.0f + (0.30f + 2.0f * ease(0.04f, 0.42f, age)) * b->knot;
+    return f < 0.16f ? 0.0f : b->r * fminf(f, 1.6f);
+}
+
 static void tick_oil(void) {
     u32 i;
     int k;
@@ -2050,14 +2106,15 @@ static void tick_oil(void) {
         wreck *w;
         piece *p;
         float keep;
-        u32 j;
+        u32 j, *s;
         if (!t->used) continue;
         w = &wrecks[t->wreck];
+        s = &w->oil;
         p = &w->pieces[root_of(w, t->piece)];
         t->age += TICK;
-        {   /* the air holds it back just so much that it gets as long as it should; half of that it does at once */
+        {   /* the air holds it back just so much more than what it runs from that it gets as long as it should; half of that it does at once */
             const float whole = BEADS * TICK, fast = size_of(speed_at(p, t->root));
-            keep = expf(-held(t->far / (fmaxf(fast, 1.0f) * whole * whole), 0.1f, 5.0f) * TICK);
+            keep = expf(-(p->slow + held(t->far / (fmaxf(fast, 1.0f) * whole * whole), 0.1f, 5.0f)) * TICK);
         }
         for (j = 0; j < t->beads; j++) {
             bead *b = &t->b[(t->head + BEADS - j) % BEADS];
@@ -2065,32 +2122,45 @@ static void tick_oil(void) {
             b->speed.z -= 9.81f * TICK;
             for (k = 0; k < 3; k++) b->at[k] += ((float *)&b->speed)[k] * TICK;
         }
-        if (t->beads == BEADS || (t->beads && t->age > t->flow)) {      /* the end breaks up */
-            bead *b = &t->b[(t->head + BEADS - (t->beads - 1u)) % BEADS];
-            if (rnd(&w->seed) < 0.12f + 0.016f * t->far) {
-                const float large = rnd(&w->seed);
-                new_drop(b->at, more(b->speed, any_way(&w->seed), from_to(&w->seed, 0.5f, 7.0f)), from_to(&w->seed, 0.4f, 1.3f),
-                         0.12f * t->r + (0.02f + 0.11f * large * large * large) * powf(w->grown, 0.2f), from_to(&w->seed, 0.8f, 3.0f), (u32)(rnd(&w->seed) * 65535.0f));
+        if (t->beads) {                                 /* by the end of it the pieces are drops */
+            const bead *b = &t->b[(t->head + BEADS - (t->beads - 1u)) % BEADS];
+            const float old = t->age - b->born, thick = thick_at(b, old);
+            if (old > (BEADS - 0.5f) * TICK) {
+                if (thick > 0.0f && rnd(s) < 0.8f) shed(b, from_to(s, 0.3f, 3.0f), from_to(s, 0.6f, 2.0f), thick * from_to(s, 0.6f, 1.1f), s);
+                t->beads--;
             }
-            t->beads--;
         }
         if (t->age > t->flow || !w->used || p->gone) { if (!t->beads) t->used = 0; continue; }
         {   bead *b;
             double at[3];
-            vec v = speed_at(p, t->root), side, up;
-            float a = t->age, left = held((t->flow - t->age) / (0.35f * t->flow), 0.0f, 1.0f), wave1, wave2;
+            const vec whirl = sub(speed_at(p, t->root), p->speed);
+            const float fast = fmaxf(size_of(whirl), 6.0f), left = held((t->flow - t->age) / (0.35f * t->flow), 0.0f, 1.0f);
+            vec v = more(p->speed, whirl, 6.0f / fast);         /* off what spins it would fly in great rings, so the air takes most of that at once */
+            if (t->beads && size_of(sub(v, t->went)) > 4.0f) t->on = 0, t->turn = from_to(s, 0.03f, 0.2f);      /* a jerk tears it off, or it would have a sharp bend */
+            t->went = v;
+            if ((t->turn -= TICK) <= 0.0f) {            /* it comes in spurts; the less is left, the fewer and the shorter */
+                t->on = !t->on;
+                t->turn = t->on ? from_to(s, 0.08f, 0.50f) * mixf(0.3f, 1.0f, left) * 6.0f / fast : from_to(s, 0.03f, 0.28f) * mixf(3.0f, 1.0f, left);
+                t->lean = mul(any_way(s), from_to(s, 0.0f, 0.06f) * t->far);
+                t->knot = 0.6f;                         /* most of all it gathers at its tip */
+            }
+            t->bend = more(mul(t->bend, 0.6f), any_way(s), 0.006f * t->far);
+            if (rnd(s) < 0.35f) t->to = from_to(s, -1.0f, 1.0f);
+            t->knot = mixf(t->knot, t->to, 0.5f);
             t->head = (t->head + 1u) % BEADS;
             if (t->beads < BEADS) t->beads++;
             b = &t->b[t->head];
             world_at(w, p, t->root, at);
             for (k = 0; k < 3; k++) b->at[k] = w->home[k] + at[k];
             v = mul(v, 1.0f - fminf(0.5f * t->far / (BEADS * TICK * fmaxf(size_of(v), 1.0f)), 0.9f));     /* torn off, or it would stand out sideways first */
-            side = unit(cross(v, v3(0.1f, 0.2f, 1.0f)));
-            up = unit(cross(side, v));
-            wave1 = sinf(13.0f * a + t->wave[0]) + 0.45f * sinf(31.0f * a + t->wave[1]);
-            wave2 = sinf(15.0f * a + t->wave[2]) + 0.45f * sinf(27.0f * a + t->wave[3]);
-            b->speed = add(add(v, out_of(&p->turn, t->aside)), mul(add(mul(side, wave1), mul(up, wave2)), 0.09f * t->far));
-            b->r = t->r * mixf(0.35f, 1.0f, left) * (0.85f + 0.20f * sinf(23.0f * a + t->wave[1]) + 0.12f * sinf(57.0f * a + t->wave[2]) + from_to(&w->seed, -0.1f, 0.1f));
+            b->speed = add(add(v, out_of(&p->turn, t->aside)), add(t->lean, t->bend));
+            b->r = t->on ? t->r * mixf(0.4f, 1.0f, left) * from_to(s, 0.85f, 1.15f) : 0.0f;
+            b->knot = 0.65f * t->knot + from_to(s, -0.6f, 0.6f);
+            b->born = t->age;
+            if (t->on && rnd(s) < 0.13f) {              /* and some of it sprays off */
+                const float large = rnd(s);
+                shed(b, from_to(s, 0.8f, 7.0f), from_to(s, 0.4f, 1.3f), (0.012f + 0.065f * large * large * large) * powf(w->grown, 0.2f), s);
+            }
         }
     }
     for (i = 0; i < 2u; i++) if (eyes[i].splash.much > 0.0f && (eyes[i].splash.age += TICK) > 4.4f) eyes[i].splash.much = 0.0f;
@@ -2419,7 +2489,7 @@ void ps2_wreck_picture(const ps2_wreck_world *world, const ps2_model_list *l, co
         const ps2_wreck_object *o = &world->object[i];
         const int there = i < world->count && o->kind <= 1u;
         /* a player's own is not seen from the seat, but it is as soon as he is shot down */
-        u8 is = there && o->hp > 0 && flies(i) && (!o->kind || model_of(i, o->type, fresh));
+        u8 is = there && o->hp > 0 && flies(i, o) && (!o->kind || model_of(i, o->type, fresh));
         /* its wreck had to make room for another one, and the game still lets it fall: it does not get whole again */
         if (there && !o->hp && torn[i] >= 2u && o->type == last.object[i].type) is = 3;
         for (j = 0; j < PS2_WRECK_MOST; j++) if (wrecks[j].used && wrecks[j].slot == i && (!wrecks[j].waiting || !o->kind)) is = 2;
@@ -2680,6 +2750,9 @@ static u32 put_puff(ps2_wreck_puff *out, u32 n, u32 most, vec a, vec b, float ra
     return n + 1u;
 }
 
+/* Oil is thin: from far away it would be lost, so there it is drawn broader than it is. */
+static float broader(float away) { return 1.0f + 1.7f * ease(35.0f, 140.0f, away) + 1.0f * ease(140.0f, 420.0f, away); }
+
 /* The lines across the picture on which the links of a strand meet: halfway between the directions of both, and so
    long that both are as wide there. */
 static void cord(const vec *p, u32 many, float across[][2]) {
@@ -2800,10 +2873,12 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         float r;
         if (!p->used) continue;
         at = seen_at(cam, p->at);
-        r = p->r * ease(p->life, 0.6f * p->life, p->age);
+        r = p->r * ease(p->life, 0.6f * p->life, p->age) * (p->ran ? broader(at.z) : 1.0f);
         if (!IN_VIEW(at, 1.0f) || r * fine < 0.10f * at.z) continue;
         v = seen(cam, water ? p->speed : v3(p->speed.x - (float)me->speed[0], p->speed.y - (float)me->speed[1], p->speed.z - (float)me->speed[2]));
-        n = put_puff(list, n, most, at, more(at, v, water ? -1.0f / 50.0f : -1.0f / 1100.0f), r, r, 0.0f, 1.0f, p->age, p->seed | 1u, PS2_WRECK_OIL);
+        v = mul(v, water ? -1.0f / 50.0f : -1.0f / 1100.0f);
+        if (p->ran) v = more(v, seen(cam, unit(p->speed)), -2.4f * r * expf(-p->age / 0.35f));      /* what has just torn off is drawn out */
+        n = put_puff(list, n, most, at, add(at, v), r, r, 0.0f, 1.0f, p->age, p->seed | 1u, PS2_WRECK_OIL);
     }
     for (i = 0; i < SPARKS; i++) {
         const spark *p = &sparks[i];
@@ -2881,66 +2956,100 @@ u32 ps2_wreck_puffs(const ps2_cloud_camera *cam, double fine, ps2_wreck_puff *ou
         }
     }
     cords = n;
-    for (i = 0; i < STRANDS; i++) {
+    for (i = 0; i < STRANDS; i++) if (strands[i].used && strands[i].beads) {
         const strand *t = &strands[i];
         const wreck *w = &wrecks[t->wreck];
-        u32 first = n;
-        float far = 0.0f;
-        vec q[BEADS + 1], c[2 * BEADS + 1];
-        float r[BEADS + 1], thick[2 * BEADS + 1], across[2 * BEADS + 1][2];
-        double root[3];
-        const piece *p;
-        u32 links = 0, m;
-        int close, whole = 1;
-        if (!t->used || !t->beads) continue;
-        p = &w->pieces[root_of(w, t->piece)];
-        if (t->age < t->flow && w->used && !p->gone) {
+        const piece *p = &w->pieces[root_of(w, t->piece)];
+        const int comes = t->on && t->age < t->flow && w->used && !p->gone;
+        vec q[BEADS + 1];
+        float r[BEADS + 1], old[BEADS + 1];
+        u32 own[BEADS + 1], all = 0, a, b;          /* own: a number for each bead */
+        if (comes) {                                /* it has a foot */
+            double root[3];
             world_at(w, p, t->root, root);
             for (k = 0; k < 3; k++) root[k] += w->home[k];
-            q[links] = seen_at(cam, root);
-            r[links++] = 0.7f * t->r;
+            q[0] = seen_at(cam, root);
+            r[0] = 1.3f * t->r;
+            old[0] = 0.0f;
+            own[0] = (u32)(t->age / TICK + 1.5f);
+            all = 1;
         }
-        for (j = 0; j < t->beads; j++) {
-            const bead *b = &t->b[(t->head + BEADS - j) % BEADS];
-            const float old = (float)j / BEADS, thick_ = b->r * (1.0f - 0.65f * old);
-            const int lost = lot((int)(b->r * 1e6f), 3) < 1.8f * (old - 0.5f);
-            const vec at = seen_at(cam, b->at);
-            if (whole) {
-                q[links] = at;
-                r[links++] = lost ? 0.0f : thick_;
-                whole = !lost;
-            } else if (!lost && j + 1u < t->beads && IN_VIEW(at, 1.0f) && t->r * fine > 0.2f * at.z) {    /* the rest of it is a row of drops that get rounder */
-                const vec by = mul(sub(seen_at(cam, t->b[(t->head + BEADS - j - 1u) % BEADS].at), at), 0.8f * (1.1f - old));
-                n = put_puff(list, n, most, at, add(at, by), 1.25f * thick_, 1.25f * thick_, 0.0f, 1.0f, t->age, (u32)(b->r * 1e6f) | 1u, PS2_WRECK_OIL);
-                if (n > first) cord_far[first] = middle_far(&list[first]), first = n;
+        for (j = 0; j < t->beads; j++, all++) {
+            const bead *d = &t->b[(t->head + BEADS - j) % BEADS];
+            q[all] = seen_at(cam, d->at);
+            old[all] = t->age - d->born;
+            r[all] = thick_at(d, old[all]);
+            own[all] = (u32)(d->born / TICK + 0.5f);
+        }
+        for (a = 0; a < all; a = b) {               /* each piece that holds together is one cord */
+            vec u[BEADS + 3], c[4 * (BEADS + 3)], mid;
+            float h[BEADS + 3], thick[4 * (BEADS + 3)], across[4 * (BEADS + 3)][2], far = 0.0f, near, draws, wider;
+            u32 is[BEADS + 3], links = 0, first = n, parts, m;
+            for (; a < all && r[a] <= 0.0f; a++) {}
+            for (b = a; b < all && r[b] > 0.0f; b++) {}
+            if (a == b) break;
+            mid = mul(add(q[(a + b - 1u) / 2u], q[(a + b) / 2u]), 0.5f);
+            draws = a || !comes ? ease(0.25f, 0.60f, old[(a + b) / 2u]) : 0.0f;     /* it draws together, the longer the more */
+            wider = broader(mid.z);
+            if (b == a + 1u && (a || !comes)) {     /* that is as good as a drop */
+                const vec by = mul(sub(q[a ? a - 1u : 0u], q[b < all ? b : a]), (a && b < all ? 0.35f : 0.7f) * (1.0f - 0.4f * draws));
+                if (!IN_VIEW(mid, 1.0f) || r[a] * wider * fine < 0.10f * mid.z) continue;
+                n = put_puff(list, n, most, more(mid, by, 0.5f), more(mid, by, -0.5f), r[a] * wider, r[a] * wider, 0.0f, 1.0f, old[a], ((own[a] * 7u + i) << 1 & 1023u) | 1u, PS2_WRECK_OIL);
+                if (n > first) cord_far[first] = middle_far(&list[first]);
+                continue;
             }
-        }
-        for (j = m = 1; j < links; j++) {           /* where it lies in a heap one is enough for its width */
-            const float za = fmaxf(q[m - 1u].z, 0.3f), zb = fmaxf(q[j].z, 0.3f), x = q[j].x / zb - q[m - 1u].x / za, y = q[j].y / zb - q[m - 1u].y / za,
-                        broad = fmaxf(r[j], r[m - 1u]) / fminf(za, zb);
-            if (j + 1u < links && r[j] > 0.0f && x * x + y * y < 0.5f * broad * broad) continue;
-            q[m] = q[j];
-            r[m++] = r[j];
-        }
-        links = m;
-        close = t->far * fine > 8.0f * BEADS * fmaxf(q[0].z, q[links - 1u].z);
-        for (j = m = 0; j < links; j++) {           /* near enough to see it, it is a curve: two for each */
-            if (j && close) {
-                c[m] = add(mul(add(q[j - 1u], q[j]), 0.5625f), mul(add(q[j > 1u ? j - 2u : 0], q[j + 1u < links ? j + 1u : j]), -0.0625f));
-                thick[m++] = 0.5f * (r[j - 1u] + r[j]);
+            if (a || !comes) {                      /* both ends run out to a point */
+                u[links] = a ? mul(add(q[a - 1u], q[a]), 0.5f) : more(q[0], sub(q[0], q[1]), 0.5f);
+                is[links] = 0;
+                h[links++] = 0.0f;
             }
-            c[m] = q[j];
-            thick[m++] = r[j];
+            for (j = a; j < b; j++) {
+                u[links] = q[j];
+                is[links] = own[j];
+                h[links++] = r[j] * wider * (1.0f + 0.15f * draws);
+            }
+            u[links] = b < all ? mul(add(q[b - 1u], q[b]), 0.5f) : b > 1u ? more(q[b - 1u], sub(q[b - 1u], q[b - 2u]), 0.5f) : q[b - 1u];
+            is[links] = own[b - 1u] + 7u;
+            h[links++] = 0.0f;
+            for (j = 0; j < links; j++) u[j] = more(mid, sub(u[j], mid), 1.0f - 0.4f * draws);
+            for (j = m = 1; j < links; j++) {       /* where it lies in a heap one is enough for its width */
+                const float za = fmaxf(u[m - 1u].z, 0.3f), zb = fmaxf(u[j].z, 0.3f), x = u[j].x / zb - u[m - 1u].x / za, y = u[j].y / zb - u[m - 1u].y / za,
+                            broad = fmaxf(h[j], h[m - 1u]) / fminf(za, zb);
+                if (j + 1u < links && h[j] > 0.0f && x * x + y * y < 0.5f * broad * broad) continue;
+                u[m] = u[j];
+                is[m] = is[j];
+                h[m++] = h[j];
+            }
+            links = m;
+            {   const vec *e = &u[links - 1u];      /* how long a link is in the picture */
+                const float za = fmaxf(u[0].z, 1.0f), zb = fmaxf(e->z, 1.0f), x = e->x / zb - u[0].x / za, y = e->y / zb - u[0].y / za;
+                near = sqrtf(x * x + y * y) * (float)fine / (float)(links - 1u);
+            }
+            parts = near > 32.0f ? 4u : near > 16.0f ? 3u : near > 6.0f ? 2u : 1u;
+            for (j = m = 0; j < links; j++) {       /* near enough to see it, all of it is a curve, and nowhere quite as thick as beside it */
+                u32 g;
+                for (g = 1; j && g < parts; g++) {
+                    const float f = (float)g / parts, ff = f * f, fff = ff * f;
+                    const u32 j0 = j > 1u ? j - 2u : 0u, j3 = j + 1u < links ? j + 1u : j;
+                    const float f0 = -0.5f * f + ff - 0.5f * fff, f1 = 1.0f - 2.5f * ff + 1.5f * fff, f2 = 0.5f * f + 2.0f * ff - 1.5f * fff, f3 = -0.5f * ff + 0.5f * fff;
+                    c[m] = add(add(mul(u[j0], f0), mul(u[j - 1u], f1)), add(mul(u[j], f2), mul(u[j3], f3)));
+                    thick[m] = fmaxf(h[j0] * f0 + h[j - 1u] * f1 + h[j] * f2 + h[j3] * f3, 0.0f);
+                    thick[m] *= 1.0f + (0.8f * powf(lot((int)(is[j] * 12u + g * 12u / parts), (int)i), 3.0f) - 0.2f) * fminf(size_of(sub(c[m], c[m - 1u])) / (6.0f * thick[m] + 1e-6f), 1.0f);
+                    m++;
+                }
+                c[m] = u[j];
+                thick[m++] = h[j];
+            }
+            cord(c, m, across);
+            for (j = 0; j + 1u < m; j++) {
+                u32 last_;
+                if ((thick[j] <= 0.0f && thick[j + 1u] <= 0.0f) || !IN_VIEW(c[j], 3.0f) || t->r * fine < 0.2f * c[j].z) continue;
+                memcpy(&last_, &across[j + 1u][1], sizeof last_);
+                n = put_puff(list, n, most, c[j], c[j + 1u], thick[j], thick[j + 1u], across[j][0], across[j][1], across[j + 1u][0], last_, PS2_WRECK_STRAND);
+            }
+            for (j = first; j < n; j++) far += middle_far(&list[j]) / (float)(n - first);
+            for (j = first; j < n; j++) cord_far[j] = far;      /* all of it before or behind a flame, or it would look cut */
         }
-        cord(c, m, across);
-        for (j = 0; j + 1u < m; j++) {
-            u32 last_;
-            if ((thick[j] <= 0.0f && thick[j + 1u] <= 0.0f) || !IN_VIEW(c[j], 3.0f) || t->r * fine < 0.2f * c[j].z) continue;
-            memcpy(&last_, &across[j + 1u][1], sizeof last_);
-            n = put_puff(list, n, most, c[j], c[j + 1u], thick[j], thick[j + 1u], across[j][0], across[j][1], across[j + 1u][0], last_, PS2_WRECK_STRAND);
-        }
-        for (j = first; j < n; j++) far += middle_far(&list[j]) / (float)(n - first);
-        for (j = first; j < n; j++) cord_far[j] = far;          /* all of it before or behind a flame, or it would look cut */
     }
     /* the furthest first */
     for (i = 0; i < n; i++) {

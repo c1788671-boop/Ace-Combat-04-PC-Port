@@ -252,6 +252,60 @@ int main(void) {
         ws_hud(&st,v,2); assert(v[0].x==20.5f);
         gs_reg[GS_HUD]=0;
     }
+    /* What stands at a target, the point at 100.5, 200.5: the frame of an enemy is drawn anew, as wide on the screen as the
+       game has it and as high as it is wide, what is written around it makes room, all of this is a third nearer than the
+       target, and a friend's stays as it is. */
+    for(int wide=0;wide<2;wide++) {
+        const float by=wide ? 0.75f : 1.0f, green[3]={0,128,64}, red[3]={128,0,0}, blue[3]={32,32,128}, none[3]={0};
+        ps2_cfg.widescreen=wide; ps2_cfg.hud_layout=PS2_HUD_EDGES;
+        gs_reg[GS_HUD]=ps2_hud_write(&(ps2_hud_note){.x=0x7000+100*16,.y=0x7000+200*16,.still=0x8000,.size=PS2_HUD_SIZE,.target=1});
+        const struct { float x,y,w,h,s,t; const float *c; int a, drawn, hexagon; } part[]={
+            {92.5f,192.5f,16,16,140,176,green,64,1,0}, {92.5f,192.5f,16,16,140,194,green,64,-1,0},
+            {92.5f,192.5f,16,16,158,176,red,16,1,1}, {92.5f,192.5f,16,16,140,176,none,64,-1,0},
+            {92.5f,192.5f,16,16,140,176,blue,64,0,0}, {92.5f,192.5f,16,16,194,176,blue,64,0,0},
+            {110.5f,190.5f,8,8,0,0,green,64,0,0}, {82.5f,190.5f,8,8,0,0,red,64,0,0}, {96.5f,210.5f,8,8,0,0,green,64,0,0} };
+        for(unsigned i=0;i<sizeof part/sizeof *part;i++) {
+            static const int right[6]={0,1,1,0,0,1}, low[6]={0,0,1,0,1,1};
+            ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448; st.tme=st.fst=st.abe=1; st.alpha_b=2; st.alpha_d=1;
+            ps2_vk_vertex v[6]={{0}};
+            for(int k=0;k<6;k++) {
+                v[k].x=part[i].x+right[k]*part[i].w; v[k].y=part[i].y+low[k]*part[i].h; v[k].z=i&1?1:0.002f; v[k].q=1;
+                v[k].s=part[i].s+right[k]*part[i].w; v[k].t=part[i].t+low[k]*part[i].h;
+                v[k].r=part[i].c[0]; v[k].g=part[i].c[1]; v[k].b=part[i].c[2]; v[k].a=part[i].a; }
+            ws_hud(&st,v,6);
+            const float at=256.5f+(100.5f-256.5f)*by, wide_=v[2].x-v[0].x, high=v[2].y-v[0].y;
+            if(part[i].drawn<0) { for(int k=1;k<6;k++) assert(v[k].x==v[0].x && v[k].y==v[0].y); continue; }
+            assert(fabsf(v[0].z-(i&1?1:part[i].c==blue?0.002f:0.003f))<1e-6f);
+            if(part[i].drawn) {
+                const float half=7.5f*by*ps2_vk_game_aspect()*448/512;
+                assert(v[0].round_uv==PS2_VK_RUV_MARK && !!(v[0].clamp_u&PS2_VK_HEXAGON)==part[i].hexagon);
+                assert(fabsf((v[0].x+v[2].x)/2-at)<0.02f && fabsf((v[0].y+v[2].y)/2-200.5f)<0.02f);
+                assert(fabsf((v[0].clamp_u&0xffff)/256.0f-half)<0.01f && fabsf(half-8.75f)<0.01f && fabsf(v[0].clamp_v/256.0f-8.75f)<0.01f);
+                assert(fabsf(v[2].s-v[0].s-high)<0.01f && fabsf(v[2].t-v[0].t-high)<0.01f && high>2*8.75f+4);
+                assert(fabsf(wide_*ps2_vk_game_aspect()*448/512-high)<0.02f);
+                assert(st.alpha_a==0 && st.alpha_b==1 && st.alpha_c==0 && st.alpha_d==1 && v[0].a>100 && v[0].a<=128);
+                assert((v[0].r>v[0].g)==(part[i].c==red));
+                continue;
+            }
+            assert(!(v[0].round_uv&PS2_VK_RUV_MARK) && st.alpha_b==2 && fabsf(wide_-part[i].w*PS2_HUD_SIZE*by)<0.02f);
+            const float off=part[i].x+part[i].w/2-100.5f, under=part[i].y+part[i].h/2-200.5f;
+            const float aside=part[i].c==blue || off==0 ? 0 : (off>0?1:-1)*0.28f*7.5f*by, lower=part[i].c!=blue && under>7.5f ? 5*PS2_HUD_SIZE : 0;
+            assert(fabsf((v[0].x+v[2].x)/2-(at+off*PS2_HUD_SIZE*by+aside))<0.03f);
+            assert(fabsf((v[0].y+v[2].y)/2-(200.5f+under*PS2_HUD_SIZE+lower))<0.4f);
+        }
+        for(int bright=0;bright<2;bright++) {   /* a letter of its name gets two pixels of room on each side for its shadow, if it is light */
+            ps2_vk_state st={0}; st.fb_w=512; st.fb_h=448; st.tme=st.fst=st.abe=1; st.alpha_b=2; st.alpha_c=bright?0:2; st.alpha_d=1; st.alpha_fix=128;
+            ps2_vk_vertex v[6]={{0}};
+            for(int k=0;k<6;k++) {
+                const int right=k==1||k==2||k==5, low=k==2||k==4||k==5;
+                v[k].x=110.5f+8*right; v[k].y=190.5f+8*low; v[k].z=1; v[k].q=1; v[k].s=40+8*right; v[k].t=24+8*low; v[k].g=128; v[k].a=64; v[k].round_uv=PS2_VK_RUV_CLAMP; }
+            ws_hud(&st,v,6);
+            const float dx=v[2].x-v[0].x, dy=v[2].y-v[0].y, room=bright?4:0;
+            assert(st.alpha_fix==(bright?PS2_VK_LABEL_FIX:128u) && fabsf(dx-room-8*PS2_HUD_SIZE*by)<0.02f && fabsf(dy-room-8*PS2_HUD_SIZE)<0.8f);
+            assert(fabsf((v[2].s-v[0].s)/dx-8/(8*PS2_HUD_SIZE*by))<0.02f && fabsf((v[0].s+v[2].s)/2-44)<0.01f && fabsf((v[2].t-v[0].t)/dy-1/PS2_HUD_SIZE)<0.02f);
+        }
+        gs_reg[GS_HUD]=0;
+    }
     /* The pause menu and what opens from it are marked as a window: one thing in the middle, though the last letters
        of CANCEL stand where the weapons do, the border of their box as well, and the red bar at ON or OFF is as
        large as a mark at a target.  Recorded places. */

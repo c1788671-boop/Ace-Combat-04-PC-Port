@@ -9,7 +9,7 @@ layout(set = 1, binding = 0) uniform sampler3D noise;
 layout(set = 3, binding = 0) uniform sampler2D map;
 layout(set = 4, binding = 0) uniform sampler2D scene;
 layout(set = 5, binding = 0) uniform sampler2D plain;   // when there are meteors in the sky: the sky without them
-layout(push_constant) uniform PC { vec4 game; } pc;     // xy: size of the picture in the game's pixels; z: 1 when there are meteors in the sky
+layout(push_constant) uniform PC { vec4 game; } pc;     // xy: size of the target in the game's pixels; z: 1 when there are meteors in the sky
 #include "cloud_body.glsl"
 #include "sky.glsl"
 
@@ -40,12 +40,12 @@ float meteor() {
 // other at a time, both of them sky: so whatever gets evenly brighter towards one side stays as it is.  w: how many of them there are.
 vec4 sky_about(vec2 xy) {
     vec4 sum = vec4(0.0);
-    // not the outermost dots, which are not always sky; and in split screen half of the picture is another player's
-    float wide = min(cloud.lens.z, pc.game.x - cloud.lens.z) - 6.0;
+    // not the outermost dots, which are not always sky.  The picture is only a part of its target, and in split screen half of it is another player's
+    vec2 wide = min(cloud.lens.zw, pc.game.xy - cloud.lens.zw) - 6.0;
     for (int k = 0; k < 10; k++) {
         float far = 0.012 * exp2(0.36 * float(k)), turn = 2.4 * float(k);
         vec2 off = far * vec2(cos(turn), sin(turn)) * cloud.lens.xy, a = xy + off, b = xy - off;
-        bool sky = max(abs(a.x - cloud.lens.z), abs(b.x - cloud.lens.z)) < wide && min(a.y, b.y) > 6.0 && max(a.y, b.y) < pc.game.y - 6.0;
+        bool sky = all(lessThan(max(abs(a - cloud.lens.zw), abs(b - cloud.lens.zw)), wide));
         a /= pc.game.xy;
         b /= pc.game.xy;
         vec4 there = max(textureGather(depth, a), textureGather(depth, b));     // and nothing right beside them
@@ -84,7 +84,7 @@ void main() {
         float folds = mix(0.5, wisps, fine);
         float close = 1.0 - smoothstep(20.0, 450.0, far);
         float over = 0.0, before = 0.0, shift = fract(turn + 0.618034 * float(k));
-        for (int s = 0; s < 5; s++) {                   // what stands between here and the sun
+        for (int s = 0; s < 5 && !of_ice; s++) {        // what stands between here and the sun
             float on = 45.0 * (pow(1.8, float(s + 1)) - 1.0);
             over += density(p + cloud.sun.xyz * mix(before, on, shift), 0.0, part) * (on - before);
             before = on;
@@ -94,13 +94,21 @@ void main() {
         // thin veils have not enough in them to throw as much light back as a thick cloud
         float sun = (0.60 * exp(-over) + 0.40 * exp(-0.20 * over)) * (1.0 - 0.45 * exp(-2.0 * over)) * (1.0 - 0.45 * close) * glow;
         float bright = (0.24 + 0.20 * high) * (0.70 + 0.6 * folds) + 0.88 * sun * (0.80 + 0.4 * folds);
+        if (cloud.shade.w > 0.0) {      // from below a closed sky is bright where it is thin, and dark where it is thick
+            vec2 much = cover(p, part);
+            bright += cloud.shade.w * (1.5 - 1.1 * much.r * (0.3 + 0.7 * much.g)) * (1.0 - high) * (0.70 + 0.6 * folds);
+        }
         vec3 c = mix(cloud.shade.rgb, cloud.lit.rgb, bright);
+        // ice is so thin that the sun lights all of it
+        if (of_ice) c = 0.45 * cloud.shade.rgb + (0.30 + 0.45 * phase(toward, 0.1)) * (0.4 + 0.6 * exp(-0.4 * d * THICK * (cloud.layer.x + cloud.layer.y - p.z) / max(cloud.sun.z, 0.05))) * cloud.lit.rgb;
         float left = exp(-d * THICK * part);
         float seen = exp(-pow(far / cloud.fog.w, 1.4));     // the haze between here and there
         light += through * (1.0 - left) * c * seen;
         haze += through * (1.0 - left) * (1.0 - seen);
         through *= left;
     }
+    // the glow around the sun: light that is bounced only a little aside has the same way through it, wherever that happens
+    if (of_ice) light += 0.075 * phase(toward, 0.75) * -log(through) * through * (1.0 - haze / max(1.0 - through, 1e-4)) * cloud.lit.rgb;
     if (through < 0.015) { light /= 1.0 - through; haze /= 1.0 - through; through = 0.0; }
     if (z <= cloud.depth.z) {
         // Before the sky the haze is the sky itself.  But a cloud hides the meteors in it: there it is the sky without them.

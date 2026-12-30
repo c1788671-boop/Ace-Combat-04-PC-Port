@@ -14,6 +14,7 @@ layout(push_constant) uniform PC {
     float clouded;  // 1: `cover` holds clouds
     float left;     // where this player's half of a split screen begins (uv), otherwise 0
     float shaded;   // 1: contact.frag was here, but not in the cockpit, which is drawn later
+    float smoked;   // 1: puff.frag was here
 } pc;
 #include "sea.glsl"
 
@@ -87,9 +88,10 @@ vec3 developed(vec3 c, float deep) {
 
 // The game's wings are as thin as paper.  A real one has round edges, and there a thin line shines in the light from all
 // around: without it a dark aircraft is lost in front of the haze over the sea.  seen: how much of it no cloud hides.
+// The black smoke of a wreck hides it too: there it is as dark behind the edge as before it.
 vec3 on_edges(vec3 c, vec2 uv, float z, float seen) {
     float q = nearness(z);
-    if (z <= SKY || q > 0.04 || q < 0.003) return c;        // between the cockpit and 70 metres
+    if (z <= SKY || q > 0.04 || q < 0.003 || is_tree(z)) return c;      // between the cockpit and 70 metres
     vec2 wide = 0.4 * sea.view.z * vec2(1.0, pc.area.z) / vec2(textureSize(depth, 0)), to = vec2(0.0);
     vec2 first = vec2(pc.left, 0.0) + (floor(0.875 * sea.view.z) + 0.5) / vec2(textureSize(depth, 0));      // the ground right before the camera leaves those before open
     float open = 0.0;
@@ -102,6 +104,11 @@ vec3 on_edges(vec3 c, vec2 uv, float z, float seen) {
     }
     seen *= smoothstep(0.5, 3.0, open) * length(to) / max(open, 1e-3);
     if (seen <= 0.0) return c;
+    if (pc.smoked > 0.0) {
+        vec2 off = 3.0 * wide * normalize(to);
+        float out_ = dot(textureLod(scene, clamp(uv + off, first, pc.area.xy), 0.0).rgb, LUMA), in_ = dot(textureLod(scene, clamp(uv - off, first, pc.area.xy), 0.0).rgb, LUMA);
+        seen *= smoothstep(0.02, 0.08, abs(out_ - in_) + 1.5 * max(out_ - 0.12, 0.0));
+    }
     vec3 n = normalize(vec3(normalize(to), -0.7)), p = vec3((gl_FragCoord.xy / sea.view.z - sea.l_lens.zw) * sea.l_lens.xy, 1.0) / (4.92 * q);
     float sun = max(dot(n, sea.sun.xyz), 0.0) * (0.42 + 0.58 * past_clouds(out_there(p), 60.0)), up = dot(reflect(vec3(0.0, 0.0, 1.0), n), sea.up.xyz);
     vec3 light = sea.sunlight.rgb * sun + mix(sea.below.rgb, sea.above.rgb, 0.5 + 0.5 * dot(n, sea.up.xyz));
@@ -131,8 +138,9 @@ void main() {
     if (sea.g_rain.w > 0.0) c = max(c + rain_air(uv, here.rgb), 0.0);
     c = min(c * (1.0 - water.x) + water.yzw, 1.0);
     // clouds, waves and folds in the ground stand out from what is around them
+    // (but clouds that close the sky are bright enough beside a dark mountain)
     float y = dot(here.rgb, LUMA), about = around(uv, nearness(z), y);
-    c *= 1.0 + LOCAL * clamp((y - about) / max(about, 0.15), -0.15, 0.4);
+    c *= 1.0 + LOCAL * clamp((y - about) / max(about, 0.15), -0.15, mix(0.4, 0.1, (1.0 - cloud.a) * sea.l_shady.w));
     vec3 halo = vec3(0.0);
     for (int i = 1; i <= 5; i++) {
         vec3 b = blurred(uv, float(i));

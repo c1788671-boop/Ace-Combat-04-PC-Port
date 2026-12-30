@@ -3,67 +3,98 @@
 #include <math.h>
 #include <string.h>
 
-static double apart(const float *a, const float *b) {
-    double x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
-    return sqrt(x * x + y * y + z * z);
-}
+#define UNITS 4.92              /* game units in a metre */
+#define EFFECTS 0x4106B4u       /* a pointer to all of the game's effects */
+#define RECORDS 0x22C30u        /* so far on from there: 8 afterburners of 64 bytes, then a bit for each that is in use */
+#define KINDS 0x2B8530u         /* a pointer to what they are like, 48 bytes for each type of aircraft */
+#define FULL 491.0              /* what the last four strengths of one add up to at full power */
 
-static double middle(double *v, u32 n) {
+static u32 word_at(const u8 *p) { u32 v; memcpy(&v, p, 4); return v; }
+static float float_at(const u8 *p) { float v; memcpy(&v, p, 4); return v; }
+
+/* func_001E43D8 fills a record, func_001E45C8 moves it on by a step, func_001E4798 draws it. */
+void ps2_flame_read(const u8 *ram, ps2_flame_world *w) {
+    const u32 effects = ram ? word_at(ram + EFFECTS) : 0u, kinds = ram ? word_at(ram + KINDS) : 0u;
     u32 i, k;
-    for (i = 1; i < n; i++) for (k = i; k && v[k] < v[k - 1]; k--) {
-        double t = v[k];
-        v[k] = v[k - 1];
-        v[k - 1] = t;
+    memset(w, 0, sizeof *w);
+    if (effects < 0x100000u || effects > 0x1F00000u || kinds < 0x100000u || kinds > 0x1FF0000u) return;
+    for (i = 0; i < PS2_FLAME_MOST; i++) {
+        const u8 *r = ram + effects + RECORDS + 64u * i, *kind = ram + kinds + 48u * r[0x38];
+        const float far = float_at(kind + 0x0C), half = float_at(kind + 0x14);
+        ps2_flame_engine *e = &w->engine[i];
+        float v[7];
+        double all = 0.0, ca, sa, cb, sb, cc, sc;
+        if (!(word_at(ram + effects + RECORDS + 64u * PS2_FLAME_MOST) >> i & 1u) || kind[0x10] || !(far >= 1.0f && far < 32.0f) || !(half > 0.1f && half < 20.0f)) continue;
+        for (k = 0; k < 7u; k++) v[k] = float_at(r + 4u * k);
+        for (k = 0; k < 7u; k++) if (!isfinite(v[k]) || fabsf(v[k]) > 4e6f) break;
+        if (k < 7u) continue;
+        e->puffs = (u32)far;
+        e->type = r[0x38];
+        e->at[0] = v[0] / UNITS;        /* the game has x east, y down, z north */
+        e->at[1] = v[2] / UNITS;
+        e->at[2] = -v[1] / UNITS;
+        ca = cos(v[4]); sa = sin(v[4]); cb = cos(v[5]); sb = sin(v[5]); cc = cos(v[6]); sc = sin(v[6]);
+        e->back[0] = -sb * ca; e->back[1] = -cb * ca; e->back[2] = -sa;
+        e->side[0] = cb * cc + sb * sa * sc; e->side[1] = -sb * cc + cb * sa * sc; e->side[2] = -ca * sc;
+        e->half = half;
+        e->step = far / 3.0f;
+        for (k = 0; k < 4u; k++) all += (s32)word_at(r + 0x28 + 4u * k);
+        e->strength = (float)fmin(fmax(kind[3] / 96.0 * all / FULL, 0.0), 1.0);
+        e->glow = fminf(float_at(r + 0x24) * float_at(r + 0x24), 1.0f);
     }
-    return v[n / 2];
 }
 
-u32 ps2_flame_find(const ps2_flame_sprite *disc, u32 discs, const ps2_flame_sprite *puff, u32 puffs,
-                   double slack, ps2_flame *out, u8 *used, u32 *from) {
-    /* how strong each of the seven is with the engine at full power; on the F-4E they are a third stronger */
-    static const double full[PS2_FLAME_PUFFS] = { 0.361, 0.263, 0.234, 0.184, 0.163, 0.090, 0.076 };
-    u32 i, k, n = 0;
-    memset(used, 0, puffs);
-    for (i = 0; i < discs && n < PS2_FLAME_MOST; i++) {
-        ps2_flame *f = &out[n];
-        double near = 1e30, step[3], size, strong[PS2_FLAME_PUFFS], loose = slack * disc[i].at[2];
-        u32 first = puffs, found = 0;
-        int c;
-        for (k = 0; k < puffs; k++) {
-            double d = apart(puff[k].at, disc[i].at);
-            if (!used[k] && d > 0.01 && d < near) { near = d; first = k; }
+void ps2_flame_between(const ps2_flame_world *a, const ps2_flame_world *b, double t, ps2_flame_world *w) {
+    u32 i;
+    int j, k;
+    *w = *a;
+    for (i = 0; i < PS2_FLAME_MOST; i++) {
+        ps2_flame_engine *e = &w->engine[i];
+        const ps2_flame_engine *to = &b->engine[i];
+        if (!e->puffs || !to->puffs || e->type != to->type) continue;
+        for (j = 0; j < 3; j++) {
+            double *from = j == 0 ? e->at : j == 1 ? e->back : e->side, len = 1.0;
+            const double *on = j == 0 ? to->at : j == 1 ? to->back : to->side;
+            for (k = 0; k < 3; k++) from[k] += t * (on[k] - from[k]);
+            if (j) len = sqrt(from[0] * from[0] + from[1] * from[1] + from[2] * from[2]);
+            for (k = 0; k < 3; k++) from[k] /= fmax(len, 1e-9);
         }
-        if (first == puffs || near > 4.0 * disc[i].half + loose) continue;
-        for (c = 0; c < 3; c++) step[c] = puff[first].at[c] - disc[i].at[c];
-        for (c = 0; c < PS2_FLAME_PUFFS; c++) {     /* the others follow it at the same distance */
-            float want[3] = { (float)(disc[i].at[0] + (c + 1) * step[0]), (float)(disc[i].at[1] + (c + 1) * step[1]),
-                              (float)(disc[i].at[2] + (c + 1) * step[2]) };
-            double best = 0.35 * near + loose;
-            u32 it = puffs;
-            for (k = 0; k < puffs; k++) {
-                double d = apart(puff[k].at, want);
-                if (!used[k] && d < best) { best = d; it = k; }
-            }
-            if (it == puffs) break;
-            used[it] = 1;
-            strong[found++] = puff[it].alpha / full[c];
-            step[0] = (puff[it].at[0] - disc[i].at[0]) / (c + 1);       /* better known the further it is */
-            step[1] = (puff[it].at[1] - disc[i].at[1]) / (c + 1);
-            step[2] = (puff[it].at[2] - disc[i].at[2]) / (c + 1);
-        }
-        size = sqrt(step[0] * step[0] + step[1] * step[1] + step[2] * step[2]);
-        for (c = 0; c < 3; c++) {
-            f->at[c] = disc[i].at[c];
-            f->along[c] = (float)(step[c] / fmax(size, 1e-6));
-        }
-        f->radius = 1.06f * disc[i].half;       /* the disc fills the nozzle */
-        f->lip = (float)(1.29 * size);
-        f->strength = (float)fmin(middle(strong, found), 1.0);
-        f->glow = disc[i].alpha;
-        f->high = f->tip = f->side[0] = f->side[1] = f->side[2] = 0.0f;
-        from[n++] = i;
+        e->strength += (float)t * (to->strength - e->strength);
+        e->glow += (float)t * (to->glow - e->glow);
     }
-    return n;
+}
+
+int ps2_flame_seen(const ps2_flame_engine *e, const ps2_cloud_camera *cam, ps2_flame *f) {
+    int i, k;
+    if (!e->puffs || !cam->ok) return 0;
+    for (k = 0; k < 3; k++) {
+        const double *axis = k == 0 ? cam->right : k == 1 ? cam->down : cam->ahead;
+        double at = 0.0, along = 0.0, side = 0.0;
+        for (i = 0; i < 3; i++) {
+            at += axis[i] * (e->at[i] - cam->at[i]) * UNITS;
+            along += axis[i] * e->back[i];
+            side += axis[i] * e->side[i];
+        }
+        f->at[k] = (float)at;
+        f->along[k] = (float)along;
+        f->side[k] = (float)side;
+    }
+    f->radius = 1.06f * e->half;        /* the disc fills the nozzle */
+    f->lip = 1.29f * e->step;
+    f->strength = e->strength;
+    f->glow = e->glow;
+    f->high = f->tip = 0.0f;
+    return 1;
+}
+
+int ps2_flame_sprite(const ps2_flame_engine *e, const ps2_flame *f, const float at[3], int disc, double slack) {
+    double d[3], back = 0.0, off = 0.0;
+    int k, n;
+    for (k = 0; k < 3; k++) back += (d[k] = at[k] - f->at[k]) * f->along[k];
+    n = disc ? 0 : (int)floor(back / e->step + 0.5);
+    if (!disc && (n < 1 || n > (int)e->puffs)) return -1;
+    for (k = 0; k < 3; k++) off += (d[k] - n * e->step * f->along[k]) * (d[k] - n * e->step * f->along[k]);
+    return sqrt(off) < 0.35 * e->step + slack * fabs(f->at[2]) ? n : -1;
 }
 
 int ps2_flame_nozzle(ps2_flame *f, const float (*at)[3], u32 n, double slack) {

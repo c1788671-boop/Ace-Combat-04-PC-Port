@@ -20,6 +20,14 @@ static float at(const float *high, int x, int z) {      /* the outermost ones go
     return high[z * SIDE + x];
 }
 
+float ps2_light_closed(const ps2_light_scene *s) {
+    const float t = within(2.0f * s->cover - 1.0f, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+/* How much of the sun a thick cloud holds back.  In dim light shadows are faint. */
+static float held_back(const ps2_light_scene *s) { return 0.9f * (0.4f + 0.6f * within(grey(s->sun), 0.0f, 1.0f)); }
+
 float ps2_light_bright(const float *bright) {
     double sum = 0.0;
     int i, n = 0;
@@ -87,18 +95,35 @@ void ps2_light_clouds(const ps2_light_scene *s, float lit[3], float dark[3]) {
     }
 }
 
+float ps2_light_through(const ps2_light_scene *s, const float lit[3], const float dark[3]) {
+    const float sky = 0.5f * (grey(s->horizon) + grey(s->high)), apart = most(grey(lit) - grey(dark), 0.02f);
+    return ps2_light_closed(s) * within((sky - grey(dark)) / apart - 0.4f, 0.0f, 0.6f);        /* they are as bright as 0.4 of the way without */
+}
+
+void ps2_light_ice(const ps2_light_scene *s, float lit[3], float dark[3]) {
+    int k;
+    for (k = 0; k < 3; k++) {
+        dark[k] = within(0.5f * (s->horizon[k] + s->high[k]), 0.02f, 1.0f);
+        lit[k] = 0.9f * s->sun[k] + 0.3f * dark[k];
+    }
+    {
+        const float over = most(most(lit[0], lit[1]), most(lit[2], 0.95f)) / 0.95f;     /* its colour stays as it is */
+        for (k = 0; k < 3; k++) lit[k] /= over;
+    }
+}
+
 void ps2_light_glow(const ps2_light_scene *s, float glow[4]) {
     memcpy(glow, s->sun, sizeof s->sun);
     glow[3] = within(grey(s->sun), 0.0f, 1.0f);
 }
 
 void ps2_light_craft(const ps2_light_scene *s, float sun[3], float above[3], float below[3]) {
-    const float day = within(grey(s->sun), 0.0f, 1.0f);
+    const float day = within(grey(s->sun), 0.0f, 1.0f), lost = 0.58f * held_back(s) * ps2_light_closed(s);      /* 0.58: craft_shade in gs.frag */
     int k;
     for (k = 0; k < 3; k++) {
         sun[k] *= 1.0f - 0.4f * day;
-        above[k] *= 1.0f + 0.35f * day;
-        below[k] *= 1.0f + 0.25f * day;
+        above[k] = above[k] * (1.0f + 0.35f * day) + 0.7f * lost * sun[k];
+        below[k] = below[k] * (1.0f + 0.25f * day) + 0.3f * lost * sun[k];
     }
 }
 
@@ -134,7 +159,7 @@ void ps2_light_view(const ps2_light_scene *s, const ps2_cloud_camera *cam, const
         u->cast[0] = (float)(x - floor(x));
         u->cast[1] = (float)(y - floor(y));
         u->cast[2] = (float)(1.0 / WIDE);
-        u->cast[3] = (layer->any ? 0.9f : 0.5f) * (0.4f + 0.6f * within(grey(s->sun), 0.0f, 1.0f));     /* in dim light shadows are faint */
+        u->cast[3] = layer->any ? held_back(s) : held_back(s) * 5.0f / 9.0f;
         u->to[3] = layer->any ? 1.0f : 0.0f;
         u->slant[0] = s->way[0] / high;
         u->slant[1] = s->way[1] / high;
@@ -158,6 +183,14 @@ void ps2_light_view(const ps2_light_scene *s, const ps2_cloud_camera *cam, const
     for (k = 0; k < 3; k++) {
         u->sunny[k] = sun[k] / both;
         u->shady[k] = sky[k] / both;
+    }
+    if (layer && layer->any) {
+        const float lost = ps2_light_closed(s) * s->cover * u->cast[3];
+        for (k = 0; k < 3; k++) {
+            u->shady[k] += lost * u->sunny[k];
+            u->sunny[k] *= 1.0f - 0.5f * lost;          /* so that where it breaks through is not dazzling */
+        }
+        u->shady[3] = ps2_light_closed(s);
     }
     part = s->land > 0.0f ? within(sqrtf(0.42f / s->land), 0.85f, 1.35f) : 1.2f;
     u->sunny[3] = 1.0f + (part * part - 1.0f) * day;

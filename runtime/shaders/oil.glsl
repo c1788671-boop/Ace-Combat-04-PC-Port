@@ -63,7 +63,7 @@ float oil_drops(vec2 p, float wide, float much, int number, float seconds) {
         float long_ = mix(0.026, 0.080, g.x * g.x), thick = long_ * (k.z < 0.22 ? 0.55 : mix(0.15, 0.30, g.y)) * life.x * (1.0 - 0.4 * life.z), u = q.x / (long_ * (1.0 + (q.x < 0.0 ? 6.0 : 0.5) * life.z));
         if (abs(u) >= 1.3) continue;
         float in_ = 1.0 - u * u;
-        best = max(best, thick * (in_ > 0.0 ? in_ * (1.0 - 0.45 * u * (g.z - 0.3)) : 2.0 * in_) - abs(q.y));
+        best = max(best, thick * (in_ > 0.0 ? (k.z < 0.22 ? sqrt(in_) : in_) * (1.0 - 0.45 * u * (g.z - 0.3)) : 2.0 * in_) - abs(q.y));
     }
     return best;
 }

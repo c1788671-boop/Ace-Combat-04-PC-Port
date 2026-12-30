@@ -1,4 +1,4 @@
-"""Checks how the afterburners are found among the game's sprites. No game data needed."""
+"""Checks where the afterburners are, by the game's records of them. No game data needed."""
 from pathlib import Path
 import re
 import subprocess

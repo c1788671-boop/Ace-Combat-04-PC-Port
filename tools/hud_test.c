@@ -86,9 +86,12 @@ static int walk(u32 which, drawn *d, int *open) {
 }
 
 static void sums(void) {
-    ps2_hud_note n = { 0x7100 + 0x140, 0x7480, 0x7100, PS2_HUD_SIZE, 0 }, m;
+    ps2_hud_note n = { .x = 0x7100 + 0x140, .y = 0x7480, .still = 0x7100, .size = PS2_HUD_SIZE }, m;
     float s[2], o[2], q[4][2], p[2];
-    CHECK(ps2_hud_read(ps2_hud_write(&n), &m) && m.x == n.x && m.y == n.y && m.still == n.still && near(m.size, n.size) && !m.placed, "a note is read as it was written");
+    CHECK(ps2_hud_read(ps2_hud_write(&n), &m) && m.x == n.x && m.y == n.y && m.still == n.still && near(m.size, n.size) && !m.placed && !m.target, "a note is read as it was written");
+    n.target = 1;
+    CHECK(ps2_hud_read(ps2_hud_write(&n), &m) && m.x == n.x && m.y == n.y && m.still == n.still && near(m.size, n.size) && !m.placed && m.target, "and so is one at a target");
+    n.target = 0;
     CHECK(!ps2_hud_read(0, &m) && !ps2_hud_read(0x0123456789ABCDEFull, &m), "anything else is none");
     /* GS offset 0x7000: the point is at pixel 36.5, 72.5 of the frame, the picture's edge at 16.5 */
     ps2_hud_fit(&n, 1792, 1792, 1, s, o);
@@ -162,6 +165,7 @@ static void lists(void) {
     n = walk(0, d, &open);
     CHECK(n == 5 && !open && !d[0].noted && d[1].n.x == 0x7654 && d[1].n.y == 0x7321 && d[2].n.x == 0x7654 && d[3].n.x == 0x8111 && d[3].n.y == 0x8222, "everything beside a target shrinks around it");
     CHECK(!d[3].n.placed && d[4].noted && d[4].n.placed, "a line between two points of the world stays");
+    CHECK(d[1].n.target && d[2].n.target && d[3].n.target && !d[4].n.target, "a target is not marked as one, or something else is");
 
     fresh();                            /* the ladder: a step close to the nose, its number, a step far above */
     c.r[6].ud[0] = SHARED; wf(SHARED + 0x18, 0);

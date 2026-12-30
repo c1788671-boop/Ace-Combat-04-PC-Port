@@ -3881,6 +3881,58 @@ static int ws_backdrop_triangle(const ps2_vk_state *st, const ps2_vk_vertex *v, 
     return 0;
 }
 
+/* func_00165AB8 draws a frame around everything that may be aimed at: 16 x 16 dots out of the display's font, in two layers one over the
+   other, a square for what flies and a hexagon for what stands on the ground.  They are half as strong as they could be, a quarter from
+   1665 m on and an eighth from 3330 m on, and they are light, which is lost in front of a cloud.  gs.frag draws those of enemies itself:
+   nearly as bright from far away as from close by, with a dark edge, and as large as the game has them, since a small one is hard to see.
+   What is written around it makes room.  As it is as far away as its target, the ground before that would hide the lower half of it: so
+   all of this is taken for a third nearer, and only a mountain that stands farther before the target hides it.
+   Those of friends stay as they are.  Returns 0 if this is something else, which goes on as usual. */
+static int enemy_mark(ps2_vk_state *st, ps2_vk_vertex *v, const ps2_hud_note *note, const float scale[2], const float move[2]) {
+    const float s = 0.5f * (v[0].s + v[2].s) - 140.0f, t = 0.5f * (v[0].t + v[2].t) - 176.0f, squeeze = scale[0] / note->size;
+    const float row = ps2_vk_game_aspect() * (float)st->fb_h / (float)st->fb_w;         /* rows that a column is wide */
+    const float half[2] = { 7.5f * squeeze * row, 8.75f }, around = 3.0f, nearer = 1.5f;        /* rows; as high as it is wide */
+    const int frame = fabsf(v[2].s - v[0].s - 16.0f) < 0.6f && fabsf(v[2].t - v[0].t - 16.0f) < 0.6f && s > 0.0f && s < 72.0f && t > 0.0f && t < 36.0f;
+    const float at[2] = { 0.5f * (v[0].x + v[2].x) * scale[0] + move[0], 0.5f * (v[0].y + v[2].y) * scale[1] + move[1] };
+    const float from[2] = { (float)note->x / 16.0f - (float)(xyoff_reg() & 0xFFFFull) / 16.0f + 0.5f,
+                            (float)note->y / 16.0f - (float)(xyoff_reg() >> 32 & 0xFFFFull) / 16.0f + 0.5f };
+    const float left = v[0].x, top = v[0].y;
+    const int red = v[0].r > v[0].g;
+    if (!st->tme || (v[0].b > v[0].g && v[0].b > v[0].r)) return 0;
+    if (frame ? s < 36.0f : 1) for (int k = 0; k < 6; k++) if (v[k].z < 0.99999f) v[k].z = fminf(v[k].z * nearer, 0.9999f);
+    if (!frame) {
+        const float off[2] = { 0.5f * (v[0].x + v[2].x) - from[0], 0.5f * (v[0].y + v[2].y) - from[1] };
+        const float aside = (1.0f - note->size) * 7.5f / note->size, over = ceilf((half[1] - note->size * 7.5f) / note->size);
+        if (fabsf(off[1]) > 7.5f) for (int k = 0; k < 6; k++) v[k].y += off[1] > 0.0f ? over : -over;        /* a line above or below it */
+        else if (fabsf(off[0]) > 7.0f) for (int k = 0; k < 6; k++) v[k].x += off[0] > 0.0f ? aside : -aside;
+        if (st->abe && st->alpha_c == 0) st->alpha_fix = PS2_VK_LABEL_FIX;
+        return 0;
+    }
+    if (s > 36.0f) return 0;                    /* two more, which the game has for friends and for what must not be hit */
+    if (t > 18.0f || !(v[0].r + v[0].g + v[0].b > 0.0f)) {      /* the second layer, or it blinks */
+        for (int k = 1; k < 6; k++) v[k] = v[0];
+        return 1;
+    }
+    for (int k = 0; k < 6; k++) {
+        v[k].s = v[k].x == left ? -half[0] - around : half[0] + around;
+        v[k].t = v[k].y == top ? -half[1] - around : half[1] + around;
+        v[k].x = at[0] + v[k].s / row;
+        v[k].y = at[1] + v[k].t;
+        v[k].q = 1.0f;
+        v[k].round_uv = PS2_VK_RUV_MARK;
+        v[k].clamp_u = (u32)lrintf(half[0] * 256.0f) | (s > 18.0f ? PS2_VK_HEXAGON : 0u);
+        v[k].clamp_v = (u32)lrintf(half[1] * 256.0f);
+        v[k].r = red ? 255.0f : 140.0f;
+        v[k].g = red ? 75.0f : 255.0f;
+        v[k].b = red ? 65.0f : 185.0f;
+        v[k].a = v[k].a >= 64.0f ? 128.0f : v[k].a >= 32.0f ? 118.0f : 109.0f;
+    }
+    st->alpha_a = st->alpha_c = 0;              /* laid over the picture */
+    st->alpha_b = st->alpha_d = 1;
+    st->alpha_fix = PS2_VK_MARK_FIX;
+    return 1;
+}
+
 /* What ps2_hle_hud.c has left a note about: the flight HUD.  Nothing about it has to be guessed
    from where it is drawn, as ws_hud() does with everything else. */
 static int hud_part(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
@@ -3892,6 +3944,10 @@ static int hud_part(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
     ps2_hud_fit(&note, (float)(off & 0xFFFFull) / 16.0f, (float)((off >> 32) & 0xFFFFull) / 16.0f,
                 ps2_cfg.widescreen && ps2_cfg.hud_layout != PS2_HUD_STRETCHED && aspect > 1.34f ? (4.0f / 3.0f) / aspect : 1.0f,
                 scale, move);
+    if (n == 6 && note.target && enemy_mark(st, v, &note, scale, move)) {
+        gs_stat_hud++;
+        return 1;
+    }
     if (n == 6 && !note.placed) {
         /* Its columns lie on the game's pixels by now, its rows are put there when it is drawn
            (snap_sprite_rows): that has to happen before it shrinks. */
@@ -3910,6 +3966,18 @@ static int hud_part(ps2_vk_state *st, ps2_vk_vertex *v, int n) {
     for (int k = 0; k < n; k++) {
         v[k].x = v[k].x * scale[0] + move[0];
         v[k].y = v[k].y * scale[1] + move[1];
+    }
+    if (st->alpha_fix == PS2_VK_LABEL_FIX && n == 6 && (v[0].round_uv & PS2_VK_RUV_CLAMP) && v[2].x > v[0].x && v[2].y > v[0].y) {
+        /* two pixels more on each side, for its shadow; gs.frag leaves empty what lies beside the letter's own texels */
+        const float x = 0.5f * (v[0].x + v[2].x), y = 0.5f * (v[0].y + v[2].y);
+        const float ds = (v[2].s - v[0].s) / (v[2].x - v[0].x), dt = (v[2].t - v[0].t) / (v[2].y - v[0].y);
+        for (int k = 0; k < n; k++) {
+            const float right = v[k].x > x ? 2.0f : -2.0f, low = v[k].y > y ? 2.0f : -2.0f;
+            v[k].x += right;
+            v[k].s += right * ds;
+            v[k].y += low;
+            v[k].t += low * dt;
+        }
     }
     gs_stat_hud++;
     return 1;

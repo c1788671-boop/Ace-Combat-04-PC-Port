@@ -35,14 +35,24 @@ typedef struct {
     u32 map;                    /* where the game's memory has how thick it is: 256 by 256 bytes */
     int shades;                 /* the game lays its shadow on the ground, in some missions without drawing such clouds */
     int few;                    /* it has fewer cards than in any mission: that is the opening, where aircraft fly before a clear sky */
+    double cover;               /* how much of the sky it should cover, 0..1, by the mission's briefing; 0: as much as in the game */
+    int ice;                    /* it is a layer of ps2_cloud_ice_read */
 } ps2_cloud_layer;
+
+/* What the briefing of a mission says about its sky. */
+typedef struct {
+    double cover;               /* how much of it there are clouds in, 0..1 */
+    double height;              /* metres */
+    int ice;                    /* they are cirrus, thin clouds of ice */
+} ps2_cloud_briefing;
 
 /* The uniform block of cloud.frag, std140. */
 typedef struct {
-    float right[4], down[4], ahead[4];      /* the picture's axes; w: -, how many metres around the camera are free of clouds, steps */
+    float right[4], down[4], ahead[4];      /* the picture's axes; w: 0, or from ps2_cloud_ice_limit; how many metres around the camera are
+                                               free of clouds; steps */
     float lens[4];                          /* fx, fy, cx, cy in game pixels */
-    float sun[4];                           /* direction to the sun */
-    float shade[4], lit[4];                 /* the mission's cloud colours */
+    float sun[4];                           /* direction to the sun; w: 1 for a layer without a hole */
+    float shade[4], lit[4];                 /* the mission's cloud colours; w of the first: from ps2_light_through */
     float depth[4];                         /* as in ps2_sea_uniform */
     float layer[4];                         /* the middle's height above the camera, how far it reaches up and down, 1 / wide */
     float map[4];                           /* where the camera is on the map, 0..1; how much of it is a metre; how far clouds are drawn */
@@ -62,8 +72,9 @@ int ps2_cloud_game_camera(const float *m, float fx, float fy, float w, float h,
    Returns 0, and leaves them alone, if there are none. */
 int ps2_cloud_game_light(const u8 *ram, float lit[3], float dark[3]);
 /* How hard it rains at a place, 0..1, by the game's own rule for the map that is flown: everywhere over Crowne Beach, and
-   in the first mission wherever its clouds are thick.  It ends a little below the height of the clouds. */
-double ps2_cloud_game_rain(const u8 *ram, const double at[3]);
+   in the first mission wherever its clouds are thick.  With a `map` from ps2_cloud_map it does so only as far as that has
+   clouds there, too.  It ends a little below the height of the clouds. */
+double ps2_cloud_game_rain(const u8 *ram, const u8 *map, const double at[3]);
 /* The same from the camera solved over the sea. */
 void ps2_cloud_sea_camera(const ps2_sea_camera *sea, ps2_cloud_camera *cam);
 /* The other way round: what is needed to draw the sea, from the game's own camera. */
@@ -75,12 +86,24 @@ double ps2_cloud_camera_gap(const ps2_cloud_camera *a, const ps2_cloud_camera *b
 
 /* The clouds as the game's memory has them now.  Returns 0 where it has none. */
 int ps2_cloud_layer_read(const u8 *ram, ps2_cloud_layer *layer);
+/* The same for a mission whose briefing promises cirrus: there the game has none that one could fly up to, only some in the
+   picture of its sky.  Returns 0 for all others.  Such clouds neither wet nor shake an aircraft, and hardly throw a shadow. */
+int ps2_cloud_ice_read(const u8 *ram, ps2_cloud_layer *layer);
+/* Every mission's briefing has a line such as "CLOUD 025% / 06000ft / (Cu)", which stays in the game's memory.  Returns 0 where
+   there is none: training, and the maps for two players. */
+int ps2_cloud_briefing_read(const u8 *ram, ps2_cloud_briefing *says);
 /* Makes the game's map finer and smooth, two bytes for each place: how thick the layer is, and how high it swells up.
    `map` holds PS2_CLOUD_LEVELS sizes one behind the other, PS2_CLOUD_MAP_BYTES in all; `swell` is from ps2_cloud_swell, `few`
-   from the layer: then only the thickest places have clouds. */
+   from the layer: then only the thickest places have clouds.  With a `cover` from the layer they shrink or grow until they cover
+   so much, and new ones come where `more`, from ps2_cloud_more, is high. */
 #define PS2_CLOUD_MAP_BYTES (2u * (4u * PS2_CLOUD_MAP * PS2_CLOUD_MAP - 1u) / 3u)
-void ps2_cloud_map(const u8 *game, const u8 *swell, int few, u8 *map);
+void ps2_cloud_map(const u8 *game, const u8 *swell, const u8 *more, double cover, int few, u8 *map);
 void ps2_cloud_swell(u8 *swell);            /* PS2_CLOUD_MAP squared bytes, the same for every map */
+void ps2_cloud_more(u8 *more);              /* and so are these */
+/* For clouds of ice in place of `swell`: streaks along its rows, the same for every mission.  And the limit above which there is
+   a cloud, 0..1, so that they cover so much of the map, together with finer copies of it as in cloud_body.glsl. */
+void ps2_cloud_ice(u8 *ice);
+float ps2_cloud_ice_limit(const u8 *ice, double cover);
 /* Fills the uniform block for a picture of w by h game pixels.  Returns how many metres ahead the layer begins in it,
    0 inside, and less than 0 if it is not to be seen. */
 double ps2_cloud_view(const ps2_cloud_layer *layer, const ps2_cloud_camera *cam,

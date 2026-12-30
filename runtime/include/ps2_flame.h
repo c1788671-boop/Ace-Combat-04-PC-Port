@@ -2,20 +2,29 @@
 #define PS2_FLAME_H
 
 /* Afterburners.  AC4 shows one as a glowing disc in the nozzle and seven soft sprites in a row behind
-   it, each a flat picture that faces the camera.  From where those are in space this finds the place,
-   direction, size and strength of each flame; flame.frag draws it as one thing.  All places are seen
-   from the camera, right, down and ahead, in game units. */
+   it.  Its memory has a record of each: from that comes the place, direction and strength of the flame, which
+   flame.frag draws as one thing.  The game leaves out every sprite whose middle is not in the picture, so they
+   only tell what to take out of that.  Unless it says otherwise, places are seen from the camera, right,
+   down and ahead, in game units. */
 
-#include "ps2_runtime.h"
+#include "ps2_cloud.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define PS2_FLAME_MOST 32       /* engines in one picture */
-#define PS2_FLAME_PUFFS 7       /* sprites behind each nozzle */
+#define PS2_FLAME_MOST 8        /* the game has records of so many engines, all of them its players' */
 
-typedef struct { float at[3], half, alpha; } ps2_flame_sprite;     /* middle, half a side, 0..1 */
+typedef struct {
+    u32 puffs;                  /* sprites behind the disc; 0: there is no such engine, or it has no afterburner */
+    u32 type;                   /* of the aircraft, 0..255 */
+    double at[3];               /* the middle of the disc, metres east, north and up */
+    double back[3], side[3];    /* out of the nozzle, and to the right of the aircraft, east, north and up, 1 long */
+    float half, step;           /* half a side of the disc; how far the sprites are apart; game units */
+    float strength, glow;       /* as below */
+} ps2_flame_engine;
+
+typedef struct { ps2_flame_engine engine[PS2_FLAME_MOST]; } ps2_flame_world;
 
 typedef struct {
     float at[3];                /* the disc */
@@ -28,10 +37,15 @@ typedef struct {
     float side[3];              /* across it, the way it is wide, 1 long */
 } ps2_flame;
 
-/* Finds the flames.  slack: how far a place may be off, for each unit of its distance.  `used` tells
-   which of the puffs belong to a flame, `from` which disc each flame has.  Returns how many. */
-u32 ps2_flame_find(const ps2_flame_sprite *disc, u32 discs, const ps2_flame_sprite *puff, u32 puffs,
-                   double slack, ps2_flame *out, u8 *used, u32 *from);
+/* The records as the game's memory has them now. */
+void ps2_flame_read(const u8 *ram, ps2_flame_world *w);
+/* Between two readings: a for 0, b for 1. */
+void ps2_flame_between(const ps2_flame_world *a, const ps2_flame_world *b, double t, ps2_flame_world *w);
+/* The flame as that camera sees it, with a nozzle that is not measured yet.  Returns 0 if there is none. */
+int ps2_flame_seen(const ps2_flame_engine *e, const ps2_cloud_camera *cam, ps2_flame *f);
+/* Which of its sprites one in the picture is: 0 the disc, 1 and more those behind it, less than 0 none of them.
+   at: its middle; disc: whether it looks like one; slack: how far a place may be off, for each unit of its distance. */
+int ps2_flame_sprite(const ps2_flame_engine *e, const ps2_flame *f, const float at[3], int disc, double slack);
 /* Where the nozzle ends: at the last ring of the aircraft's corners around the flame.  at: such corners.
    Sets lip and radius, or returns 0 if there is no ring. */
 int ps2_flame_nozzle(ps2_flame *f, const float (*at)[3], u32 n, double slack);

@@ -11,7 +11,8 @@ layout(location = 1) out vec3 v_stq;
 layout(location = 2) out float v_fog;
 layout(location = 3) flat out uint v_round_uv;
 layout(location = 4) flat out uvec2 v_clamp;
-layout(location = 5) out vec4 v_craft;      // aircraft: direction of the surface; w: 0 far off, where the game's light stays
+layout(location = 5) out vec4 v_craft;      // aircraft: direction of the surface; w: 0 far off, where the game's light stays.  Ground: s and t from the middle of its tile
+layout(location = 6) flat out vec2 v_corner;    // z and q in one corner
 
 layout(push_constant) uniform PC {
     vec2  inv_size;
@@ -33,7 +34,9 @@ void main() {
     v_fog   = in_fog;
     v_round_uv = in_round_uv;
     v_clamp = in_clamp;
-    v_craft = pc.water >= 5u ? vec4(unpackSnorm2x16(in_clamp.x), unpackSnorm2x16(in_clamp.y)) : vec4(0.0);
+    v_craft = pc.water >= 5u ? vec4(unpackSnorm2x16(in_clamp.x), unpackSnorm2x16(in_clamp.y))
+            : pc.water == 1u ? vec4(in_stq.xy - in_stq.z * 0.5 * vec2(pc.clamp_uv.xz + pc.clamp_uv.yw) / pc.tex_size, 0.0, 0.0) : vec4(0.0);
+    v_corner = vec2(in_pos.z, in_stq.z);
     gl_PointSize = pc.point_size;
     gl_Position = vec4(in_pos.x * pc.inv_size.x - 1.0,
                        in_pos.y * pc.inv_size.y - 1.0,

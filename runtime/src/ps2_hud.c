@@ -2,22 +2,24 @@
 #include "ps2_hud.h"
 #include <math.h>
 
-/* 0..47 x, y and the still column, 48..58 the size in 1/1024, 59 already placed, 60..63 "this is a note" */
+/* 0..47 x, y and the still column, 48..58 the size in 1/1024, 59 already placed, 60..63 "this is a note", or one for a target */
 #define MARK 0xAull
+#define AT_TARGET 0xCull
 
 u64 ps2_hud_write(const ps2_hud_note *n) {
     u64 size = (u64)lrintf(fminf(fmaxf(n->size, 0.0f), 1.99f) * 1024.0f);
     return ((u64)n->x & 0xFFFFu) | ((u64)n->y & 0xFFFFu) << 16 | ((u64)n->still & 0xFFFFu) << 32
-         | size << 48 | (u64)(n->placed != 0) << 59 | MARK << 60;
+         | size << 48 | (u64)(n->placed != 0) << 59 | (n->target ? AT_TARGET : MARK) << 60;
 }
 
 int ps2_hud_read(u64 v, ps2_hud_note *n) {
-    if (v >> 60 != MARK) return 0;
+    if (v >> 60 != MARK && v >> 60 != AT_TARGET) return 0;
     n->x = (int)(v & 0xFFFFu);
     n->y = (int)(v >> 16 & 0xFFFFu);
     n->still = (int)(v >> 32 & 0xFFFFu);
     n->size = (float)(v >> 48 & 0x7FFu) / 1024.0f;
     n->placed = (int)(v >> 59 & 1u);
+    n->target = v >> 60 == AT_TARGET;
     return 1;
 }
 

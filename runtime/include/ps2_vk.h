@@ -22,6 +22,12 @@ typedef struct ps2_vk_vertex {
 
 #define PS2_VK_RUV_SPRITE (1u << 29)
 #define PS2_VK_RUV_CLAMP  (1u << 30)
+/* The frame around an enemy in the flight display: gs.frag draws it (mark()).  s, t: the way from its middle, in rows of the game's
+   picture; clamp_u, clamp_v: how far its line is from there, in 256ths of a row; and in clamp_u: it is a hexagon, not a square. */
+#define PS2_VK_RUV_MARK   (1u << 31)
+#define PS2_VK_HEXAGON    (1u << 31)
+#define PS2_VK_MARK_FIX   1u            /* alpha_fix, which its blending does not use: no other sprite shares a draw with it */
+#define PS2_VK_LABEL_FIX  2u            /* the same for what is written beside such a frame: it gets a dark edge */
 
 typedef struct ps2_vk_state {
     u32 fb_w, fb_h;

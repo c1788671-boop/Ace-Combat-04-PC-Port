@@ -1,6 +1,6 @@
-/* Checks how the afterburners are found (ps2_flame.c): two engines whose sprites are mixed and cut off
-   to 1/16 of a pixel as the game does it, near and far, other sprites around, the end of the nozzle
-   from the corners of an aircraft, flat nozzles from its triangles, and the part of the picture a flame is seen in. */
+/* Checks where the afterburners are (ps2_flame.c): the game's records of two engines on aircraft in any attitude, seen by any
+   camera, near and far; which of the sprites, cut off to 1/16 of a pixel as the game does it, belong to them; the end of the
+   nozzle from the corners of an aircraft, flat nozzles from its triangles, and the part of the picture a flame is seen in. */
 #include "ps2_flame.h"
 #include <math.h>
 #include <stdio.h>
@@ -67,66 +67,132 @@ static void tail_beside(void) {
     }
 }
 
-static int nearer(const void *a, const void *b) {
-    float x = ((const ps2_flame_sprite *)a)->at[2], y = ((const ps2_flame_sprite *)b)->at[2];
-    return (x < y) - (x > y);
+/* ---- the game's memory ---- */
+#define UNITS 4.92
+#define RECORDS (0x500000u + 0x22C30u)
+#define KINDS 0x480000u
+static u8 *ram;
+static void put(u32 at, u32 v) { memcpy(ram + at, &v, 4); }
+static void putf(u32 at, double v) { float f = (float)v; memcpy(ram + at, &f, 4); }
+
+static void kind(u32 type, u32 alpha, double length, u32 how, double half) {
+    const u32 at = KINDS + 48u * type;
+    put(at, alpha << 24 | 0x735A46u);
+    putf(at + 0x0C, length);
+    put(at + 0x10, how);
+    putf(at + 0x14, half);
 }
 
+/* where: east, north and up in metres; turn: pitch, yaw, roll */
+static void record(u32 i, const double *where, const double *turn, u32 type, double open, u32 strong) {
+    const u32 at = RECORDS + 64u * i;
+    putf(at, where[0] * UNITS); putf(at + 4, -where[2] * UNITS); putf(at + 8, where[1] * UNITS); putf(at + 12, 1);
+    for (u32 k = 0; k < 3; k++) putf(at + 16 + 4 * k, turn[k]);
+    putf(at + 0x24, open);
+    for (u32 k = 0; k < 4; k++) put(at + 0x28 + 4 * k, strong);
+    ram[at + 0x38] = (u8)type;
+}
+
+/* v turned around a, which is 1 long */
+static void around(const double *a, double by, double *v) {
+    double c[3] = { a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0] }, d = a[0] * v[0] + a[1] * v[1] + a[2] * v[2];
+    for (int k = 0; k < 3; k++) v[k] = v[k] * cos(by) + c[k] * sin(by) + a[k] * d * (1 - cos(by));
+}
+
+/* The axes of something that looks north, after it has turned to the right, raised its nose and leaned to the right: right, up, nose. */
+static void attitude(const double *turn, double axis[3][3]) {
+    static const double start[3][3] = { { 1, 0, 0 }, { 0, 0, 1 }, { 0, 1, 0 } };
+    memcpy(axis, start, sizeof start);
+    for (int step = 0; step < 3; step++) {
+        double about[3];
+        memcpy(about, axis[step == 0 ? 1 : step == 1 ? 0 : 2], sizeof about);
+        for (int i = 0; i < 3; i++) around(about, step == 0 ? -turn[1] : step == 1 ? turn[0] : turn[2], axis[i]);
+    }
+}
+
+static double dot(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
 int main(void) {
-    static const float full[7] = { 128, 93, 83, 65, 58, 32, 27 };
     u32 looks = 0, flats = 0;
+    ram = calloc(1, 0x600000);
+    put(0x4106B4u, 0x500000u);
+    put(0x2B8530u, KINDS);
+    kind(3, 0x90, 7.1, 0, 2.2);
+    kind(10, 0x60, 7.1, 0, 2.2);
+    kind(12, 0, 4, 2, 0.01);            /* no afterburner */
     for (int turn = 0; turn < 400; turn++) {
-        double way[3], side[3], up[3], nose[3], len, far = 40.0 * pow(60.0, rnd()), power = turn % 5 ? 1.0 : 0.3;
-        ps2_flame_sprite disc[2], puff[24];
-        ps2_flame f[PS2_FLAME_MOST];
-        u32 from[PS2_FLAME_MOST], n = 0, found;
-        u8 used[24];
-        for (int k = 0; k < 3; k++) way[k] = rnd() - 0.5;
-        len = sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
-        if (len < 0.05) continue;
-        for (int k = 0; k < 3; k++) way[k] /= len;
-        side[0] = way[2]; side[1] = 0; side[2] = -way[0];
-        len = hypot(side[0], side[2]);
-        if (len < 0.2) continue;
-        side[0] /= len; side[2] /= len;
-        up[0] = way[1] * side[2] - way[2] * side[1]; up[1] = way[2] * side[0] - way[0] * side[2]; up[2] = way[0] * side[1] - way[1] * side[0];
-        nose[0] = (rnd() - 0.5) * far; nose[1] = (rnd() - 0.5) * far * 0.6; nose[2] = far + 30;
-        for (int e = 0; e < 2; e++) {
-            double p[3];
-            for (int k = 0; k < 3; k++) p[k] = nose[k] + (e ? 3.1 : -3.1) * side[k];
-            seen(p, disc[e].at);
-            disc[e].half = 2.18f;
-            disc[e].alpha = 1.0f;
-            for (int s = 0; s < 7; s++, n++) {
-                double q[3];
-                for (int k = 0; k < 3; k++) q[k] = p[k] + 2.367 * (s + 1) * way[k];
-                if (q[2] < 5) q[2] = 5;
-                seen(q, puff[n].at);
-                puff[n].half = 4;
-                puff[n].alpha = (float)(power * full[s] / 255 * (0.9 + 0.2 * rnd()));
-            }
+        const u32 slot[2] = { (u32)turn % 4u, 4u + (u32)turn % 3u }, type = turn % 5 ? 3u : 10u, strong = type == 3u ? 127u : 40u;
+        const double look[3] = { 2 * rnd() - 1, 6.2831853 * rnd(), 2 * rnd() - 1 }, far = 40.0 * pow(60.0, rnd()), open = 0.2 + 0.8 * rnd();
+        double body[3] = { 3 * rnd() - 1.5, 6.2831853 * rnd(), 6 * rnd() - 3 }, eye[3][3], axis[3][3], nose[3], way[3], side[3], up[3], disc[2][3], where[2][3];
+        ps2_cloud_camera cam = { .ok = 1, .fx = FX, .fy = FY, .cx = CX, .cy = CY };
+        ps2_flame_world world, then, half;
+        ps2_flame f[2];
+        attitude(look, eye);
+        attitude(body, axis);
+        for (int k = 0; k < 3; k++) {
+            cam.right[k] = eye[0][k];
+            cam.down[k] = -eye[1][k];
+            cam.ahead[k] = eye[2][k];
+            cam.at[k] = (rnd() - 0.5) * (k == 2 ? 6000 : 30000);
         }
-        for (int s = 0; s < 6; s++, n++) {      /* smoke elsewhere */
-            double q[3] = { nose[0] + 60 * (rnd() - 0.5) + 80, nose[1] + 60 * (rnd() - 0.5), nose[2] + 40 * rnd() + 5 };
-            seen(q, puff[n].at);
-            puff[n].half = 6;
-            puff[n].alpha = 0.5f;
+        nose[0] = (rnd() - 0.5) * far; nose[1] = (rnd() - 0.5) * far * 0.6; nose[2] = far + 30;     /* between both discs, from the camera */
+        for (int k = 0; k < 3; k++) {
+            const double *seen_on = k == 0 ? cam.right : k == 1 ? cam.down : cam.ahead;
+            way[k] = -dot(axis[2], seen_on);
+            side[k] = dot(axis[0], seen_on);
+            up[k] = dot(axis[1], seen_on);
+        }
+        memset(ram + RECORDS, 0, 516);
+        for (int e = 0; e < 2; e++) {
+            for (int k = 0; k < 3; k++) disc[e][k] = nose[k] + (e ? 3.1 : -3.1) * side[k];
+            for (int k = 0; k < 3; k++) where[e][k] = cam.at[k] + (disc[e][0] * cam.right[k] + disc[e][1] * cam.down[k] + disc[e][2] * cam.ahead[k]) / UNITS;
+            record(slot[e], where[e], body, type, open, strong);
+        }
+        record(7, where[0], body, 12, 1, 127);
+        put(RECORDS + 512, 1u << slot[0] | 1u << slot[1] | 1u << 7);
+        ps2_flame_read(ram, &world);
+        for (u32 i = 0; i < PS2_FLAME_MOST; i++) CHECK((world.engine[i].puffs != 0) == (i == slot[0] || i == slot[1]), "%d: engine %u has %u sprites", turn, i, world.engine[i].puffs);
+        for (int e = 0; e < 2; e++) {
+            const ps2_flame_engine *it = &world.engine[slot[e]];
+            double off = 0, along = 0, across = 0;
+            CHECK(ps2_flame_seen(it, &cam, &f[e]), "%d: no flame", turn);
+            for (int k = 0; k < 3; k++) {
+                off = fmax(off, fabs(f[e].at[k] - disc[e][k]));
+                along += f[e].along[k] * way[k];
+                across += f[e].side[k] * side[k];
+            }
+            CHECK(off < 0.03 && along > 0.999999 && across > 0.999999, "%d: a flame %.3f units off, pointing %.2f degrees off, its side %.2f", turn, off,
+                  acos(fmin(along, 1)) * 57.3, acos(fmin(across, 1)) * 57.3);
+            CHECK(it->puffs == 7 && it->type == type && fabs(it->step - 2.3667) < 0.001 && fabs(f[e].radius - 1.06 * 2.2) < 0.001 && fabs(f[e].lip - 1.29 * 2.3667) < 0.001,
+                  "%d: %u sprites %.3f apart, %.3f and %.3f", turn, it->puffs, it->step, f[e].radius, f[e].lip);
+            CHECK(fabs(f[e].glow - open * open) < 0.001 && fabs(f[e].strength - (type == 3u ? 1.0 : 0.326)) < 0.002, "%d: glows %.3f, strength %.3f", turn, f[e].glow, f[e].strength);
         }
         if (nose[2] + 17 * way[2] < 12) continue;
-        qsort(puff, n, sizeof *puff, nearer);   /* the farthest first, whatever engine it belongs to */
-        found = ps2_flame_find(disc, 2, puff, n, 1 / (16 * FX), f, used, from);
-        CHECK(found == 2, "%d: %u flames", turn, found);
         looks++;
-        for (u32 i = 0; i < found; i++) {
-            double along = f[i].along[0] * way[0] + f[i].along[1] * way[1] + f[i].along[2] * way[2];
-            double loose = f[i].at[2] / (16 * FX);
-            CHECK(from[i] == i && acos(fmin(along, 1.0)) < 0.01 + loose / 10, "%d: %.0f units away the flame points %.1f degrees off", turn, f[i].at[2], acos(fmin(along, 1.0)) * 57.3);
-            CHECK(fabs(f[i].lip - 1.29 * 2.367) < 0.05 + loose, "%d: nozzle ends at %.2f", turn, f[i].lip);
-            CHECK(power < 1 ? fabs(f[i].strength - 0.415) < 0.08 : f[i].strength == 1.0f, "%d: strength %.2f of %.1f", turn, f[i].strength, power);
+        for (int e = 0; e < 2; e++) for (int s = 0; s < 8; s++) {        /* its own sprites, whichever engine is asked */
+            double q[3];
+            float at[3];
+            for (int k = 0; k < 3; k++) q[k] = disc[e][k] + 7.1 / 3 * s * way[k];
+            seen(q, at);
+            for (int o = 0; o < 2; o++) for (int as = 0; as < 2; as++) {
+                const int is = ps2_flame_sprite(&world.engine[slot[o]], &f[o], at, as, 1 / (16 * FX));
+                CHECK(o == e && as == (s == 0) ? is == s : is < 0, "%d: sprite %d of engine %d is number %d of engine %d as a %s", turn, s, e, is, o, as ? "disc" : "puff");
+            }
         }
-        found = 0;
-        for (u32 i = 0; i < n; i++) found += used[i];
-        CHECK(found == 14, "%d: %u sprites belong to flames", turn, found);
+        for (int s = 0; s < 6; s++) {      /* smoke elsewhere */
+            double q[3] = { nose[0] + 60 * (rnd() - 0.5) + 80, nose[1] + 60 * (rnd() - 0.5), nose[2] + 40 * rnd() + 5 };
+            float at[3];
+            seen(q, at);
+            CHECK(ps2_flame_sprite(&world.engine[slot[0]], &f[0], at, s & 1, 1 / (16 * FX)) < 0, "%d: smoke is taken for part of a flame", turn);
+        }
+        then = world;                       /* between two steps */
+        for (int k = 0; k < 3; k++) where[0][k] += 10 * axis[2][k];
+        body[1] += 0.1;
+        record(slot[0], where[0], body, type, open, strong);
+        ps2_flame_read(ram, &world);
+        ps2_flame_between(&then, &world, 0.5, &half);
+        CHECK(fabs(dot(half.engine[slot[0]].back, half.engine[slot[0]].back) - 1) < 1e-6 && fabs(half.engine[slot[0]].at[0] - 0.5 * (then.engine[slot[0]].at[0] + world.engine[slot[0]].at[0])) < 1e-6
+              && dot(half.engine[slot[0]].back, then.engine[slot[0]].back) > 0.998 && dot(half.engine[slot[0]].back, world.engine[slot[0]].back) > 0.998, "%d: not between both", turn);
 
         {   /* the nozzle: rings of corners, the last of them its end, and other parts of the aircraft */
             static float corner[600][3];
@@ -211,14 +277,21 @@ int main(void) {
             }
         }
     }
-    {   /* one behind the camera, and a disc without a flame */
+    {   /* one behind the camera, one that is nowhere, and none */
         ps2_flame f = { .at = { 0, 0, -100 }, .along = { 0, 0, -1 }, .radius = 2.3f, .lip = 3, .strength = 1, .glow = 1 };
-        ps2_flame_sprite disc = { { 0, 0, 100 }, 2, 1 }, far_ = { { 0, 0, 160 }, 4, 0.5f };
+        ps2_flame_world w;
+        ps2_cloud_camera cam = { .ok = 1 };
+        double at[3] = { 0, 0, NAN }, turn[3] = { 0 };
         float box[4];
-        u32 from;
-        u8 used;
         CHECK(!ps2_flame_box(&f, FX, FY, CX, CY, 512, 448, box), "a flame behind the camera is seen");
-        CHECK(!ps2_flame_find(&disc, 1, &far_, 1, 1e-4, &f, &used, &from) && !used, "a disc with a sprite far behind it is a flame");
+        record(0, at, turn, 3, 1, 127);
+        put(RECORDS + 512, 1);
+        ps2_flame_read(ram, &w);
+        CHECK(!w.engine[0].puffs && !ps2_flame_seen(&w.engine[0], &cam, &f), "a flame that is nowhere");
+        put(0x4106B4u, 0);
+        ps2_flame_read(ram, &w);
+        for (u32 i = 0; i < PS2_FLAME_MOST; i++) CHECK(!w.engine[i].puffs, "flames without a mission");
+        ps2_flame_read(NULL, &w);
     }
     if (wrong || looks < 200 || flats < 100) { printf("%d things wrong, %u views, %u of flat nozzles\n", wrong, looks, flats); return 1; }
     printf("flames: %u views of two engines, near and far; %u of flat nozzles\n", looks, flats);

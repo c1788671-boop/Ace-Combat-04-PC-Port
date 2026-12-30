@@ -1,5 +1,6 @@
 """The copy that brings a picture to the screen, run on the actual functions: at every internal resolution its first
-columns and rows show what the game has drawn, not what lies before the edge of its view."""
+columns and rows show what the game has drawn, not what lies before the edge of its view.  And a film, which comes in
+strips: they join as smoothly as the filter smooths inside each of them."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,7 +21,8 @@ code = r'''
 code += between(video, 'typedef struct {\n    u32 seq;', '/* a texture\'s replacement from')
 code += between(gs, 'static int sprite_clamp_axis(', 'static u32 sprite_round_axis(')
 code += r'''
-static vk_draw rep_draws[8];
+#define VK_MAX_DRAWS 48
+static vk_draw rep_draws[VK_MAX_DRAWS];
 static ps2_vk_vertex rep_verts[256], out[256];
 static u32 rep_ndraws, rep_nverts, rt_scale;
 '''
@@ -76,10 +78,39 @@ static void looks(double x, double y, double *u, double *v) {
     *u = *v = -1;
 }
 
+/* 40 strips of a film, each a picture of its own */
+static void film(void) {
+    ps2_vk_state st = {0};
+    rep_ndraws = rep_nverts = 0;
+    for (int k = 0; k < 40; k++) {
+        vk_draw *d = draw(0, 0);
+        d->tex = (u16)k; d->blend = 0x144; d->frag_flags = 1u << 25; d->fb_w = 640; d->scissor[1] = 639; d->count = 6;
+        sprite(16.0f * k, 16.0f * (k + 1), 448, -0.5f, 15.5f, 448, &st);
+        for (u32 i = d->first; i < rep_nverts; i++) { rep_verts[i].a = 128; rep_verts[i].q = 1; }
+    }
+}
+
+/* what they leave of a picture whose columns are 0, 1, 2 ... from left to right, one drawn over the other as in gs.frag */
+static double film_at(double x) {
+    double seen = -1;
+    for (u32 i = 0; i < rep_ndraws; i++) {
+        const ps2_vk_vertex *a = &out[rep_draws[i].first], *b = a + 2;
+        double s, u, on;
+        if (x < a->x || x >= b->x) continue;
+        s = a->s + (x - a->x) * (b->s - a->s) / (b->x - a->x);
+        u = fmin(fmax(fmin(fmax(s, (s16)a->clamp_u / 16.0), (s16)(a->clamp_u >> 16) / 16.0) - 0.5, 0), 15);
+        on = film_joined[i] ? fmin(fmax(s + 0.5, 0), 1) : 1;
+        CHECK(on == 1 || seen >= 0, "nothing lies below strip %u at %.4f", i, x);
+        seen = (seen < 0 ? 0 : seen * (1 - on)) + on * (16 * i + u);
+    }
+    return seen;
+}
+
 static void hand_over(void) {
     memcpy(out, rep_verts, sizeof out);
     snap_sprite_rows(out);
     cover_first_half(out);
+    join_film(out);
 }
 
 int main(void) {
@@ -118,6 +149,28 @@ int main(void) {
         snap_sprite_rows(as_before);
         hand_over();
         CHECK(!memcmp(as_before, out, sizeof out), "%ux: a draw that is no copy of a whole picture was changed", rt_scale);
+    }
+    /* its columns lie half a texel to the right, as the filter looks half a texel to the left */
+    for (rt_scale = 2; rt_scale <= 8; rt_scale++) {
+        static ps2_vk_vertex as_before[256];
+        film();
+        hand_over();
+        for (u32 i = 0; i < 640 * rt_scale; i++) {
+            const double x = (i + 0.5) / rt_scale;
+            CHECK(fabs(film_at(x) - fmin(fmax(x - 1, 0), 638.5)) < 1e-3, "film at %ux: %.4f in column %u", rt_scale, film_at(x), i);
+        }
+        for (int k = 0; k < 3; k++) {       /* what is no such strip stays as it is: letters out of one picture, strips with a gap, and one that is not smoothed */
+            film();
+            for (u32 i = 0; i < rep_ndraws; i++) {
+                if (k == 0) rep_draws[i].tex = 7;
+                if (k == 1) for (int j = 0; j < 6; j++) rep_verts[rep_draws[i].first + j].x += (float)i;
+                if (k == 2) rep_draws[i].frag_flags |= 1u << 19;
+            }
+            memcpy(as_before, rep_verts, sizeof as_before);
+            snap_sprite_rows(as_before);
+            hand_over();
+            CHECK(!memcmp(as_before, out, sizeof out), "%ux: strips that do not belong together were joined (%d)", rt_scale, k);
+        }
     }
     if (failed) printf("%d checks failed\n", failed);
     else printf("picture edges: ok\n");

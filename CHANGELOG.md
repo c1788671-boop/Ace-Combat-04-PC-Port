@@ -25,8 +25,10 @@
 - With modern lighting, the ground is no longer a blur when you fly low. The original has one dot for three metres of
   it. Now woods have trees with boughs and leaves that stand up from the ground, as far away as single trees can be
   seen: one hides the next, the sun shines on them, and they throw shade on each other and on the meadow beside them.
-  Fields stay clear, with rows of trees where the original paints a hedge. Bare land has folds and stones, and snow has
-  drifts. From high up nothing changes.
+  They stand out above the top of a hill and hide what is behind them, but vehicles and buildings have a clearing around
+  them, so that no target is lost in a wood.
+  Fields stay clear, with rows of trees where the original paints a hedge. Bare land has folds and stones, snow has
+  drifts, and towns have lanes and roofs between their streets. From high up nothing changes.
 - With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
   ground to a sixteenth of a pixel, which showed at higher resolutions as flickering patterns on the sea and
   as hair-thin gaps between tiles. They are now put where they belong.
@@ -34,14 +36,23 @@
   mission's sun in its own cloud colours, and solid enough to fly into and out of. They are where the original's own
   map has them, and drift with its wind. The original draws them as flat pictures that fade away 2.5 km to 400 m
   before the aircraft and a few kilometres out; now they go on from right around it to the horizon, and tower up where
-  they are thickest. In missions 4 and 11 the original's race along at 300 and 1000 m/s; here no wind is stronger than
-  70 m/s. They stand still
-  in a pause and are the same in the replay. Smoke, missile trails, explosions, afterburners and falling meteors in or
-  behind a cloud are hidden by as much of it as lies in front of them. **Modern explosions and smoke**
+  they are thickest. They cover as much of the sky as the briefing of the mission says, which the original's do not: its
+  clouds shrink or grow for that, and new ones come where it has too few. So the night over San Salvacion (mission 15) is
+  nearly clear now, with 10 % instead of 69 %, and over Crowne Beach and Gnome Ravine (missions 9 and 13) the sky is
+  closed. A closed sky is as bright as the one that the original paints, brighter where it is thin and darker where it is
+  thick, the ground below gets its light from all over the sky, and the star of the sun does not shine through. In
+  missions 1, 2, 6, 9, 12, 15 and 18, and on two maps for two players, the clouds lie lower than in the original, where
+  one fights: there they were up to 2 km above all aircraft. Missions 5, 7, 14, 16 and 17 have none in the original but
+  those painted on the sky, and their briefings promise a few thin ones high up: now there are streaks of ice that one can
+  fly up to, as many and as high as the briefing says. In missions 4 and 11 the original's race along at 300 and 1000 m/s;
+  here no wind is stronger than 70 m/s. They stand still in a pause and are the same in the replay. Smoke, missile trails,
+  explosions, afterburners and falling meteors in or behind a cloud are hidden by as much of it as lies in front of them.
+  **Modern explosions and smoke**
   (`scene_effects`) gives fire a white-hot core that cools to red, and lights smoke and missile trails. It also draws
   each afterburner as one slender flame that can be seen through, instead of a row of glowing discs; from straight
   behind one looks at the ring of flames that burns deep in the nozzle. It lights
-  up, streams and goes out, and follows the nozzle as that opens and closes. The F-22 and the F-15S/MTD have
+  up, streams and goes out, and follows the nozzle as that opens and closes, up to the edge of the picture, where the
+  original's vanishes all at once. The F-22 and the F-15S/MTD have
   flat nozzles: there the light goes from wall to wall, and the flame behind them is a flat sheet, as wide as
   the nozzle.
   The original's shimmer of hot air behind the engines is left out: at higher resolutions it blurred the
@@ -54,11 +65,12 @@
   others, fins, the tail or the nose within seconds; they tumble away, burn at the tears, show ribs, spars and pipes
   there, and trail smoke. The wreck itself draws a wide black trail that can be seen from miles away, goes on until it
   is down and is lost in clouds. Sheets of skin fly around, and oil streams from the tears and off the rear edges of
-  wings and tail in long threads that break up into drops. In place of the original's ball of fire and column of smoke,
-  which hid all that, flames shoot out on all sides and swell into white and orange billows that turn red and black,
-  with burning fragments that trail smoke. Sparks fly out too, yellow in the middle and red at the edge; right in
+  wings and tail in long threads that the air tears into dashes and drops. In place of the original's ball of fire and
+  column of smoke, which hid all that, flames shoot out on all sides and swell into white and orange billows that turn
+  red and black, with burning fragments that trail smoke. Sparks fly out too, yellow in the middle and red at the edge; right in
   front of the camera they are out of focus, as on film. Whoever flies through it gets oil on the lens, which the wind
-  blows off in streaks after some seconds. This holds for all aircraft, the own one too; a pause holds it still, and
+  blows off in streaks after some seconds. This holds for all aircraft in the air, the own one too; those that stand on
+  the ground or on a ship explode as they always did. A pause holds it still, and
   the replay shows the same wreck again. In split screen both players see the same one, and oil only on the lens that
   came near it. All other explosions, and all points, are those of the game.
 - Where such an aircraft comes down, it explodes once more, and sparks fly ahead of its fire on all sides. In the sea
@@ -80,9 +92,13 @@
   beyond the edge of the map were missing in missions 9, 10 and 11 even then. In missions 14 and 18, where something
   shines in the sky, contact shadows were missing, and sea, land and aircraft hid the fire and smoke of wrecks.
   In replays the lines at the bottom were too bright, and smoke, clouds and oil on the lens covered them.
+- With modern lighting, the lines of replays and demonstration flights have a dark edge around their letters. They are
+  only light, and could not be read before a cloud, snow or a fire.
+- At higher internal resolutions, films no longer show a faint line at every sixteenth column (with **UI texture
+  filtering** on).
+- The log no longer names your Windows account: your own folder is written as `~` in it.
 - Aircraft are lit pixel by pixel in every mission. In missions 2, 8, 12 and 16 none were, and in some others only
   a part of them.
-- The log no longer names your Windows account: your own folder is written as `~` in it.
 - The sun's path on the sea goes on to the horizon. It ended in a hard edge where the original's map ends. Dark
   squares no longer lie on the water below the aircraft in missions without cloud shadows.
 - Sea, clouds and distant land no longer jump for a single picture when the game is slow for a moment: they were drawn
@@ -138,6 +154,11 @@
   the marks beside targets, the sights and the radio's captions. Each part keeps its place at the edge, in
   the middle or at its target. The radar, the map, the picture of the aircraft and all menus are as large as
   before. Its lines are equally thick in all directions and at all internal resolutions.
+- Enemies are easy to see. The square around an aircraft and the hexagon around a target on the ground are clear lines in
+  light green, or red when locked, with a soft dark edge, so that they stand out before clouds and snow too, and far away ones
+  are nearly as bright as near ones. The original's fade to an eighth beyond 3.3 km. They lie over your own aircraft
+  and the cockpit, and the ground before a target no longer hides their lower half; behind a mountain they are hidden as before.
+- Over the solar panels of mission 7, afterburners, fire, smoke and the shimmer of hot air no longer fall back to the original's.
 - Nobody on the radio falls silent any more. In missions 8 and 9 the first call never came to its end, and all others waited
   for it until the next pause.
 - In widescreen the pause menu is whole. When it asks whether to quit, the letters CEL of CANCEL stood at the edge of

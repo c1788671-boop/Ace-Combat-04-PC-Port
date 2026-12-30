@@ -183,6 +183,17 @@ static void reading(void) {
     word(CLOCK, 490);                               /* its next round */
     ps2_wreck_read(ram, &w);
     CHECK(w.scene == scene + 1 && w.object[1].hp && w.object[2].hp, "the next round of the replay is the same scene");
+    object(1, 0, 0x30, 1, level, 0x30001300u, falls);       /* one that falls when a round begins, and one that is as the last round left it */
+    object(2, 0, 0x30, 1, dive, 0x00001100u, falls);
+    word(CLOCK, 480);
+    ps2_wreck_read(ram, &w);
+    CHECK(w.object[1].hp && !w.object[2].hp, "at its beginning one that falls has %d, one that lies there %d", w.object[1].hp, w.object[2].hp);
+    word(CLOCK, 481);
+    ps2_wreck_read(ram, &w);
+    CHECK(w.object[1].hp, "a picture that misses one reading does not see it whole");
+    for (i = 482; i < 490; i++) { word(CLOCK, (u32)i); ps2_wreck_read(ram, &w); }
+    CHECK(!w.object[1].hp && !w.object[2].hp, "one that fell when the replay began stays whole");
+    for (; i < 800; i++) { word(CLOCK, (u32)i); ps2_wreck_read(ram, &w); CHECK(!w.object[1].hp, "it gets whole again"); }
     number(TABLE + 2 * 0xA0, NAN);
     ps2_wreck_read(ram, &w);
     CHECK(w.object[2].kind > 1, "it takes a place that is no number");
@@ -498,11 +509,12 @@ static void explosions(void) {
     CHECK(corners > 300, "from outside only %u corners of it", corners);
 }
 
-/* Oil that runs from a wreck, seen from the side: long strands, from the whole of the aircraft, and none of them ahead of it. */
+/* Oil that runs from a wreck, seen from the side: from the whole of the aircraft and far behind it, torn into pieces, and none of it ahead of
+   what it runs from: the first point of each link has left later than the second. */
 static void streaks(void) {
     for (int run = 0; run < 4; run++) {
         const ps2_wreck_object *o = &world.object[1 + run];         /* no two of them break in the same way */
-        double ahead = -1e9, link = 0, longest = 0, left = 1e9, right = -1e9;
+        double ahead = -1e9, behind = 1e9, link = 0, longest = 0, left = 1e9, right = -1e9, back = 0, all = 0;
         u32 many = 0;
         begin(2 + run);
         fly(30);
@@ -522,15 +534,20 @@ static void streaks(void) {
                 ahead = fmax(ahead, p->a[0]);
                 link = fmax(link, far);
                 whole_ = (first ? 0 : whole_) + far;
+                back += fmax(p->a[0] - p->b[0], 0);
+                all += fabs(p->a[0] - p->b[0]);
                 if (i != 45) continue;
+                behind = fmin(behind, p->b[0]);
                 longest = fmax(longest, whole_);
                 if (first) many++, left = fmin(left, 120 - p->a[2]), right = fmax(right, 120 - p->a[2]);
             }
         }
         CHECK(ahead < 8.5, "run %d: oil is %.1f m ahead of the middle, the nose is at 7.5", run, ahead);
+        CHECK(back > 0.99 * all, "run %d: %.1f %% of the oil runs ahead of its piece", run, 100 - 100 * back / all);
+        CHECK(behind < -35, "run %d: oil only as far as %.1f m behind", run, -behind);
         CHECK(link < 6, "run %d: a strand jumps %.1f m to where it begins", run, link);
-        CHECK(longest > 9, "run %d: the longest strand has only %.1f m in one piece", run, longest);
-        CHECK(many >= 25 && right - left > 7, "run %d: %u strands on %.1f m, the wings have 10", run, many, right - left);
+        CHECK(longest > 9 && longest < 32, "run %d: the longest strand has %.1f m in one piece", run, longest);
+        CHECK(many >= 60 && right - left > 7, "run %d: %u pieces on %.1f m, the wings have 10", run, many, right - left);
     }
 }
 
@@ -655,6 +672,7 @@ static void left_out(void) {
     CHECK(!smoke_of(2), "smoke with the setting off");
     ps2_cfg.scene_wrecks = 1;
     world.object[3].speed[1] = 5;               /* parked: nothing breaks there */
+    world.object[3].at[2] = 3;
     fly(90);
     tell();
     CHECK((r = shows(8, 0xC1, 3, 0, 0)) == never, "of a parked one: %08X", r);
@@ -1053,10 +1071,18 @@ static void flight(void) {
     begin(2);                                   /* parked, or replaced by another one: nothing breaks */
     for (i = 0; i < 30; i++) { picture(1); follow(); }
     world.object[1].speed[1] = 5;
+    world.object[1].at[2] = 22;                 /* on a ship */
     for (i = 0; i < 90; i++) picture(1);
     world.object[1].hp = 0;
     picture(1);
     CHECK(!ps2_wreck_count(), "a parked one breaks apart");
+    begin(2);                                   /* one that hardly moves, but high up */
+    for (i = 0; i < 30; i++) { picture(1); follow(); }
+    world.object[1].speed[1] = 5;
+    for (i = 0; i < 90; i++) picture(1);
+    world.object[1].hp = 0;
+    picture(1);
+    CHECK(ps2_wreck_count() == 1, "one that hardly moves falls in one piece");
     begin(2);
     for (i = 0; i < 30; i++) { picture(1); follow(); }
     world.object[1].hp = 0;

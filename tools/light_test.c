@@ -117,6 +117,13 @@ int main(void) {
         float a[3] = { 1, 1, 1 }, b[3] = { 0.1f, 0.1f, 0.1f }, lit[3] = { 0.8f, 0.8f, 0.9f }, shade[3] = { 0, 0, 0 };
         ps2_light_view(&s, &cam, NULL, &u);
         CHECK(u.cast[3] == 0, "a shadow without clouds");
+        {   ps2_cloud_layer only = layer;               /* where the game draws shadows and no clouds, they are soft and weaker */
+            ps2_light_uniform soft;
+            only.any = 0;
+            ps2_light_view(&s, &cam, &layer, &u);
+            ps2_light_view(&s, &cam, &only, &soft);
+            CHECK(soft.to[3] == 0 && fabsf(soft.cast[3] / u.cast[3] - 0.5556f) < 1e-3f, "shadows of clouds that are not drawn hold back %.2f, others %.2f", soft.cast[3], u.cast[3]);
+        }
         ps2_light_view(&dark, &cam, &layer, &u);
         CHECK(u.glow[3] == 0 && u.tone[0] == 0 && u.sunny[3] == 1 && grey(u.sunny) == 0 && u.cast[3] < 0.4f, "the sun shines at night");
         green.horizon[0] = green.horizon[2] = 0.6f; green.horizon[1] = 0.75f; green.high[0] = green.high[2] = 0.4f; green.high[1] = 0.5f;
@@ -126,6 +133,45 @@ int main(void) {
         CHECK(lit[0] == 0.8f && lit[2] == 0.9f && shade[0] == 0, "clouds are lit at night");
         ps2_light_clouds(&s, lit, shade);
         CHECK(grey(shade) > 0.25 * grey(lit) && shade[2] > shade[0] && lit[0] <= 1 && lit[2] <= 1, "a cloud's dark side is %.2f, its bright side %.2f", grey(shade), grey(lit));
+        for (int k = 0; k < 3; k++) {                   /* clouds of ice: white by day, pale at night, golden when the sun is; never brighter than white */
+            ps2_light_scene now = k == 0 ? s : dark;
+            if (k == 1) now.sun[0] = now.sun[1] = now.sun[2] = 0.27f;
+            if (k == 2) { now = s; now.sun[0] = 1.3f; now.sun[1] = 1.0f; now.sun[2] = 0.7f; }
+            ps2_light_ice(&now, lit, shade);
+            CHECK(k == 1 ? grey(lit) > 0.2 && grey(lit) < 0.5 : grey(lit) > 0.7 && lit[0] <= 0.951f && lit[1] <= 0.951f && lit[2] <= 0.951f, "clouds of ice are %.2f bright", grey(lit));
+            CHECK(k < 2 || lit[0] > 1.2f * lit[2], "they do not take on the sun's colour");
+        }
+        {   /* clouds that close the sky: the game has painted such a day dim already, so they take no more light away.  Few clouds change nothing */
+            ps2_light_scene grey_day = day();
+            ps2_light_uniform open, now;
+            float last = -1, was[3] = {0};
+            for (int k = 0; k < 3; k++) { grey_day.sun[k] = 0.55f; grey_day.horizon[k] = 0.5f; grey_day.high[k] = 0.6f; }
+            ps2_light_view(&grey_day, &cam, &layer, &open);
+            CHECK(open.shady[3] == 0, "a sky without a briefing is closed");
+            for (int percent = 0; percent <= 100; percent += 5) {
+                grey_day.cover = percent / 100.0f;
+                ps2_light_view(&grey_day, &cam, &layer, &now);
+                CHECK(now.shady[3] == ps2_light_closed(&grey_day) && now.shady[3] >= last && (percent > 50 || now.shady[3] == 0) && (percent < 100 || now.shady[3] == 1), "%d %% of clouds close the sky by %.2f", percent, now.shady[3]);
+                CHECK(grey(now.sunny) + grey(now.shady) < 1.3, "where %d %% of clouds break it is dazzling: %.2f", percent, grey(now.sunny) + grey(now.shady));
+                last = now.shady[3];
+                if (percent <= 50) CHECK(!memcmp(&open, &now, sizeof now), "%d %% of clouds change the light", percent);
+            }
+            CHECK(fabs(grey(now.sunny) * (1 - now.cast[3]) + grey(now.shady) - 1) < 0.15 && grey(open.sunny) * (1 - open.cast[3]) + grey(open.shady) < 0.75, "below closed clouds the ground is lit by %.2f, else by %.2f",
+                  grey(now.sunny) * (1 - now.cast[3]) + grey(now.shady), grey(open.sunny) * (1 - open.cast[3]) + grey(open.shady));
+            ps2_light_view(&grey_day, &cam, NULL, &now);
+            CHECK(now.shady[3] == 0, "clouds that throw no shadow close the sky");
+            for (int turn = 0; turn < 2; turn++) {
+                float sun_[3] = { 0.6f, 0.6f, 0.6f }, above[3] = { 0.3f, 0.3f, 0.3f }, below[3] = { 0.2f, 0.2f, 0.2f };
+                grey_day.cover = (float)turn;
+                ps2_light_craft(&grey_day, sun_, above, below);
+                if (turn) CHECK(sun_[0] == was[0] && above[0] > 1.15f * was[1] && below[0] > 1.05f * was[2], "below closed clouds an aircraft gets %.2f from above and %.2f from below, not more than %.2f and %.2f", above[0], below[0], was[1], was[2]);
+                was[0] = sun_[0]; was[1] = above[0]; was[2] = below[0];
+            }
+            for (int k = 0; k < 3; k++) { lit[k] = 0.62f; shade[k] = 0.4f; }
+            CHECK(fabs(ps2_light_through(&grey_day, lit, shade) - 0.28) < 0.02, "%.2f comes through", ps2_light_through(&grey_day, lit, shade));       /* 0.4 + (0.4 + it) * 0.22 is 0.55 */
+            grey_day.cover = 0.5f;
+            CHECK(ps2_light_through(&grey_day, lit, shade) == 0, "light comes through a broken sky");
+        }
         ps2_light_craft(&dark, a, b, b);
         CHECK(a[0] == 1 && b[0] == 0.1f, "aircraft are lit at night");
         ps2_light_craft(&s, a, b, b);

@@ -32,7 +32,12 @@ typedef struct {
     float horizon[3], high[3];  /* the sky there, and 45 degrees up */
     int sky;                    /* these two are known */
     float land;                 /* from ps2_light_bright */
+    float cover;                /* how much of the sky the clouds cover by the mission's briefing, 0..1; 0 where it says nothing */
 } ps2_light_scene;
+
+/* 0..1, from half covered to closed: how far the clouds are the sky.  The game has painted such a mission in dim light
+   already.  So what these clouds hold back of the sun's light comes from all over the sky instead of being lost. */
+float ps2_light_closed(const ps2_light_scene *s);
 
 /* The end of the uniform block of sea.glsl, std140. */
 typedef struct {
@@ -44,7 +49,8 @@ typedef struct {
     float slant[4];             /* so many metres east and north for each metre up towards the sun; the middle of the clouds
                                    above the camera, and how far they reach around that */
     float sunny[4], shady[4];   /* light, whose square root is what the screen shows: from the sun, and from the sky; w of the
-                                   first: how much brighter lit ground gets than the game paints it */
+                                   first: how much brighter lit ground gets than the game paints it; w of the second: from
+                                   ps2_light_closed */
     float to[4];                /* direction to the sun in the picture's axes; w: 1 when the clouds' shadows are torn as the clouds
                                    are, 0 when they are soft: the game shows no clouds that would throw them */
     float glow[4];              /* the colour of the haze around it; w: 0 where there is none */
@@ -55,6 +61,11 @@ typedef struct {
 /* The clouds' own colours, from ps2_cloud_game_light: in many missions their dark side is all but black, for the game only
    paints folds with it.  Clouds with volume need what the sky gives them there. */
 void ps2_light_clouds(const ps2_light_scene *s, float lit[3], float dark[3]);
+/* How much light, as a part of the way from the dark colour to the lit one, comes through clouds that close the sky: so much that
+   from below they are as bright on the whole as the sky that the game has painted. */
+float ps2_light_through(const ps2_light_scene *s, const float lit[3], const float dark[3]);
+/* Those of the clouds of ice (ps2_cloud_ice_read), for which the game has none: white in the sun's colour, and the sky's. */
+void ps2_light_ice(const ps2_light_scene *s, float lit[3], float dark[3]);
 /* The haze around the sun. */
 void ps2_light_glow(const ps2_light_scene *s, float glow[4]);
 /* The light on aircraft, from the sun, from above and from below: by day their shaded side is half as bright as the other. */

@@ -49,8 +49,9 @@ static const struct { u32 fn; u8 where, duel; } parts[] = {     /* in a duel som
 };
 
 /* Where a TARGET part has its point: in the register or on the stack of whoever asks for a packet, while it does. */
+#define FRAME_OF_TARGET 0x00165E54u
 static const struct { u32 caller; u8 reg; u16 off; } points[] = {
-    { 0x00165E54u, 29, 0x10u },                 /* a target's frame, and all that is written beside it */
+    { FRAME_OF_TARGET, 29, 0x10u },             /* a target's frame, and all that is written beside it */
     { 0x00164E00u, 29, 0x00u },                 /* what a missile's seeker looks at */
     { 0x0016481Cu, 29, 0x20u },                 /* where to aim the gun */
     { 0x00165510u, 17, 0x00u }, { 0x00165880u, 29, 0x10u }, { 0x00165A00u, 16, 0x00u },     /* where a bomb will hit */
@@ -144,8 +145,11 @@ static int packet(ps2_ctx *ctx, void *user) {
     if (now.where == TARGET)
         for (i = 0; i < (int)(sizeof points / sizeof *points); i++) {
             if (points[i].caller != caller) continue;
-            if (points[i].reg) at_point(ctx->r[points[i].reg].uw[0] + points[i].off);
-            else { now.note.placed = 1; now.known = 1; now.turn++; }
+            if (points[i].reg) {
+                at_point(ctx->r[points[i].reg].uw[0] + points[i].off);
+                now.note.target = caller == FRAME_OF_TARGET;
+            }
+            else { now.note.placed = 1; now.note.target = 0; now.known = 1; now.turn++; }
         }
     if (!now.known) return 0;
     if (now.where == LADDER) now.turn++;            /* one for each packet, see ladder() */

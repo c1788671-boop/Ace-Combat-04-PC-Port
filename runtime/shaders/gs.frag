@@ -6,6 +6,7 @@ layout(location = 2) in float v_fog;
 layout(location = 3) flat in uint v_round_uv;
 layout(location = 4) flat in uvec2 v_clamp;
 layout(location = 5) in vec4 v_craft;
+layout(location = 6) flat in vec2 v_corner;
 
 layout(location = 0, index = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_blend;
@@ -15,6 +16,7 @@ layout(set = 1, binding = 0) uniform sampler2D dsttex;
 layout(set = 3, binding = 0) uniform sampler2D clutrt;   // render target holding a CLUT, a palette, the next
                                                          // mip level, or how far one sees into the clouds
 layout(set = 4, binding = 0) uniform sampler2D clouds;
+layout(set = 5, binding = 0) uniform sampler2D grown;   // of a picture of the ground: what grow.frag has made of it
 
 layout(push_constant) uniform PC {
     vec2  inv_size;
@@ -30,7 +32,9 @@ layout(push_constant) uniform PC {
     uint  water;    // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
                     // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex;
                     // 5, 6: aircraft, with the shadow map in dsttex; 5: its alpha is how much it shines;
-                    // fogcol.w: 0 for its glass; 7: the sky, the sun's halo; 8: an aircraft that was shot down
+                    // fogcol.w: 0 for its glass; 7: the sky, the sun's halo; 8: an aircraft that was shot down;
+                    // 9: a caption, fogcol.x: how dark its edge is, .y: that it is soft; 10: a strip of a film; 11: the frame around an enemy, with the
+                    // scene's depth in dsttex
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
 
@@ -39,6 +43,7 @@ layout(push_constant) uniform PC {
 
 const uint RUV_SPRITE = 1u << 29;
 const uint RUV_CLAMP  = 1u << 30;
+const uint RUV_MARK   = 1u << 31;       // see PS2_VK_RUV_MARK
 
 float gs_wrap(float t, uint mode, float lo, float hi, float size, bool own) {
     if (mode == 0u) return own ? mod(t, max(size, 1.0)) : t;
@@ -322,7 +327,7 @@ vec4 craft(vec4 c, vec3 paint) {
         col = (col * min(c.a, 1.0) * (1.0 - much) + around * much + shine) / max(cover, 0.01);
     } else col = mix(col, around, much) + shine;
     col = mix(col, 1.0 - 0.35 * exp(-(col - 0.65) / 0.35), step(0.65, col));    // bright paint keeps its shape
-    c.rgb *= 0.52 + 0.48 * craft_shade(p);      // the game's light, far away
+    c.rgb *= 0.52 + 0.48 * mix(craft_shade(p), 1.0, sea.l_shady.w);     // the game's light, far away
     return mix(c, vec4(col, cover), v_craft.w);
 }
 
@@ -335,6 +340,29 @@ float depth_before(float z, uint nearer) {
     if (nearer == 1u) z = min(z, max(0.8 * z, sqrt(1e8 + 24000.0 * z) - 1e4));
     if (nearer == 2u) z /= 1.5;
     return z / 16777215.0;
+}
+
+/* A letter with a dark edge may be drawn a little larger than it is: 0 beside its own texels. */
+float in_letter(vec2 at, vec2 lo, vec2 hi) {
+    vec2 off = max(lo - at, at - hi);
+    return clamp(3.0 - 4.0 * max(off.x, off.y), 0.0, 1.0);
+}
+
+/* The frame around an enemy, see PS2_VK_RUV_MARK.  at: rows from its middle.  Its line has a dark edge to stand out against by day. */
+vec4 mark(vec2 at, vec2 pixel, vec2 reach, bool hexagon, vec4 c) {
+    const float LINE = 0.47, EDGE = 3.0;        // rows: half as wide as the line, and how far the edge reaches
+    vec2 to = abs(at), way = to.x - reach.x > to.y - reach.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    float from = max(to.x - reach.x, to.y - reach.y);
+    if (hexagon) {      // its sides are upright, there is a corner at the top and one at the bottom
+        vec2 roof = normalize(vec2(reach.y * 0.533, reach.x));
+        float above = dot(to - vec2(0.0, reach.y), roof);
+        way = to.x - reach.x > above ? vec2(1.0, 0.0) : roof;
+        from = max(to.x - reach.x, above);
+    }
+    from = abs(from);
+    float line = clamp((LINE - from) / length(way * pixel) + 0.5, 0.0, 1.0) * c.a;
+    float dark = 0.5 * c.a * (1.0 - smoothstep(0.0, EDGE, from)) * (1.0 - line), all = line + dark;
+    return vec4(c.rgb * (line + 0.25 * dark) / max(all, 1e-4), all);
 }
 
 void main() {
@@ -358,6 +386,16 @@ void main() {
     }
     if ((pc.flags.w & 3u) == 1u) { out_color = vec4(1.0, 0.0, 1.0, 1.0); return; }
     if ((pc.flags.w & 3u) == 2u) { out_color = vec4(v_color.rgb, 1.0); return; }
+    if ((pc.water == 0u || pc.water == 11u) && (v_round_uv & RUV_MARK) != 0u) {
+        if (pc.water == 11u) {          // what is nearer hides it, except for the player's own aircraft
+            float z = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).r;
+            if (z > gl_FragCoord.z && z < pc.fogcol.x) discard;
+        }
+        out_color = mark(v_stq.xy, abs(vec2(gdx.x, gdy.y)), vec2(v_clamp & 0xFFFFu) / 256.0, (v_clamp.x & (1u << 31)) != 0u,
+                         vec4(v_color.rgb * (128.0 / 255.0), v_color.a));
+        out_blend = vec4(out_color.a);
+        return;
+    }
     vec4 c = v_color;
     uint f = pc.flags.x;
     if ((f & (1u << 24)) != 0u) {
@@ -408,6 +446,7 @@ void main() {
     }
 
     vec2 tile = vec2(0.0);      // where in its picture a ground tile is looked up
+    float edge = 0.0;           // of a caption: how much of its letters is right beside this place
     if (pc.flags.y != 0u) {
         vec2 tc;
         if (fst) tc = v_stq.xy;
@@ -432,14 +471,15 @@ void main() {
             tc.y = sprite_round(tc.y, (ruv >> 2) & 3u,
                 int((ruv >> 16) & 4095u) - 2048, pix.y);
         }
-        if (!point && pc.scale > 1.0 && (v_round_uv & RUV_CLAMP) != 0u) {
+        vec2 lo = vec2(-1e6), hi = vec2(1e6);
+        if ((v_round_uv & RUV_CLAMP) != 0u) {
+            lo = vec2(float(int(v_clamp.x << 16) >> 16),
+                      float(int(v_clamp.y << 16) >> 16)) / 16.0;
+            hi = vec2(float(int(v_clamp.x) >> 16),
+                      float(int(v_clamp.y) >> 16)) / 16.0;
             /* keep upscaled sub-pixels inside the texels the sprite samples
                at native resolution, so its edges do not bleed */
-            vec2 lo = vec2(float(int(v_clamp.x << 16) >> 16),
-                           float(int(v_clamp.y << 16) >> 16)) / 16.0;
-            vec2 hi = vec2(float(int(v_clamp.x) >> 16),
-                           float(int(v_clamp.y) >> 16)) / 16.0;
-            tc = clamp(tc, lo, hi);
+            if (!point && pc.scale > 1.0) tc = clamp(tc, lo, hi);
         }
         if (!point && (f & (1u << 25)) != 0u) tc -= 0.5;
         vec2 unwrapped_tc = tc;
@@ -488,6 +528,18 @@ void main() {
             vec2 st = fst ? v_stq.xy / pc.tex_size : v_stq.xy / max(v_stq.z, 1e-9);
             t = mix(t, sample_next_level(st, point, (f & (1u << 25)) != 0u, foot), mip_w);
         }
+        if (pc.water == 9u) {
+            vec2 size = hd > 0 ? pc.tex_size : pc.img_size;
+            bool soft = pc.fogcol.y > 0.0;      // for small letters: a shadow around them that fades within two pixels of the game's
+            for (int i = 0; i < (soft ? 63 : 8); i++) {
+                float way = 0.785398 * float(i);
+                vec2 to = soft ? vec2(0.5 * float(i % 9 - 4), 0.65 * float(i / 9 - 3)) : vec2(cos(way), sin(way)), beside = pc.scale * (to.x * gdx + to.y * gdy);
+                float there = textureLod(tex, clamp(unwrapped_tc + beside + 0.5, lo, hi) / size, 0.0).a * in_letter(v_stq.xy + beside, lo, hi);
+                edge = soft ? edge + 0.15 * exp(-0.7 * dot(to, to)) * there : max(edge, there);
+            }
+            t *= in_letter(v_stq.xy, lo, hi);
+            edge = clamp((edge - t.a) * c.a, 0.0, 1.0);
+        }
         if ((pc.flags.y & 2u) != 0u) {
             /* PSMT8H read from a render target: the index is the pixel's alpha
                byte (targets keep alpha as a/128), looked up in the palette
@@ -521,14 +573,24 @@ void main() {
 
     float water = pc.water == 1u ? open_water(c.a) : 0.0;
     float solid = 1.0;      // less where the game's ground, and what stands on it, thins out before its end
+    if (pc.water == 10u) solid = clamp(v_stq.x + ((f & (1u << 25)) != 0u ? 0.5 : 1.0), 0.0, 1.0);       // a strip of a film sets in over the one before
     if ((pc.flags.w & 4u) != 0u) {
         float ahead = 1.0 / nearness(gl_FragCoord.z);
         vec3 to = look(gl_FragCoord.xy / pc.scale);
         if (pc.water == 1u) {
+            // the depth is too coarse for the way the ground slopes; what the game looks its picture up with tells the same, but finely
+            float same = nearness(v_corner.x) * v_stq.z / v_corner.y;
+            if (abs(same * ahead - 1.0) < 1e-3) ahead = 1.0 / same;
             vec3 p = out_there(to * ahead / 4.92), px = dFdx(p), py = dFdy(p), n = normalize(cross(px, py));
             dots_at = tile;
             dots_open = tcc;
-            dots_per_metre = mat2(gdx, gdy) * inverse(mat2(px.xy, py.xy));
+            dots_within = vec4(pc.clamp_uv.xz, pc.clamp_uv.yw);
+            float finer = float(max((pc.flags.y >> 2) & 15u, 1u));
+            dots_all = pc.img_size / finer;
+            dots_level = log2(finer);
+            // from the middle of the tile, or close by it is not exact enough: a tree would have a shadow at one pixel, and none at the next
+            vec2 dots = v_craft.xy / v_stq.z * pc.tex_size;
+            dots_per_metre = mat2(dFdx(dots), dFdy(dots)) * inverse(mat2(px.xy, py.xy));
             float a = length(px), b = length(py), foot = pow(max(a, b), 0.7) * pow(min(a, b), 0.3);     // less than it is where one looks along the ground
             if (water < 1.0) c.rgb = mix(close_ground(c.rgb, p, n.z < 0.0 ? -n : n, foot, dots_about(tile, c.rgb), 0.3 + 0.7 * past_clouds(p, 1.0)), c.rgb, water);
         }
@@ -548,6 +610,12 @@ void main() {
     }
     if (water > 0.0) c.rgb = mix(c.rgb, sea_tile(gl_FragCoord.xy / pc.scale, gl_FragCoord.z), water);
 
+    if (pc.water == 9u) {       // light, and a dark edge around it
+        float much = clamp(c.a, 0.0, 1.0);
+        out_color = vec4(c.rgb * much, c.a);
+        out_blend = vec4(1.0 - pc.fogcol.x * edge);
+        return;
+    }
     if (ate) {
         bool pass;
         if      (atst == 0u) pass = false;

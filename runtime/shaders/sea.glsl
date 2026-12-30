@@ -15,7 +15,7 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 rise;              // upwards in the picture's axes: right, down, ahead
     vec4 reach;             // x: metres after which a third is left in the haze; yz: from where to where, in game units
                             // ahead, the game's ground gives way to land.frag's; w: 1 when one haze lies over all
-    vec4 shine, glow;       // direction to the sun: east, north, up; the colour of its reflection, w: how much of it
+    vec4 shine, glow;       // direction to the sun: east, north, up; w: 1 in country with woods; the colour of its reflection, w: how much of it
     vec4 haze[HAZE];        // the sky's colours around the horizon, 0.01 apart in the sine of the angle
     // light on aircraft (ps2_craft.h), directions in the camera's axes: right, down, ahead
     vec4 lens;              // 1 / focal lengths, middle of the picture
@@ -48,10 +48,11 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 l_slant;           // metres east and north for each metre up to the sun; middle of the clouds above the camera, and how far
                             // they reach around it
     vec4 l_sunny, l_shady;  // light from the sun and from the sky, together about 1; w: how much brighter lit ground gets, 0: all
-                            // stays as the game paints it
+                            // stays as the game paints it; 1 when clouds close the sky, whose light the game has painted then
     vec4 l_to;              // direction to the sun in the picture's axes; w: how torn the clouds' shadows are
     vec4 l_glow;            // the haze around the sun
     vec4 l_tone, l_white;   // see light.frag
+    uvec4 taken[512];       // where no tree grows, see ground.glsl
 } sea;
 layout(set = 2, binding = 1) uniform sampler2D l_clouds;    // how thick the clouds are, how high they swell; from north to south
 layout(set = 2, binding = 2) uniform sampler2D l_land;      // half of how much sun the ground gets, how much of the sky it sees; from south to north
@@ -63,6 +64,10 @@ const float CLEARER = 1.8;
 
 // 1 / distance; stored depth is a straight line in it.
 float nearness(float z) { return (z + sea.depth.y) / sea.depth.x; }
+
+// The stored depth of a tree says so in its last bits, which are finer than it matters: contact.glsl leaves them out.
+float of_tree(float z) { return uintBitsToFloat((floatBitsToUint(z) & ~0xFFFu) | 0xA5Cu); }
+bool is_tree(float z) { return (floatBitsToUint(z) & 0xFFFu) == 0xA5Cu; }
 
 // The haze over sea, ground and all that stands on it: how much of a thing's own colour is left
 // after so many metres.
@@ -313,13 +318,14 @@ vec4 sea_color(vec2 xy) {
     float mirror = 0.02 + 0.98 * pow(1.0 - min(facing, 1.0), 5.0);
     vec3 away = reflect(-view, normal);
     float up = abs(away.z);
-    float sunny = past_clouds(vec3(from, -sea.eye.z), foot);
+    float sunny = past_clouds(vec3(from, -sea.eye.z), foot), bright = mix(sunny, 1.0, sea.l_shady.w);
+    float direct = mix(sunny, smoothstep(1.0 - sea.l_cast.w, 1.0, sunny), sea.l_shady.w);      // clouds that close the sky hide the sun itself
     // light that has been in the water, brighter on the side of a wave that faces the open sky
     vec3 body = (sea.deep.rgb * (0.9 + 0.5 * patches.x) + 0.05 * sea.horizon.rgb + vec3(0.0, 0.016, 0.022))
-              * clamp(1.0 + 1.1 * dot(slope, sea.wave[0].xy), 0.6, 1.6) * (0.6 + 0.4 * sunny);
+              * clamp(1.0 + 1.1 * dot(slope, sea.wave[0].xy), 0.6, 1.6) * (0.6 + 0.4 * bright);
     // colours are for the screen; light itself, about their square, is what adds up
     vec3 sky = beside_sun(sea_sky(sqrt(up * up + tilt)), dot(vec3(away.xy, up), sea.shine.xyz), sea.shine.z, sea.high.rgb, sea.l_glow), c = mix(body * body, sky * sky, mirror);
-    c *= 0.72 + 0.28 * sunny;       // where the sun does not get to, a cloud is what the water mirrors
+    c *= 0.72 + 0.28 * bright;      // where the sun does not get to, a cloud is what the water mirrors
     if (sea.glow.w > 0.0) {
         // the sun: as much of it as there are waves, down to the smallest, that tilt so as to throw it here
         vec3 to = view + sea.shine.xyz;
@@ -328,7 +334,7 @@ vec4 sea_color(vec2 xy) {
         float a = sqrt(wide), high = max(sea.shine.z, 0.02);
         float open = 0.5 * high / (high * mix(a, 1.0, view.z) + view.z * mix(a, 1.0, high));      // not hidden by other waves
         float much = 0.02 + 0.98 * pow(1.0 - clamp(dot(view, normalize(to)), 0.0, 1.0), 5.0);
-        c = 1.0 - (1.0 - min(c, 1.0)) * exp(-0.24 * sunny * sea.glow.w * sea.glow.rgb * much * open * there);
+        c = 1.0 - (1.0 - min(c, 1.0)) * exp(-0.24 * direct * sea.glow.w * sea.glow.rgb * much * open * there);
     }
     c = sqrt(c);
     float seen = 1.0 - smoothstep(1.0, 4.0, foot);

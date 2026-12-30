@@ -728,9 +728,9 @@ void tab_post() {
          "and oil and fall by themselves. Off is the look of the original game. Needs modern lighting.");
     static const char *const CLOUD_QUALITY[] = {"Original", "Low", "Medium", "High"};
     if (ImGui::Combo("Clouds", &ps2_cfg.scene_clouds, CLOUD_QUALITY, 4)) gfx_changed(0);
-    help("Thick clouds lit by the sun that you can fly through, in the places of the game's flat "
-         "ones and on to the horizon. High is the sharpest and costs the graphics card the most. "
-         "Needs modern lighting.");
+    help("Thick clouds lit by the sun that you can fly through, on to the horizon. They cover as "
+         "much of the sky as the mission's briefing says. High is the sharpest and costs the "
+         "graphics card the most. Needs modern lighting.");
     ImGui::BeginDisabled(!ps2_cfg.scene_clouds);
     bool wet = ps2_cfg.scene_flight != 0;
     if (ImGui::Checkbox("Clouds act on the aircraft", &wet)) { ps2_cfg.scene_flight = wet; gfx_changed(0); }

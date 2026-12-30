@@ -175,6 +175,9 @@ vec4 flame(vec3 v, float behind) {
     float s, t, all = pass(v, s, t);
     if (t > behind || all != s) discard;
     vec3 u = v_b - v_a, o = v * t - (v_a + u * s), side = normalize(cross(u, v) + 1e-6);
+    // who looks along one that is close by would see rings around where it points
+    float askew = mix(1.0, smoothstep(0.08, 0.30, length(cross(u, v)) / (length(u) * length(v))), smoothstep(0.03, 0.12, v_round.x / t));
+    if (askew <= 0.0) discard;
     float own = float(v_what.x & 1023u), y = dot(o, side) / v_round.x, along = s * length(u) / v_round.x, wind = along - v_state.z * 19.0;
     y += (sea_noise(vec2(wind * 0.45, own)).x - 0.5) * 1.3 * s;
     // it is made of the same cells as the ball of fire, drawn out by the wind and flying off with it
@@ -188,7 +191,7 @@ vec4 flame(vec3 v, float behind) {
     if (shot) wide = mix(0.75, 0.95, s) * pow(max(1.0 - s, 0.0), 0.7);
     float shreds = shot ? 0.6 + 1.0 * s : 0.45 + 2.6 * smoothstep(0.0, 1.0, s);     // towards its tip the wind tears it apart
     float body = wide - abs(y) - shreds * (0.60 - fold) - 0.75 * root * root;
-    float a = smoothstep(0.0, 0.10 + 1.5 * t / (pc.lens.y * pc.target.z) / v_round.x, body) * smoothstep(0.0, 0.35, along) * v_state.y * v_round.y;
+    float a = smoothstep(0.0, 0.10 + 1.5 * t / (pc.lens.y * pc.target.z) / v_round.x, body) * smoothstep(0.0, 0.35, along) * v_state.y * v_round.y * askew;
     if (a < 0.004) discard;
     float soot = smoothstep(0.36, 0.60, 1.0 - 0.62 * dot(cells, vec3(0.6, 0.3, 0.1)) - 0.38 * dot(finer, vec3(0.5, 0.3, 0.2)));
     float hot = clamp((1.20 - 0.85 * s) * mix(0.42, 1.0, smoothstep(0.0, 0.55, body)) * (0.6 + 0.4 * v_state.x) - (0.18 + 0.62 * s) * soot, 0.0, 1.0);
@@ -219,8 +222,8 @@ vec4 line(vec3 v, float behind) {
     pass(v, s, t);
     if (t > behind) discard;
     vec3 o = v * t - (v_a + (v_b - v_a) * s);
-    float d = length(o), r = mix(v_round.x, v_round.y, s);
-    bool spray = v_what.y == 1u && made() == 1u;
+    bool spray = v_what.y == 1u && made() == 1u, strand = v_what.y == 5u;
+    float d = length(o), r = mix(v_round.x, v_round.y, strand ? s * s * (3.0 - 2.0 * s) : s);
     if (v_what.y == 1u && !spray) {                 // a drop: an egg from a to b with its thick end at a, and no two are alike
         vec3 mid = 0.5 * (v_a + v_b), k = v_a - v_b;
         t = max(dot(v, mid) / vv, 0.05);
@@ -258,12 +261,14 @@ vec4 line(vec3 v, float behind) {
         return vec4(through_haze(thrown_up(light, 0.0, 9.0), -eye, far, t) * a, a);
     }
     float x = clamp(d / wide, 0.0, 1.0);
-    vec3 normal = normalize(o / max(wide, 1e-4) + eye * sqrt(max(1.0 - x * x, 0.0)));
-    float see = max(dot(normal, eye), 0.0), mirror = 0.02 + 0.30 * pow(1.0 - see, 3.0);
+    vec3 normal = o / max(wide, 1e-4) + eye * sqrt(max(1.0 - x * x, 0.0)), u = v_b - v_a;
+    if (strand) normal += u * (6.0 * s * (1.0 - s) * (v_round.x - v_round.y) / max(dot(u, u), 1e-6));     // it is not even, and shines at a few places
+    normal = normalize(normal);
+    float see = max(dot(normal, eye), 0.0), mirror = 0.02 + 0.06 * pow(1.0 - see, 3.0);
     vec3 around = (sea.reach.w > 0.0 ? haze_along(normalize(v)) : sea.fog.rgb) * (0.55 + 0.45 * dot(normal, sea.rise.xyz));
     vec3 col = vec3(0.020, 0.015, 0.012) + around * mirror + vec3(0.9, 0.85, 0.78) * pc.sun.w * pow(max(dot(normal, normalize(pc.sun.xyz + eye)), 0.0), 50.0) * 0.28;
     col = through_haze(col, normalize(v), far, t);
-    float a = cover * clamp((t - 0.8) / 3.0, 0.0, 1.0);
+    float a = cover * smoothstep(1.0, 9.0, t);      // right before the lens it would be a black pipe
     return vec4(col * a, a);
 }
 

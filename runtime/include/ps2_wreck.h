@@ -22,7 +22,7 @@ typedef struct {
     float turn[3][3];           /* where its right, down and nose point */
     int hp;                     /* 0: shot down */
     u8 type, kind;              /* kind: 0 flown by a player, 1 another aircraft */
-    u8 gone;                    /* in a replay: how often in a row it was not there */
+    u8 gone;                    /* in a replay: how often in a row it was not there, 255: not seen yet */
     u8 still;                   /* how often in a row it had not moved though the clock went on */
 } ps2_wreck_object;
 #define PS2_WRECK_BURSTS 64
@@ -38,6 +38,8 @@ typedef struct {
 
 /* What the game's memory says about its aircraft (SLUS-20152).  w: what it said the last time, all 0 at first. */
 void ps2_wreck_read(const u8 *ram, ps2_wreck_world *w);
+/* Where all it has is just now, aircraft, vehicles and buildings that can be hit: metres east, north and up.  Returns how many. */
+u32 ps2_wreck_placed(const u8 *ram, double (*at)[3], u32 most);
 /* Between two of these: `then` for 0, `now` for 1. */
 void ps2_wreck_between(const ps2_wreck_world *then, const ps2_wreck_world *now, double t, ps2_wreck_world *w);
 /* Where an aircraft breaks apart, its own fire takes the place of the game's explosion (ps2_hle_wreck.c).  at: the

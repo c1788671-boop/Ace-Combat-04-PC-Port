@@ -14,13 +14,13 @@ static int wrong;
 #define CHECK(x, ...) do { if (!(x)) { if (wrong++ < 10) { printf(__VA_ARGS__); putchar('\n'); } } } while (0)
 
 static ps2_cloud_layer sky;
-static u8 game[256 * 256], swell[PS2_CLOUD_MAP * PS2_CLOUD_MAP], map[PS2_CLOUD_MAP_BYTES];
+static u8 game[256 * 256], swell[PS2_CLOUD_MAP * PS2_CLOUD_MAP], more[PS2_CLOUD_MAP * PS2_CLOUD_MAP], map[PS2_CLOUD_MAP_BYTES];
 static u8 noise[4 * PS2_CLOUD_NOISE * PS2_CLOUD_NOISE * PS2_CLOUD_NOISE];
 
 /* A round cloud 5 fields wide to each side and 3000 m up, so many fields to the east and north. */
 static void one_cloud(int east, int north) {
     for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) game[y * 256 + x] = hypot(x - 128 - east, 128 - y - north) <= 5 ? 255 : 0;
-    ps2_cloud_map(game, swell, 0, map);
+    ps2_cloud_map(game, swell, more, 0, 0, map);
     sky = (ps2_cloud_layer){ .any = 1, .middle = 3000, .high = 770, .low = 240, .wide = 3600 };
 }
 
@@ -58,6 +58,7 @@ int main(void) {
     CHECK(!ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam), "not a number taken for a camera");
     srand(4);
     ps2_cloud_noise(noise);
+    ps2_cloud_more(more);
     ps2_cloud_swell(swell);
     one_cloud(0, 0);
     /* what of the layer is in the picture, and how near */
@@ -146,6 +147,22 @@ int main(void) {
         CHECK(ps2_cloud_layer_read(ram, &l) && l.any && l.map == cover, "no clouds where there are some");
         CHECK(fabs(l.low - 241.7) < 0.5 && fabs(l.high - 772.2) < 0.5 && fabs(l.middle - l.low - 2800) < 0.1 && fabs(l.wide - 3626) < 1, "from %.0f m below to %.0f above %.0f, %.0f wide", l.low, l.high, l.middle, l.wide);
         CHECK(fabs(l.moved[0] + 10000) < 0.1 && fabs(l.moved[1] - 200) < 0.1 && l.age == 120, "the wind blew them %.0f, %.0f m in %.0f s", l.moved[0], l.moved[1], l.age);
+        for (int i = 0; i < 40; i++) {                                  /* in some maps they come down to where one fights, never up, and the rain begins below them */
+            const int rains = i == 8 || i == 28;
+            const float higher = 5000.0f * 4.92f, lower = 1100.0f * 4.92f;
+            double base, p[3] = { 0, 0, 0 };
+            ram[0x29F377] = (u8)i;
+            memcpy(ram + 0xF33100 + 0xC4, &higher, 4);
+            CHECK(ps2_cloud_layer_read(ram, &l), "map %d: no clouds", i);
+            base = l.middle - l.low;
+            CHECK(fabs(l.high - 772.2) < 0.5 && (fabs(base - 5000) < 0.1 || (base > 1200 && base < 2700)), "map %d: its clouds begin at %.0f m", i, base);
+            CHECK((base > 4999) == !strchr("\1\2\5\10\12\14\17\34\37", i ? i : 99), "map %d: %.0f m is not meant for it", i, base);
+            for (int k = 0; rains && k < 3; k++) { p[2] = base * (k == 0 ? 0.7 : k == 1 ? 0.9 : 1.01); CHECK(fabs(ps2_cloud_game_rain(ram, NULL, p) - (k == 0 ? 1 : k == 1 ? 0.5 : 0)) < 1e-3, "map %d: rain at %.0f m", i, p[2]); }
+            memcpy(ram + 0xF33100 + 0xC4, &lower, 4);
+            CHECK(ps2_cloud_layer_read(ram, &l) && fabs(l.middle - l.low - 1100) < 0.1, "map %d: clouds that are low already are at %.0f m", i, l.middle - l.low);
+            memcpy(ram + 0xF33100 + 0xC4, &high, 4);
+        }
+        ram[0x29F377] = 0;
         for (int i = 0; i < 5; i++) {                                   /* no wind is stronger than a storm of 70 m/s */
             const float winds[5][2] = { { 125, 0 }, { 380, 0 }, { 4938.2f, 0 }, { -900, 1200 }, { NAN, 3 } }, calm[2] = { 0, 0 };
             const double blows = 0.9 * hypot(winds[i][0], winds[i][1]) / 4.92, is = blows > 70 ? 70 / blows : 1;
@@ -173,7 +190,95 @@ int main(void) {
         }
         ram[0xF33100 + 0xC0] = 0x85;                                    /* high clouds and shadows, and none near by */
         NONE("clouds in a mission without");
+        {   /* what the briefings say; only cirrus is drawn after them, and only where the game has no clouds of its own */
+            static const u8 maps[18] = { 1, 2, 3, 16, 4, 5, 6, 7, 8, 9, 17, 10, 11, 18, 12, 13, 14, 15 };
+            const char *says[] = { "CONDITION >\nCLOUD 025%\n06000ft\n(Cu)", "CONDITION >\nCLOUD 000%\n00000ft\n(--)", "CONDITION >\nCLOUD 010%\n15000ft\n(Ci)",
+                                   "CONDITION >\nCLOUD 000%\n12000ft\n(Ci)", "CONDITION >\nCLOUD 101%\n12000ft\n(Ci)", "OPERATION >\nBLACKOUT" };
+            const u32 texts = 0x00A00000u, nowhere = 0x40000000u;
+            const float still[2] = { 0, 0 };
+            ps2_cloud_briefing b;
+            memcpy(ram + 0xF33100 + 0xD0, still, 8);
+            CHECK(!ps2_cloud_briefing_read(NULL, &b) && !ps2_cloud_ice_read(NULL, &l), "a briefing without a game");
+            for (int i = 0; i < 18; i++) {
+                const u32 at = texts + 64u * (u32)i;
+                char text[40];
+                memcpy(ram + 0x3A5330 + 20 * i + 16, &at, 4);
+                snprintf(text, sizeof text, "CONDITION >\nCLOUD %03d%%\n%05dft\n(Ci)", i + 1, 10000 + 100 * i);
+                memcpy(ram + at, text, sizeof text);
+            }
+            for (int i = 0; i < 18; i++) {
+                ram[0x29F377] = maps[i];
+                CHECK(ps2_cloud_briefing_read(ram, &b) && fabs(b.cover - 0.01 * (i + 1)) < 1e-9 && fabs(b.height - 0.3048 * (10000 + 100 * i)) < 1e-6 && b.ice, "mission %d: %.0f %% at %.0f m", i + 1, 100 * b.cover, b.height);
+                CHECK(ps2_cloud_ice_read(ram, &l) && l.any && l.ice && l.cover == b.cover && fabs(l.middle - l.low - b.height) < 1e-6 && fabs(l.moved[0] + 10000) < 0.1, "mission %d: no clouds of ice at %.0f m", i + 1, b.height);
+            }
+            for (int i = 0; i < 40; i++) if (!i || i > 18) {
+                ram[0x29F377] = (u8)i;
+                CHECK(!ps2_cloud_briefing_read(ram, &b) && !ps2_cloud_ice_read(ram, &l) && !l.any, "a briefing for map %d", i);
+            }
+            ram[0xF33100 + 0xC0] = 0x82;                                /* with clouds of its own these cover what the briefing says, and elsewhere what they do */
+            for (int i = 0; i < 40; i++) {
+                int mission = 0;
+                while (mission < 18 && maps[mission] != i) mission++;
+                ram[0x29F377] = (u8)i;
+                CHECK(ps2_cloud_layer_read(ram, &l) && !l.ice && fabs(l.cover - (mission < 18 ? 0.01 * (mission + 1) : 0)) < 1e-9, "map %d: its clouds are to cover %.0f %%", i, 100 * l.cover);
+            }
+            ram[0xF33100 + 0xC0] = 0x85;
+            ram[0x29F377] = 6;                                          /* mission 7 */
+            for (u32 i = 0; i < sizeof says / sizeof *says; i++) {
+                const int told = i < 4;
+                memcpy(ram + texts + 64 * 6, says[i], strlen(says[i]) + 1);
+                CHECK(ps2_cloud_briefing_read(ram, &b) == told && (!told || b.ice == (i > 1)), "\"%s\" is not understood", says[i]);
+                CHECK(ps2_cloud_ice_read(ram, &l) == (i == 2) && l.any == (i == 2), "\"%s\": %s clouds", says[i], l.any ? "" : "no");
+            }
+            memcpy(ram + texts + 64 * 6, says[2], strlen(says[2]) + 1);
+            ram[0xF33100 + 0xC0] = 0x82;
+            CHECK(!ps2_cloud_ice_read(ram, &l), "clouds of ice above those of the game");
+            ram[0xF33100 + 0xC0] = 0x85;
+            memcpy(ram + 0x3A5330 + 20 * 6 + 16, &nowhere, 4);
+            CHECK(!ps2_cloud_briefing_read(ram, &b) && !ps2_cloud_ice_read(ram, &l), "a briefing from beyond the memory");
+        }
         free(ram);
+    }
+    {   /* clouds of ice: streaks without a seam, as many as asked for; their layer has no towers, and its map lies across */
+        static u8 ice[PS2_CLOUD_MAP * PS2_CLOUD_MAP];
+        const int n = PS2_CLOUD_MAP;
+        const ps2_cloud_layer thin = { .any = 1, .ice = 1, .cover = 0.1, .middle = 4500, .high = 130, .low = 220, .wide = 1300 };
+        ps2_cloud_uniform v;
+        int step[2] = {0}, seam[2] = {0};
+        double last = 2, change[2] = {0};
+        ps2_cloud_ice(ice);
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) for (int k = 0; k < 2; k++) {
+            const int d = abs(ice[y * n + x] - (k ? ice[(y + 1) % n * n + x] : ice[y * n + (x + 1) % n])), edge = (k ? y : x) == n - 1;
+            if (edge && d > seam[k]) seam[k] = d;
+            if (!edge && d > step[k]) step[k] = d;
+            change[k] += d;
+        }
+        CHECK(seam[0] <= step[0] && seam[1] <= step[1], "the streaks have a seam (%d and %d, inside %d and %d)", seam[0], seam[1], step[0], step[1]);
+        CHECK(change[1] > 2 * change[0], "the streaks are no longer than wide: %.1f and %.1f from one place to the next", change[0] / n / n, change[1] / n / n);
+        for (int percent = 5; percent <= 20; percent += 5) {            /* counted as the shader adds them up */
+            const float limit = ps2_cloud_ice_limit(ice, percent / 100.0);
+            int above = 0;
+            for (int y = 0; y < n; y += 2) for (int x = 0; x < n; x += 2) {
+                float sum = ice[y * n + x] / 255.0f;
+                for (int k = 0; k < 2; k++) {
+                    const float size = k ? 17 : 5, shift = k ? 0.71f : 0.37f;
+                    sum += (k ? 0.3f : 0.5f) * (ice[(int)(y * size + shift * n) % n * n + (int)(x * size + shift * n) % n] / 255.0f - 0.5f);
+                }
+                above += sum > limit;
+            }
+            CHECK(fabs(400.0 * above / (n * n) - percent) < 0.5 && limit < last, "%.1f %% of the sky instead of %d", 400.0 * above / (n * n), percent);
+            last = limit;
+        }
+        at[0] = 500; at[1] = -700; at[2] = 1500;
+        matrix(m, at, 0.3, 0.2, 0);
+        ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
+        CHECK(ps2_cloud_view(&thin, &cam, 512, 448, &u) > 0, "clouds of ice are not in the picture");
+        cam.at[0] += 1000 * 0.866; cam.at[1] -= 1000 * 0.5;             /* a way along them */
+        ps2_cloud_view(&thin, &cam, 512, 448, &v);
+        CHECK(fabs(remainder(v.map[0] - u.map[0] - 1000 / (256 * FIELD), 1)) < 1e-5 && fabs(remainder(v.map[1] - u.map[1], 1)) < 1e-5, "they lie another way");
+        at[2] = 4680; matrix(m, at, 0.3, -0.2, 0);                      /* 50 m above them, looking down */
+        ps2_cloud_game_camera(m, 342.8f, 533.2f, 512, 448, &cam);
+        CHECK(ps2_cloud_view(&thin, &cam, 512, 448, &u) > 50, "clouds of ice tower up");
     }
     {   /* the map with all its sizes */
         static u8 other[PS2_CLOUD_MAP_BYTES];
@@ -191,19 +296,19 @@ int main(void) {
         CHECK(lo < 64 && hi > 192 && seam <= step, "the swell is flat (%d to %d) or has a seam (%d, inside %d)", lo, hi, seam, step);
         for (int full = 0; full < 2; full++) {
             memset(game, full ? 255 : 0, sizeof game);
-            ps2_cloud_map(game, swell, 0, map);
+            ps2_cloud_map(game, swell, more, 0, 0, map);
             for (u32 i = 0; i < PS2_CLOUD_MAP_BYTES; i += 2) CHECK(map[i] == game[0], "a sky %s clouds is not even", full ? "full of" : "without");
         }
         for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) game[y * 256 + x] = (u8)(rand() % 256 * (rand() % 3 > 0));
-        ps2_cloud_map(game, swell, 0, map);
+        ps2_cloud_map(game, swell, more, 0, 0, map);
         {   static u8 there[256 * 256];                                /* another map of the same, 77 fields east and 200 south */
             int off = 0;
             for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) there[((y + 200) & 255) * 256 + ((x + 77) & 255)] = game[y * 256 + x];
-            ps2_cloud_map(there, swell, 0, other);
+            ps2_cloud_map(there, swell, more, 0, 0, other);
             for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) off += other[2 * (((y + 400) % n) * n + (x + 154) % n)] != map[2 * (y * n + x)];
             CHECK(!off, "%d places differ when the map begins elsewhere", off);
             off = 0;
-            ps2_cloud_map(game, swell, 1, other);                       /* few clouds: where there are half as many, and as thick at most */
+            ps2_cloud_map(game, swell, more, 0, 1, other);                       /* few clouds: where there are half as many, and as thick at most */
             for (int i = 0; i < n * n; i++) off += abs(other[2 * i] - (map[2 * i] > 127 ? 2 * map[2 * i] - 255 : 0)) > 2 || other[2 * i + 1] != map[2 * i + 1];
             CHECK(!off, "%d places have more or less than a few clouds", off);
         }
@@ -211,12 +316,72 @@ int main(void) {
         for (int k = 0; k < 2; k++)                                     /* the last size is one place: the mean of all */
             CHECK(fabs(map[PS2_CLOUD_MAP_BYTES - 2 + k] - (double)sum[k] / (n * n)) < 3, "the smallest map has %d, not %.0f", map[PS2_CLOUD_MAP_BYTES - 2 + k], (double)sum[k] / (n * n));
     }
+    {   /* as many clouds as a briefing says: the game's own shrink or grow, new ones come where it has none, and nowhere is it empty or full for miles */
+        static const int covers[] = { 5, 10, 25, 50, 80, 95, 100 };
+        const int n = PS2_CLOUD_MAP;
+        int lo = 255, hi = 0, step = 0, seam = 0;
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+            const int v = more[y * n + x], a = abs(v - more[y * n + (x + 1) % n]), b = abs(v - more[(y + 1) % n * n + x]);
+            lo = v < lo ? v : lo; hi = v > hi ? v : hi;
+            if (x == n - 1 && a > seam) seam = a;
+            if (y == n - 1 && b > seam) seam = b;
+            if (x < n - 1 && y < n - 1) step = a > step ? a : b > step ? b : step;
+        }
+        CHECK(lo < 64 && hi > 192 && seam <= step, "where new clouds come is all alike (%d to %d) or has a seam (%d, inside %d)", lo, hi, seam, step);
+        for (int kind = 0; kind < 3; kind++) {          /* round clouds everywhere; only in the west; a blue sky */
+            for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++)
+                game[y * 256 + x] = kind < 2 && (!kind || x < 128) && hypot(x % 32 - 16 + 5 * sin(y / 32 * 2.1), y % 32 - 16) < 11 ? 255 : 0;
+            for (u32 c = 0; c < sizeof covers / sizeof *covers; c++) {
+                const double want = covers[c] / 100.0;
+                static double across[PS2_CLOUD_MAP];
+                double side[2] = {0}, all = 0, kept = 0, least = 255, most = 0, full = 0, edge = 0;
+                memset(across, 0, sizeof across);
+                ps2_cloud_map(game, swell, more, want, 0, map);
+                for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+                    const int v = map[2 * (y * n + x)];
+                    across[x] += abs(v - map[2 * (y * n + (x + 1) % n)]) / (double)n;
+                    all += v > 0;
+                    full += v == 255;
+                    side[x / (n / 2)] += v > 0;
+                    kept += v > 0 && game[y / 2 * 256 + x / 2];
+                    least = v < least ? v : least; most = v > most ? v : most;
+                    CHECK(map[2 * (y * n + x) + 1] == swell[y * n + x], "how high they swell has changed");
+                }
+                all /= n * n;
+                for (int x = 0; x < n - 1; x++) edge = fmax(edge, across[x]);
+                CHECK(fabs(all - want) < 0.05 && across[n - 1] <= 1.1 * edge, "%.0f %% of the sky instead of %d; at the seam it changes by %.1f, inside by %.1f", 100 * all, covers[c], across[n - 1], edge);
+                for (int k = 0; k < 2 && c > 1; k++) CHECK(side[k] / (n * n / 2) > 0.45 * want && 1 - side[k] / (n * n / 2) >= 0.3 * (1 - want), "%d %%: the %s has %.0f", covers[c], k ? "east" : "west", 200 * side[k] / (n * n));
+                CHECK(kind || c > 2 || kept / n / n > 0.85 * all, "%d %%: only %.0f of 100 parts are where the game has clouds", covers[c], 100 * kept / n / n / all);
+                CHECK(c < 6 ? least == 0 && most == 255 : least >= 127 && most > 240 && full < 0.5 * n * n, "%d %%: from %.0f to %.0f thick, and so on %.0f of 100 places", covers[c], least, most, 100 * full / n / n);
+            }
+        }
+    }
+    {   /* a closed layer hides what is behind it, and one that is all but closed has holes */
+        const int n = PS2_CLOUD_MAP;
+        const float up[3] = { 0, 0, 1 };
+        for (int closed = 0; closed < 2; closed++) {
+            int through = 0, bright = 0;
+            memset(game, 0, sizeof game);
+            ps2_cloud_map(game, swell, more, closed ? 1.0 : 0.9, 0, map);
+            sky = (ps2_cloud_layer){ .any = 1, .cover = closed ? 1.0 : 0.9, .middle = 3000, .high = 770, .low = 240, .wide = 3600 };
+            for (int i = 0; i < 2500; i++) {
+                ps2_cloud_flight fly = {0};
+                double p[3] = { (i % 50) * 2131.0, (i / 50) * 2131.0, 500 };
+                ps2_cloud_fly(&fly, &sky, map, noise, p, up, 1);
+                through += fly.light > 0.6;
+                bright += fly.light > 0.1;
+            }
+            CHECK(closed ? !through && bright < 400 : through > 200 && bright > 600, "%d of 2500 places below %s clouds are in the sun, and %d get some of it", through, closed ? "closed" : "broken", bright);
+            ps2_cloud_view(&sky, &cam, 512, 448, &u);
+            CHECK(u.sun[3] == closed && n, "the shader takes them for %s", closed ? "broken" : "closed");
+        }
+    }
     {   /* a ceiling made of blocks: its borders, straight in the game's map, wander off and come back, and it still repeats */
         const int n = PS2_CLOUD_MAP;
         double sum = 0, square = 0;
         int lines = 0, step = 0, seam = 0, solid = 0;
         for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) game[y * 256 + x] = x / 64 & 1 ? 255 : 0;
-        ps2_cloud_map(game, swell, 0, map);
+        ps2_cloud_map(game, swell, more, 0, 0, map);
         for (int y = 0; y < n; y++) {
             int border = 0;
             for (int x = 0; x < n; x++) {
@@ -261,7 +426,7 @@ int main(void) {
         {   /* under a full sky a few towers stand out of the layer; with few clouds none is where the camera is */
             int tall[3] = {0}, near = 0;
             memset(game, 255, sizeof game);
-            ps2_cloud_map(game, swell, 0, map);
+            ps2_cloud_map(game, swell, more, 0, 0, map);
             for (int i = 0; i < 6000; i++) for (int k = 0; k < 3; k++) {
                 double p[3] = { 107000.0 * rand() / RAND_MAX, 107000.0 * rand() / RAND_MAX, 3000 + 770 * (k == 0 ? 0.3 : k == 1 ? 1.5 : 2.2) };
                 ps2_cloud_flight a = {0}, b = {0};
@@ -461,28 +626,29 @@ int main(void) {
         const double cell = 2048.0 / 4.92, wide = 256 * cell;
         double p[3] = { 700, -900, 500 }, q[3];
         if (!ram) return 1;
-        CHECK(ps2_cloud_game_rain(NULL, p) == 0, "rain without a game");
+        CHECK(ps2_cloud_game_rain(NULL, NULL, p) == 0, "rain without a game");
         memset(ram + 64, 255, 65536);           /* what lies where no pointer should lead */
         for (int map = 0; map < 36; map++) {
             const int patches = map == 1 || map == 31, everywhere = map == 8 || map == 28;
+            const double up = map == 1 ? 1900 : map == 8 ? 1300 : 2000;         /* these two come down */
             memset(ram + 0x4104D0, 0, 0x20);
             ram[0x29F377] = (u8)map;
-            CHECK(ps2_cloud_game_rain(ram, p) == 0, "map %d: rain without clouds", map);
+            CHECK(ps2_cloud_game_rain(ram, NULL, p) == 0, "map %d: rain without clouds", map);
             memcpy(ram + 0x4104D4, &bad, 4);
-            CHECK(ps2_cloud_game_rain(ram, p) == 0, "map %d: rain from beyond the memory", map);
+            CHECK(ps2_cloud_game_rain(ram, NULL, p) == 0, "map %d: rain from beyond the memory", map);
             memcpy(ram + 0x4104D4, &clouds, 4);
             memcpy(ram + 0xF33100 + 0xC4, &none, 4);
-            CHECK(ps2_cloud_game_rain(ram, p) == 0, "map %d: rain from clouds on the ground", map);
+            CHECK(ps2_cloud_game_rain(ram, NULL, p) == 0, "map %d: rain from clouds on the ground", map);
             memcpy(ram + 0xF33100 + 0xC4, &high, 4);
-            CHECK(ps2_cloud_game_rain(ram, p) == everywhere, "map %d: it rains %.2f without a map of the clouds", map, ps2_cloud_game_rain(ram, p));
+            CHECK(ps2_cloud_game_rain(ram, NULL, p) == everywhere, "map %d: it rains %.2f without a map of the clouds", map, ps2_cloud_game_rain(ram, NULL, p));
             memcpy(ram + 0x4104EC, &cover, 4);
             memcpy(ram + 0x4104D0, &drift, 4);
             memset(ram + drift + 0x20, 0, 12);
             memset(ram + cover, 255, 65536);
             for (int k = 0; k <= 24; k++) {                             /* it ends a little below the clouds */
-                double want = fmin(fmax((1.0 - k / 20.0) / (everywhere ? 0.2 : 0.1), 0), 1);
+                double want = fmin(fmax((1.0 - 100.0 * k / up) / (everywhere ? 0.2 : 0.1), 0), 1);
                 p[2] = 100.0 * k;
-                CHECK(fabs(ps2_cloud_game_rain(ram, p) - (patches || everywhere ? want : 0)) < 1e-6, "map %d: at %.0f m it rains %.2f", map, p[2], ps2_cloud_game_rain(ram, p));
+                CHECK(fabs(ps2_cloud_game_rain(ram, NULL, p) - (patches || everywhere ? want : 0)) < 1e-6, "map %d: at %.0f m it rains %.2f", map, p[2], ps2_cloud_game_rain(ram, NULL, p));
             }
             p[2] = 500;
             if (!patches) continue;
@@ -495,11 +661,24 @@ int main(void) {
                 else memset(ram + drift + 0x20, 0, 12);
                 for (int i = 0; i < 6; i++) {
                     q[0] = x + off[i][0] * cell; q[1] = y + off[i][1] * cell; q[2] = 500;
-                    CHECK(fabs(ps2_cloud_game_rain(ram, q) - off[i][2]) < 1e-3, "map %d: %.0f, %.0f m east and north it rains %.2f, not %.2f", map, q[0], q[1], ps2_cloud_game_rain(ram, q), off[i][2]);
+                    CHECK(fabs(ps2_cloud_game_rain(ram, NULL, q) - off[i][2]) < 1e-3, "map %d: %.0f, %.0f m east and north it rains %.2f, not %.2f", map, q[0], q[1], ps2_cloud_game_rain(ram, NULL, q), off[i][2]);
                 }
             }
+            memset(ram + drift + 0x20, 0, 12);
+            memset(ram + cover, 128, 65536);                            /* never harder than in the game, nor where no cloud is drawn */
+            for (int i = 0; i < 4; i++) {
+                static const u8 is[4] = { 0, 60, 128, 255 };
+                static u8 over[PS2_CLOUD_MAP_BYTES];
+                const double want = (is[i] < 128 ? is[i] : 128) / 255.0;
+                memset(over, 0, sizeof over);
+                over[2 * (300 * PS2_CLOUD_MAP + 200)] = is[i];
+                q[0] = (200.5 / 2 - 128) * cell; q[1] = (128 - 300.5 / 2) * cell; q[2] = 500;
+                CHECK(fabs(ps2_cloud_game_rain(ram, over, q) - want) < 1e-3, "map %d: below a cloud %d thick it rains %.2f, not %.2f", map, is[i], ps2_cloud_game_rain(ram, over, q), want);
+                q[0] += 0.6 * cell;
+                CHECK(ps2_cloud_game_rain(ram, over, q) == 0, "map %d: it rains beside the cloud", map);
+            }
             q[0] = NAN;
-            CHECK(ps2_cloud_game_rain(ram, q) == 0, "rain nowhere");
+            CHECK(ps2_cloud_game_rain(ram, NULL, q) == 0, "rain nowhere");
         }
         free(ram);
     }

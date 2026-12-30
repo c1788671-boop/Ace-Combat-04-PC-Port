@@ -26,6 +26,7 @@ typedef struct {
     int still;          /* the column that keeps its place when a wide picture takes the HUD back to its shape */
     float size;         /* 1: as large as the game draws it, 0: not at all */
     int placed;         /* it is already where it belongs, whatever else is said here */
+    int target;         /* the point is one of the game's objects: this is its frame, or stands beside it */
 } ps2_hud_note;
 
 /* In place of a note, around the windows in the middle: the pause menu, what opens from it, and the like.  They stay
