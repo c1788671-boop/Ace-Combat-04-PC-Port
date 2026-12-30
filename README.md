@@ -40,7 +40,7 @@ and points are the original's.
   <tr><th width="50%">Original look</th><th width="50%">This fork</th></tr>
   <tr>
     <td><img src="docs/images/mission-8-original.jpg" alt="Mission 8 in the original look: a veil of haze over the islands"></td>
-    <td><img src="docs/images/mission-8-fork.jpg" alt="Mission 8 in this fork: thick white clouds, and islands in a clear sea"></td>
+    <td><img src="docs/images/mission-8-fork.jpg" alt="Mission 8 in this fork: a few white clouds, and islands in a clear sea"></td>
   </tr>
   <tr>
     <td><img src="docs/images/mission-11-original.jpg" alt="Mission 11 in the original look: grey hills that end in haze"></td>
@@ -83,7 +83,7 @@ flight display is hidden in them.
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
 | **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees that stand up from the ground, folds and stones, and snow drifts instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
-| **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They are where the original has them, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. | Post-processing > Clouds |
+| **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They stand where the original's do, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. They cover as much of the sky as the briefing says: few in mission 15, all of it in missions 9 and 13. In seven missions they lie lower than in the original, where you fight. Missions 5, 7, 14, 16 and 17 have thin streaks high up, as high as their briefings say. | Post-processing > Clouds |
 | **Inside a cloud** | The view turns grey and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
 | **Fire and smoke** | Explosions with a white-hot core that cools to red, smoke and missile trails lit by the sun, and one slender flame behind each engine, a flat one behind the flat nozzles of the F-22 and the F-15S/MTD. | Post-processing > Modern explosions and smoke |
@@ -91,7 +91,7 @@ flight display is hidden in them.
 | **Shot-down aircraft** | They break apart: wings, tail and nose tear off along ragged lines, burn and spill oil. The wreck falls with a wide black trail that can be seen from miles away. In the sea it ends in a burst of fire and sparks, a column of water and a ring of foam; on land in an explosion and a cloud of dust, and burns on there. If it is your own, the camera stays close, in the replay too. Fly through the debris and there is oil on the lens. | Post-processing > Aircraft break apart |
 | **Sound effects** | Recordings of real jets, guns, rockets and explosions, wind that grows with speed, and rain on the canopy. Music and radio are unchanged. | Quick > Modern sound effects, and Engine loudness for your own engine |
 | **Cameras** | The outside camera swings behind the aircraft, the pilot's head gives way in turns and under thrust, and the picture shakes only when something shakes the aircraft. | None |
-| **Flight display** | About three quarters of its former size, which leaves more of the picture free. | None |
+| **Flight display** | About three quarters of its former size, which leaves more of the picture free. The frames around enemies are clear lines with a dark edge, easy to see before clouds and snow too. | None |
 
 **Modern lighting** is the main switch for the picture: the six rows below it need it, and
 without it the picture is the original game's, apart from the cameras, the flight display and
@@ -104,11 +104,10 @@ everything on. If the game slows down on yours, lower the internal resolution fi
 
 Known limits:
 
-- Only the first mission has been played with all of this. All 18 were looked at in short flights.
+- Nobody has played the whole campaign with all of this yet. All 18 missions were looked at in short flights.
 - If you are shot down high up, the picture fades to the replay before the wreck is down.
-- In a replay, aircraft that were shot down before it begins fall in one piece.
-- Trees are drawn into the ground. They hide each other, but not vehicles and buildings that stand among them.
-- Some dark slopes in mission 4 have no trees: the original's picture is too dark there to tell a wood from bare ground.
+- Mission 13 is overcast, as its briefing says, and about a third of the jamming airships float in the clouds or above
+  them: from the ravine you see only the frames around them.
 
 The [change history](CHANGELOG.md) describes each part in full, the
 [technical notes](docs/technical-notes.md) how it works.
