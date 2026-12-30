@@ -82,6 +82,7 @@
   In replays the lines at the bottom were too bright, and smoke, clouds and oil on the lens covered them.
 - Aircraft are lit pixel by pixel in every mission. In missions 2, 8, 12 and 16 none were, and in some others only
   a part of them.
+- The log no longer names your Windows account: your own folder is written as `~` in it.
 - The sun's path on the sea goes on to the horizon. It ended in a hard edge where the original's map ends. Dark
   squares no longer lie on the water below the aircraft in missions without cloud shadows.
 - Sea, clouds and distant land no longer jump for a single picture when the game is slow for a moment: they were drawn

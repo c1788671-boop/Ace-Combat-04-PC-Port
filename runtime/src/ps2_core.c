@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <string.h>
+#include <ctype.h>
 #include <math.h>
 #include <time.h>
 #include <pthread.h>
@@ -26,6 +28,34 @@ u32 ps2_trace_pos;
 
 static FILE *ps2_logfp;
 
+/* A log is what players pass on when something does not work, and the folder of whoever plays has their name in it: in a line it becomes ~. */
+static int without_home(char *line, int n) {
+    static char home[260];
+    static int len = -1;
+    int i, k, to = 0;
+    if (len < 0) {
+#ifdef _WIN32
+        const char *at = getenv("USERPROFILE");
+#else
+        const char *at = getenv("HOME");
+#endif
+        snprintf(home, sizeof home, "%s", at ? at : "");
+        len = (int)strlen(home);
+        while (len && (home[len - 1] == '/' || home[len - 1] == '\\')) len--;
+        for (k = 0; k < len; k++) home[k] = home[k] == '/' ? '\\' : (char)tolower((unsigned char)home[k]);
+    }
+    if (len < 4) return n;      /* nobody's name */
+    for (i = 0; i < n; ) {
+        for (k = 0; k < len && i + k < n && (line[i + k] == '/' ? '\\' : (char)tolower((unsigned char)line[i + k])) == home[k]; k++) {}
+        if (k == len && (i + k == n || !(isalnum((unsigned char)line[i + k]) || line[i + k] == '_' || line[i + k] == '-' || line[i + k] == '.' || line[i + k] == ' '))) {
+            line[to++] = '~';
+            i += k;
+        } else line[to++] = line[i++];
+    }
+    line[to] = 0;
+    return to;
+}
+
 void ps2_log(const char *fmt, ...) {
     char line[1024];
     int n;
@@ -36,6 +66,7 @@ void ps2_log(const char *fmt, ...) {
     va_end(ap);
     if (n < 0) return;
     if (n > (int)sizeof(line) - 3) n = (int)sizeof(line) - 3;
+    n = without_home(line, n);
     line[n] = '\n';
     line[n + 1] = 0;
     fwrite(line, 1, (size_t)n + 1, ps2_logfp);
