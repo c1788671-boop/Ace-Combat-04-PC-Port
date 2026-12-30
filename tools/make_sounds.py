@@ -225,8 +225,8 @@ save("loop-prop", loop(norm(shape(prop, [(500, 0), (4000, 5), (12000, 6)])), 12)
 save("loop-prop-near", loop(norm(steady(hum(load("G07-17", 26, 78)))), 12), original("D60D9C59"))
 
 # ---- the air, a cloud, rain, snow ----------------------------------------------------------------
-save("loop-wind", loop(steady(hum(load("G10-06", 24, 78))), 12), 0.10)
-save("loop-cloud", loop(shape(steady(hum(load("G56-18", 8, 74)), 0.4), [(300, 0), (2500, -4), (9000, -10)]), 14), 0.10)
+save("loop-wind", loop(steady(hum(load("G10-06", 24, 78))), 12), 0.037)
+save("loop-cloud", loop(shape(steady(hum(load("G56-18", 8, 74)), 0.4), [(300, 0), (2500, -4), (9000, -10)]), 14), 0.036)
 save("loop-rain", loop(high(load("R23-33", 0.4, 11.5), 200), 9), 0.62)
 # a cloud of snow does not patter: a storm rushes past, another stretch of it on the sides than in the middle
 storm = load("G56-18", 8, 76)

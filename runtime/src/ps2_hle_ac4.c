@@ -535,13 +535,17 @@ static int vag_block(vag_chan *c) {
         } else if (c->enable == VAG_LAST) c->enable = VAG_STOPPED;
         at = vag_buffer(c->now.ee, c->cur, &room);
     }
-    if (c->enable == VAG_STOPPED || !vag_full[c->now.ee][c->cur]) {
+    if (c->enable == VAG_STOPPED) {
         if (c->played && !c->dry) { c->dry = 1; vag_underruns++; }
         return 0;
     }
     c->dry = 0;
     at += c->pos / VAG_SECTOR * VAG_SECTOR * (u32)c->now.nch + c->pos % VAG_SECTOR;
-    for (int v = 0; v < c->now.nch; v++) {
+    /* What the EE is still waiting for it has stopped by the mask.  Past that the module plays whatever is in the buffer,
+       up to the length it was told: with a stream less than a sector longer than one buffer the EE never reads that rest
+       (0021EAB8 rounds down).  Here it is silence. */
+    if (!vag_full[c->now.ee][c->cur]) memset(c->pcm, 0, sizeof c->pcm);
+    else for (int v = 0; v < c->now.nch; v++) {
         u8 blk[16];
         ps2_get_mem(blk, PS2_IOP_RAM_BASE + ((at + (u32)v * VAG_SECTOR) & (PS2_IOP_RAM_SIZE - 1u)), 16);
         ps2_spu2_decode_block(blk, c->pcm[v], &c->s1[v], &c->s2[v], NULL);

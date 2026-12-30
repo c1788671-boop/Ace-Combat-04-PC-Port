@@ -98,6 +98,14 @@ typedef struct {
 static u32 buffer_of(manager *m, int k) {
     u32 room; u32 a = vag_buffer(m->ee, (u32)k, &room); m->room = room; return a;
 }
+/* How many blocks of a tune the game reads.  Where it begins one it rounds the sectors down, later on up: so of a tune that is less
+   than a sector longer than the first buffer that rest is never read. */
+static int heard(int t, u32 channel) {
+    u32 room;
+    int nch = channel < 2 ? 2 : 1, all = tunes[t].blocks_a_voice * nch * 16 / 2048;
+    vag_buffer(channel, 0, &room);
+    return (int)room / 2048 < all || tunes[t].blocks_a_voice * nch * 16 <= (int)room ? tunes[t].blocks_a_voice : (int)room / nch / 16;
+}
 static int prepare(manager *m, int t, u32 *mask, u32 *cmd, u32 *count) {     /* 0021EDB8 */
     if (!m->preparing) {
         int k = m->skip ? (m->next + 1) % 3 : m->next;
@@ -107,7 +115,7 @@ static int prepare(manager *m, int t, u32 *mask, u32 *cmd, u32 *count) {     /* 
         m->status = tunes[t].then < 0 ? 2 : 0x80;
         m->asked = disc_read(t, 0, m->ee, a, m->room);
         m->sent = 1; m->open = 1;
-        if (m->sent >= m->total) { m->open = 0; m->status = 8; }
+        if (heard(t, m->ee) <= each) { m->open = 0; m->status = 8; }
         *mask &= ~(1u << m->ee);
         m->preparing = 1;
         return 0;
@@ -187,7 +195,7 @@ static long play(u32 channel, int samples_a_tick, int ticks_to_read, double seco
             holes += silent; silent = 0;
             if (within == 28) {
                 within = 0;
-                if (++want == tunes[order[part]].first + tunes[order[part]].blocks_a_voice) {
+                if (++want == tunes[order[part]].first + heard(order[part], channel)) {
                     assert(++part < parts);
                     want = tunes[order[part]].first;
                 }
@@ -196,9 +204,10 @@ static long play(u32 channel, int samples_a_tick, int ticks_to_read, double seco
             within++;
         }
     }
-    if (part != parts - 1 || want != tunes[order[part]].first + tunes[order[part]].blocks_a_voice - 1) {
+    if (part != parts - 1 || want != tunes[order[part]].first + heard(order[part], channel) - 1) {
         printf("it ended in part %d at block %d\n", part, want); exit(1);
     }
+    if (m.status != 1) { printf("the game waits for the end of part %d for ever\n", part); exit(1); }
     return holes;
 }
 
@@ -284,6 +293,14 @@ int main(void) {
     /* Speech that fits one block. */
     tunes[0] = (tune){ 300, 2, -1 };
     { const int one[] = { 0 }; assert(play(4, 800, 1, 1.0, one, 1) == 0); }
+    /* Speech that is a little longer than one buffer: 1536 bytes, as in the ninth mission, one sector less a block, and one sector. */
+    for (int rest = 96; rest <= 128; rest += rest == 96 ? 31 : 1) {
+        const int one[] = { 0 };
+        tunes[0] = (tune){ 4096 + rest, 2, -1 };
+        assert(heard(0, 4) == (rest < 128 ? 4096 : 4224));
+        assert(play(4, 800, 1, 4.0, one, 1) == 0);
+        assert(play(4, 1600, 1, 4.0, one, 1) == 0);
+    }
     puts("PASS: final block, stereo/volume/mute, staging reads, play mask, stop; "
          "tunes without a hole at every change of buffer, joined without a gap, and over a slow disc");
 }

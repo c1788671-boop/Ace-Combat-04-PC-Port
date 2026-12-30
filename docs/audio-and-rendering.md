@@ -45,6 +45,14 @@ while its last blocks still play, and the module lets it wait for their end
 (`next_vag_param`). The replacement began it at once: the end of the tune was cut
 off and a piece of it repeated. Now it waits, and the two join without a gap.
 
+A third fault came with the first repair, which let a voice wait for as long as its next
+block is missing. The game reads whole sectors of 2048 bytes and rounds down when a
+stream begins: if less than a sector is left over beyond a full buffer, it never sends that rest.
+The module plays on and stops at the length it was told. The replacement waited for
+ever, the game took it for a voice that was still talking, and nobody spoke until
+the next pause. That happened with the first call on the radio in missions 8 and 9 (66,304 and
+67,072 bytes). Now a buffer that is not full plays as silence, and the voice ends at its length.
+
 `tools/test_ac4_audio.py` plays whole tunes to the real code with a model of the
 game's music manager and its disc queue. Every ADPCM block has a number, so a
 hole, a repeat or a jump shows. With the code from before, the same model gives

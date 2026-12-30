@@ -137,6 +137,8 @@
   the marks beside targets, the sights and the radio's captions. Each part keeps its place at the edge, in
   the middle or at its target. The radar, the map, the picture of the aircraft and all menus are as large as
   before. Its lines are equally thick in all directions and at all internal resolutions.
+- Nobody on the radio falls silent any more. In missions 8 and 9 the first call never came to its end, and all others waited
+  for it until the next pause.
 - In widescreen the pause menu is whole. When it asks whether to quit, the letters CEL of CANCEL stood at the edge of
   the picture among the weapons, as did the right border of every box that opens from it, and the red bar at
   Captions and HUD was too wide for its box and beside it. At the base, a piece of the border was missing at the
