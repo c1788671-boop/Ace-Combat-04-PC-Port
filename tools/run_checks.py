@@ -11,7 +11,7 @@ _, env = compiler_environment()
 checks = [
     'test_visual_regression.py', 'test_sea.py', 'test_land.py', 'test_cloud.py', 'test_light.py', 'test_craft.py', 'test_flame.py', 'test_wreck.py', 'test_camera.py', 'test_hud.py',
     'test_frame_timings.py', 'test_sfx.py',
-    'test_ac4_audio.py', 'test_ac4_movie_audio.py', 'test_ac4_widescreen.py', 'test_ac4_texture_pool.py', 'test_picture_edges.py',
+    'test_ac4_audio.py', 'test_ac4_movie_audio.py', 'test_ac4_widescreen.py', 'test_ac4_texture_pool.py', 'test_picture_edges.py', 'test_ground_tiles.py',
     'test_patch.py', 'check_gs_sampling.py', 'check_upload_streams.py',
     'check_indexed_blocks.py', 'check_cloud_graphics.py', 'check_readback_protocol.py',
     'check_playtest_input.py', 'check_gfxq_model.py', 'check_texture_index.py',

@@ -67,6 +67,7 @@ typedef struct {
                          or the next mip level + 1 (mip bit 21) */
     u32 clut_xy;
     u32 mip;          /* ps2_vk_state.mip */
+    u16 tile;         /* 1: a ground tile that its colour does not tell (ground_find) */
 } vk_draw;
 
 /* a texture's replacement from a texture pack (texture_hd) */
@@ -3490,17 +3491,20 @@ static float scene_deep[4];                             /* the water's, if the s
 static float scene_fog[2];                              /* the game's fog: so much for each unit, and to begin with */
 static int sea_far;         /* the sea goes on beyond the tiles */
 static u64 stat_sea, stat_sea_lost, stat_sea_own;
-static float land_tint[3] = {90.0f, 89.0f, 90.0f};      /* all corners of the ground have this colour */
+static float land_tint[3] = {90.0f, 89.0f, 90.0f};      /* the colour of the ground's corners: in most missions of all, else their mean */
 
 /* A ground tile.  Those near the aircraft clamp their texture (5), the others show a part of it
    (10).  In most missions the game lays the shadow of the clouds over each, with the same corners.
-   Where it does not, the near ones have the colour of the others. */
+   Where it does not, the near ones have the colour of the others, but for missions 13 and 17 (ground_find). */
+static int like_ground(const vk_draw *d) {
+    return d->topology == PS2_VK_TRIANGLES && (d->wrap == 10u || d->wrap == 5u) && (d->blend | 0x100u) == 0x144u
+        && (d->depth & 7u) == 7u && d->tex != 0xFFFF && !d->tex_rt && d->fb_w >= 480u && d->count >= 3u;
+}
 static int sea_ground(const vk_draw *d) {
     const vk_draw *shadow = d + 1;
     const ps2_vk_vertex *v = &rep_verts[d->first];
-    if (d->topology != PS2_VK_TRIANGLES || (d->wrap != 10u && d->wrap != 5u) || (d->blend | 0x100u) != 0x144u
-        || (d->depth & 7u) != 7u || d->tex == 0xFFFF || d->tex_rt || d->fb_w < 480u || d->count < 3u) return 0;
-    if (d->wrap == 10u || (v->r == land_tint[0] && v->g == land_tint[1] && v->b == land_tint[2])) return 1;
+    if (!like_ground(d)) return 0;
+    if (d->wrap == 10u || d->tile || (v->r == land_tint[0] && v->g == land_tint[1] && v->b == land_tint[2])) return 1;
     return d->blend == 0x144u && shadow < rep_draws + rep_ndraws && shadow->tex_rt && !shadow->tex_self
         && shadow->wrap == 15u && shadow->blend == 0x144u && shadow->count == d->count;
 }
@@ -3821,6 +3825,60 @@ static double view_middle(double w) { return view_split ? 0.5 * (view_from + vie
 
 static u32 game_fits(const ps2_cloud_camera *cam, const ps2_sea_point *corner, u32 n, int cut) {
     return cut ? ps2_land_lies(ps2_ram, cam, corner, n) : ps2_land_fits(cam, corner, n);
+}
+
+/* Whether a draw lies on the map as one of the last cameras sees it. */
+static int on_the_map(const vk_draw *d) {
+    const u32 n = d->count < 24u ? d->count : 24u;
+    ps2_sea_point corner[24];
+    ps2_cloud_camera cam;
+    u32 i, k;
+    for (i = 0; i < n; i++) {
+        const ps2_vk_vertex *v = &rep_verts[d->first + i];
+        corner[i].x = v->x; corner[i].y = v->y; corner[i].q = v->q;
+    }
+    for (k = 0; k < GAME_STATES; k++) {
+        if (!game[k].cam.ok || (k && same_camera(&game[k].cam, &game[k - 1u].cam))) continue;
+        cam = game[k].cam;
+        cam.cx = view_middle(d->fb_w) + 0.5;
+        cam.cy = 0.5 * (d->scissor[3] + 1) + 0.5;
+        if (ps2_land_lies(ps2_ram, &cam, corner, n) >= n - n / 8u) return 1;
+    }
+    return 0;
+}
+
+/* Finds the colour of the ground, and the near tiles that it does not tell.  In missions 13 and 17 every corner has a colour of its own,
+   and nothing lies over the tiles.  There the near ones are known by the far ones that the game draws right before or after them; and
+   with none of those in view, as in a dive, because they lie on the map.  Between two readings of the camera nothing does: then what
+   looks like a tile is one, if some were there less than half a second ago. */
+static void ground_find(void) {
+    static u32 since = 1000u;               /* so many pictures ago some lay there */
+    double sum[3] = { 0.0, 0.0, 0.0 };
+    u32 i, k, to, n = 0;
+    int some = 0;
+    for (i = 0; i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        if (!like_ground(d) || d->wrap != 10u) continue;
+        for (k = d->first; k < d->first + d->count; k++, n++) {
+            sum[0] += rep_verts[k].r;
+            sum[1] += rep_verts[k].g;
+            sum[2] += rep_verts[k].b;
+        }
+    }
+    if (n) for (k = 0; k < 3u; k++) land_tint[k] = (float)(sum[k] / n);
+    for (i = 0; i < rep_ndraws; i = to + 1u) {
+        int far = 0;
+        for (to = i; to < rep_ndraws && like_ground(&rep_draws[to]); to++) if (rep_draws[to].wrap == 10u) far = 1;
+        for (k = i; k < to; k++) {
+            vk_draw *d = &rep_draws[k];
+            d->tile = 0;
+            if (sea_ground(d)) continue;
+            d->tile = (u16)(far || on_the_map(d));
+            some |= d->tile;
+        }
+    }
+    since = some ? 0u : since + (since < 1000u);
+    if (!some && !n && since < 30u) for (i = 0; i < rep_ndraws; i++) if (like_ground(&rep_draws[i])) rep_draws[i].tile = 1;
 }
 
 /* Finds which of them belongs to the picture: the one that puts most of the ground's corners on the map.  Low
@@ -5265,6 +5323,7 @@ static void sea_prepare(vk_frame *fr) {
     memset(&light_fog, 0, sizeof light_fog);
     if (!ps2_cfg.scene_lighting || !light_ok || !fr->sea_set) return;
     game_read();
+    ground_find();
     green_begin();
     {   const double far = ps2_land_far(ps2_ram);
         if (far > 0.0) land_far = far;
@@ -5286,7 +5345,6 @@ static void sea_prepare(vk_frame *fr) {
             ground++;
             if (d->tex < ntextures) green_count(&textures[d->tex]);
             view = d;
-            if (d->wrap == 10u) { land_tint[0] = v->r; land_tint[1] = v->g; land_tint[2] = v->b; }
             for (k = 0; k < d->count && corners < 4096u; k++) {
                 if (!(v[k].q > 0.0f && v[k].z > 0.0f)) continue;
                 corner[corners].x = v[k].x; corner[corners].y = v[k].y;
@@ -8640,6 +8698,7 @@ static void rec_one(int topology, const ps2_vk_state *st,
     d->clut_xy = st->clut_xy;
     d->clut_tex = (u16)(st->index_rt || (st->mip & (1u << 21)) ? st->clut_tex : 0u);
     d->mip = st->mip;
+    d->tile = 0;
     d->tex_self = (u16)st->tex_self;
     d->tex_depth = (u16)st->tex_depth;
     d->date = (u16)st->date;

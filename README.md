@@ -384,6 +384,7 @@ python tools/test_ac4_audio.py
 python tools/test_ac4_widescreen.py
 python tools/test_ac4_texture_pool.py
 python tools/test_picture_edges.py
+python tools/test_ground_tiles.py
 python tools/test_patch.py
 python tools/test_settings.py
 python tools/test_sfx.py

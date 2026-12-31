@@ -413,7 +413,12 @@ General fixes that AC4 exposed:
   hills, then give none. Water is the part of a ground tile with half alpha. Far tiles take a region of the
   terrain texture (WMS 2), those near the aircraft clamp (WMS 1), and the game draws each just before its cloud
   shadow with the same corners (`sea_ground`). Some missions have no such shadows; there the near ones are known by
-  the colour of the others, or they lie on the sea as dark squares. The sun's reflection is a picture of a round
+  the colour of the others, or they lie on the sea as dark squares. In missions 13 and 17 each corner of the ground has a
+  colour of its own besides. There a near tile is known by the far ones that the game draws right before or after it, and
+  when none of those is in view, as in a third of all pictures of a dive, because its corners lie on the map
+  (`ground_find`). Taken for something else, such tiles were a blur beside sharp ones, with a dotted line along the seam,
+  where only the neighbour's corners were put right. The distant land takes the mean colour of all far corners.
+  `tools/test_ground_tiles.py` runs these functions on a made-up map. The sun's reflection is a picture of a round
   glow that the game adds to its tiles, and it ends where they do. It is left out (`sea_sun`): only its colour is
   taken from it (`ps2_sea_glow`), and `sea.glsl` mirrors the sun itself, as much of it as there are waves that throw
   it to the eye, up to the horizon. The colour of deep water is that of the game's tiles, texture
