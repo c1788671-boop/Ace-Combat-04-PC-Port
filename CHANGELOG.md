@@ -27,13 +27,16 @@
   seen: one hides the next, the sun shines on them, and they throw shade on each other and on the meadow beside them.
   They stand out above the top of a hill and hide what is behind them, but vehicles and buildings have a clearing around
   them, so that no target is lost in a wood.
-  Fields stay clear, with rows of trees where the original paints a hedge. Bare land has folds and stones, snow has
-  drifts, and towns have lanes and roofs between their streets. From high up nothing changes.
+  In missions 1, 6, 11, 13, 16 and 17, where woods are olive, rusty or nearly blue, they stand up as well.
+  Fields stay clear, with rows of trees where the original paints a hedge. Bare land has folds and stones, rock walls have
+  crags, snow has drifts, and towns have lanes and roofs between their streets. From high up nothing changes.
   Right above the ground, on a very low pass or after a crash, you see what it is made of: grass with blades that stand up,
   soil with stones, rock, snow, and paving with cracks on runways and in towns, whose roofs and streets have sharp edges.
   On a flat pass tufts, bushes and stones stand up from it, where its dots were pressed into long stripes, and the trees
-  beside you are higher than you are. In the harbour town of mission 6 and in Farbanti the houses that the original only
-  has in its aerial photograph stand up, with walls, windows and roofs: one hides the next, and they shade the streets.
+  beside you are higher than you are. In the harbour town of mission 6, in Farbanti and in the towns of missions 1 and 16
+  the houses that the original only has in its aerial photograph stand up, with walls, windows and roofs, as far as 3 km
+  away: one hides the next, and they shade the streets. Towards the edge of a town there are fewer, and single farms stand
+  in the country around it. Quays, piers, bridges and motorways stay clear.
   Buildings, ships and bunkers are no longer a blur from close by either: houses have windows with panes and frames, walls
   have slabs, joints and stains, and the doors of hangars and the beams of towers have clear edges.
 - With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
@@ -56,7 +59,8 @@
   explosions, afterburners and falling meteors in or behind a cloud are hidden by as much of it as lies in front of them.
   Mission 13, where one has to find airships that no frame shows, keeps the weather that was made for the search: low clouds
   over the three ravines only, with airships under and in them, and mist as thick as the original's, before which they stand out
-  dark. New there are snow showers that drift over the land: they hide what is behind them, and flakes fly past inside.
+  dark. Around an airship that hangs in the clouds these have a gap, so that none begins where nobody could find it. New
+  there are snow showers that drift over the land: they hide what is behind them, and flakes fly past inside.
   **Modern explosions and smoke**
   (`scene_effects`) gives fire a white-hot core that cools to red, and lights smoke and missile trails. It also draws
   each afterburner as one slender flame that can be seen through, instead of a row of glowing discs; from straight
@@ -116,8 +120,9 @@
 - A fine line down the middle of the picture is gone. It was there at higher internal resolutions, in all versions,
   with and without the modern look.
 - So are the lines at the left and at the top edge, and the one between the two pictures of a split screen, where what
-  lies behind the cockpit or the ground close by showed through.
+  lies behind the cockpit or the ground close by showed through, and the few equal rows and columns of pixels all around.
 - In split screen each player has the modern look, with sea, clouds, land and light, and rain on glass of their own.
+  After a crash all of a player's half goes dark; treetops on far hills stayed bright.
 - On a wide screen the picture of the hangar is the same from side to side. The fine pattern and the band of light
   that the menu lays over it covered only the 4:3 middle, so the sides were lighter and bluer.
 - With clouds drawn as volumes, **Clouds act on the aircraft** (`[postfx] scene_flight`): inside a cloud

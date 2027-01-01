@@ -250,12 +250,18 @@ endif()
 set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
-foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag light.frag sea.frag land.vert land.frag trees.vert trees.frag grow.frag close.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag cloud_way.frag scene_depth.frag present.vert present.frag)
+foreach(SH gs.vert gs.frag gs_town.frag gs_zcopy.frag colclip.frag contact.frag around.frag light.frag sea.frag land.vert land.frag trees.vert trees.frag grow.frag close.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag cloud_way.frag scene_depth.frag present.vert present.frag)
+  set(FROM "${SH}")
+  set(WITH)
+  if(SH STREQUAL "gs_town.frag")      # the ground where houses stand: gs.frag once more, and it writes how near they are
+    set(FROM gs.frag)
+    set(WITH -DTOWN)
+  endif()
   add_custom_command(
     OUTPUT "${SHADER_OUT}/${SH}.spv"
-    COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
+    COMMAND "${GLSLC}" -O ${WITH} "${CMAKE_SOURCE_DIR}/runtime/shaders/${FROM}"
             -o "${SHADER_OUT}/${SH}.spv"
-    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/shaders/${FROM}"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/sky.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/sea.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/cloud.glsl"

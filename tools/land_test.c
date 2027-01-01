@@ -190,7 +190,7 @@ int main(void) {
     {   /* where it is built over: the same tile says the same from wherever one looks, and which way its streets run */
         enum { N = PS2_LAND_BUILT, FINE = 0x1200000, LIST = 0x1300000, TURNS = 16 };
         const double tile = 2048 / 4.92;
-        static const u8 maps[] = { 0, 1, 3, 5, 10, 12, 14, 31 };
+        static const u8 maps[] = { 0, 1, 3, 5, 10, 12, 14, 31, 13 };
         float all[N * N], one[N * N];
         word(OBJECT + 0x24, 0x20000000 | LIST);
         for (u32 n = 0; n < 1024; n++) word(LIST + 4 * n, 0x20000000 | (FINE + n % TURNS * 4096));
@@ -203,29 +203,51 @@ int main(void) {
                 if (off < nearest) { nearest = off; ram[FINE + n * 4096 + z * 64 + x] = (u8)c; }
             }
         }
-        u32 some[256] = { 0 };
-        for (int turn = 0; turn < 40000; turn++) {
-            const u32 map = maps[turn % 8];
+        u32 some[256] = { 0 }, farms[256] = { 0 };
+        for (int turn = 0; turn < 45000; turn++) {
+            const u32 map = maps[turn % 9];
             const double x = (280 * rnd() - 12 - 128) * tile, z = (280 * rnd() - 12 - 128) * tile;
             const int i = (int)floor(x / tile) + 128 + (int)(7 * rnd()) - 3, k = (int)floor(z / tile) + 128 + (int)(7 * rnd()) - 3;
             const u32 at = (u32)k % N * N + (u32)i % N;
             ps2_land_built(ram, map, x, z, all);
             ps2_land_built(ram, map, (i + 0.5 - 128) * tile, (k + 0.5 - 128) * tile, one);
             CHECK(all[at] == one[at], "map %u, tile %d, %d: %.1f from %.0f, %.0f and %.1f from above it", map, i, k, all[at], x, z, one[at]);
-            if (one[at] > 0 && map != 12) {     /* the picture may lie there mirrored, and its streets with it */
+            /* houses stand in all towns of maps 5 and 14, south of the airfield of map 1 and in the north of map 13, and of maps 5 and 13 some by themselves no farther than three tiles from there */
+            const int houses = map == 5 || map == 14 || ((map == 1 || map == 31) && k < 192) || (map == 13 && k >= 193), alone = map == 5 || map == 13;
+            int near = 0;
+            for (int b = k - 3; b <= k + 3; b++) for (int a = i - 3; a <= i + 3; a++) near |= one[(u32)b % N * N + (u32)a % N] >= 1 + PS2_LAND_HOUSES;
+            if (one[at] != 0 && map != 12) {    /* the picture may lie there mirrored, and its streets with it */
                 const u32 e = entry_at(i, k);
                 const double as_drawn = (e & 1023) % TURNS / (double)TURNS, turned = (e >> 10 ^ e >> 11) & 1 ? 1 - as_drawn : as_drawn;
-                const double is = one[at] - 1 - (map == 5 || map == 14 ? PS2_LAND_HOUSES : 0), off = fabs(is - turned);
+                const double is = fabsf(one[at]) - 1 - (houses || one[at] < 0 ? PS2_LAND_HOUSES : 0), off = fabs(is - turned);
                 CHECK(fmin(off, 1 - off) < 0.03 && is >= 0 && is < 1, "map %u, tile %d, %d: its streets are turned by %.3f, not %.3f", map, i, k, is, turned);
-            } else CHECK(one[at] == 0 || one[at] == 3, "map %u, tile %d, %d says %f", map, i, k, one[at]);
+                CHECK(one[at] > 0 || (near && alone), "map %u, tile %d, %d: a farm far from any town", map, i, k);
+            } else CHECK((one[at] == 0 && (!near || !alone)) || one[at] == 3, "map %u, tile %d, %d says %f", map, i, k, one[at]);
             some[map] += one[at] > 0;
+            farms[map] += one[at] < 0;
+            {   /* an airfield with no houses has no trees but green ones on the first map, and no other map has any such place */
+                u32 bare[PS2_LAND_BARE], same[PS2_LAND_BARE];
+                ps2_land_bare(map, x, z, bare);
+                ps2_land_bare(map, (i + 0.5 - 128) * tile, (k + 0.5 - 128) * tile, same);
+                const int is = bare[(u32)k % PS2_LAND_BARE] >> ((u32)i % PS2_LAND_BARE) & 1;
+                CHECK(is == (int)(same[(u32)k % PS2_LAND_BARE] >> ((u32)i % PS2_LAND_BARE) & 1), "map %u, tile %d, %d is bare from one place, and not from another", map, i, k);
+                CHECK(is == ((map == 1 || map == 31) && one[at] > 0 && one[at] < 1 + PS2_LAND_HOUSES), "map %u, tile %d, %d: whether it is bare", map, i, k);
+            }
             if (map == 31) {
                 ps2_land_built(ram, 1, x, z, one);
                 CHECK(!memcmp(all, one, sizeof all), "the first map is another one for two players");
             }
         }
         CHECK(!some[0] && !some[3], "there is a town in the snow, or on no map");
-        CHECK(some[1] && some[5] && some[10] && some[12] && some[14], "a town is missing");
+        CHECK(some[1] && some[5] && some[10] && some[12] && some[14] && some[13], "a town is missing");
+        CHECK(farms[5] && farms[13] && !farms[1] && !farms[31] && !farms[10] && !farms[12] && !farms[14], "farms where there are none, or the other way round");
+        for (u32 map = 0; map < 40; map++) {
+            float least, most;
+            CHECK(ps2_land_wooded(map) == (map == 1 || map == 31 ? 2 : map == 5 || map == 11 || map == 13 || map == 14 || map == 17), "map %u: its woods", map);
+            ps2_land_roofs(map, &least, &most);
+            CHECK(least > 0 && least < 0.5f && most > least, "map %u: no roof can be so bright", map);
+            CHECK((most > 1.0f) == (map == 13), "map %u: only in the desert is the ground as bright as concrete all over", map);      /* paved in grow.frag goes by that */
+        }
         ps2_land_built(ram, 10, (120 - 127.5) * tile, (136 - 127.5) * tile, all);
         CHECK(all[136 % N * N + 120 % N] >= 1, "Stonehenge is not where it was");
         ps2_land_built(ram, 1, (121 - 127.5) * tile, (200 - 127.5) * tile, all);

@@ -92,16 +92,30 @@ vec4 bunches(vec3 p) {
 // How green a colour is, and from 0 to 1 whether that is leaves: rock and dry ground are a little green too.
 float greenness(vec3 c) { return (c.g - max(0.97 * c.r, c.b)) / max(max(c.r, max(c.g, c.b)), 0.02); }
 // In country with woods (sea.shine.w) what is dark in the game's picture is wood too, bare or in the shade, and brownish.  Dark water is blue, or
-// far browner than any wood: the river in the canyon of mission 10.  x: how much of a wood of that kind it is, y: how much of that river
+// far browner than any wood: the river in the canyon of mission 10.  But where no wood is green (2, see GREEN_KNOWN in ps2_video.c) they may be as red
+// as rust.  x: how much of a wood of that kind it is, y: how much of that river
 vec2 dark_brown(vec3 c) {
-    float brown = (c.r - c.b) / max(max(c.r, max(c.g, c.b)), 0.02), river = smoothstep(0.42, 0.50, brown);
-    return sea.shine.w * (1.0 - smoothstep(0.19, 0.25, dot(c, LUMA) / light_here())) * vec2(smoothstep(0.02, 0.10, brown) * (1.0 - river), river);
+    float brown = (c.r - c.b) / max(max(c.r, max(c.g, c.b)), 0.02), river = sea.shine.w > 1.5 ? 0.0 : smoothstep(0.42, 0.50, brown);
+    return min(sea.shine.w, 1.0) * (1.0 - smoothstep(0.19, 0.25, dot(c, LUMA) / light_here())) * vec2(smoothstep(0.02, 0.10, brown) * (1.0 - river), river);
 }
-float leafy(vec3 c) { return max(smoothstep(0.065, 0.10, greenness(c)), dark_brown(c).x); }
+// And where all of it is as blue as it is green (3: mission 1), and bluer on the dark side of a hill.  Streets and roofs are brighter.
+float blue_green(vec3 c) {
+    float most = max(max(c.r, max(c.g, c.b)), 0.02), y = dot(c, LUMA) / light_here(), blue = mix(0.85, 0.50, smoothstep(0.08, 0.16, y));
+    return sea.shine.w < 2.5 ? 0.0 : smoothstep(0.04, 0.12, (c.g - c.r) / most) * (1.0 - smoothstep(blue, blue + 0.12, (c.b - c.r) / most)) * (1.0 - smoothstep(0.26, 0.32, y));
+}
+bool only_green = false;                // on an airfield and in a town nothing else is a tree
+float leafy(vec3 c) {
+    float green = greenness(c), least = smoothstep(0.065, 0.10, green);
+    if (only_green) return least;
+    // where no wood is green, its sunny side is brighter than that, but still a little greener than dry ground
+    if (sea.shine.w > 1.5 && sea.shine.w < 2.5) least = max(least, smoothstep(-0.01, 0.03, green) * (1.0 - smoothstep(0.34, 0.42, dot(c, LUMA) / light_here())));
+    return max(least, max(dark_brown(c).x, blue_green(c)));
+}
 
 vec2 dots_at = vec2(0.0);               // where in its picture this place of the ground is looked up,
 mat2 dots_per_metre = mat2(0.0);        // and how far away from that a metre to the east and one to the north are
 bool dots_open = false;                 // the picture says itself where there is water
+bool dots_town = false;                 // houses stand there, and much of what is dark is the shade beside them
 vec4 dots_within = vec4(0.0);           // the first dots and the last of this tile: a picture has 8 x 8 of them side by side, and those beside it lie elsewhere
 vec2 dots_all = vec2(1.0);              // how many dots the whole picture has.  One from a texture pack is finer, and may be of this tile alone:
 float dots_level = 0.0;                 // on this level of it a dot is as large as the game's
@@ -132,6 +146,18 @@ bool elsewhere(vec2 off) {
 // The houses of a town, see house_met: metres from the ground to their highest ridge, and how steep their roofs are, if they are not flat.
 const float HOUSES = 8.4, PITCH = 0.55;
 
+// What ps2_land_built says of a tile: 0: it is not built over, 1 to 2: it is, and how far its streets are turned from the east to the north, as a part
+// of a right angle; 3: lamps light them; HOUSED and more: the same as from 1 on, and houses stand there; the same below 0: not far from there, where
+// only some stand by themselves.
+const float HOUSED = 5.0, A_TILE = 2048.0 / 4.92;       // metres
+// Whether only what is green there is a tree: where towns and airfields are in mission 1, whose roofs and runways are as blue as its woods.  Farther than
+// built_there says.  place: metres on the map.
+bool bare_there(vec2 place) {
+    ivec2 tile = ivec2(floor(place / A_TILE)) & 31;
+    return (sea.l_bare[tile.y >> 2][tile.y & 3] >> tile.x & 1u) != 0u;
+}
+float built_there(ivec2 tile) { return sea.l_built[(tile.y & 15) * 4 + (tile.x >> 2 & 3)][tile.x & 3]; }
+
 // How much of a tile's place is water, by how much of it covers what is below.
 float open_water(float a) { return 1.0 - smoothstep(0.55, 0.92, a); }
 
@@ -148,13 +174,18 @@ bool woods_there(vec2 place) { return max(abs(place.x - sea.eye.x), abs(place.y 
 vec4 dot_of(vec2 at) {
     vec2 own = clamp(at, dots_within.xy, dots_within.zw);
 #ifndef GROW
-    if (own != at && dots_level == 0.0) {       // one from a texture pack has other colours than its neighbours have here
+    if (own != at) {        // the next tile has another picture, and that says what is there.  As fine as the game's dots one from a texture pack is the same
         vec2 place = place_at + inverse(dots_per_metre) * (at - dots_at);
         if (woods_there(place)) return textureLod(around, fract(place * sea.l_woods.x), 0.0) * v_color;
     }
 #endif
     return textureLod(tex, (own + 0.5) / dots_all, dots_level) * v_color;
 }
+#ifndef GROW
+// The game's own picture of a tile ends half a dot before the tile does, and the next one begins half a dot later: between them there is a step, as straight
+// as a ruler.  In a texture pack they go over into each other.
+vec3 to_next_tile(vec3 c) { return dots_level > 0.0 || clamp(dots_at, dots_within.xy, dots_within.zw) == dots_at ? c : dot_of(dots_at).rgb; }
+#endif
 
 // Five dots of the game's picture of the ground: one, and four about it, ten metres and more away.
 struct Dots {
@@ -183,10 +214,15 @@ Dots dots_about(vec2 at, vec3 c) {
     return d;
 }
 
+// What is made of a tile's own picture is another pattern on the next one.  So it is lost towards the edge: 0 there, 1 from one and a half dots away on.
+float far_from_edge() {
+    vec2 d = min(dots_at - dots_within.xy, dots_within.zw - dots_at) + 0.5;
+    return smoothstep(0.0, 1.5, min(d.x, d.y));
+}
 // The tile's picture `finer` times as fine: how much brighter or darker that is than what is around it, in parts of that.  It is mirrored where the
-// tile ends, so there is no seam.  one: metres from one of its dots to the next, foot: metres a pixel covers.
+// tile ends, so there is no seam in it.  one: metres from one of its dots to the next, foot: metres a pixel covers.
 float again(vec2 at, float finer, float one, float foot) {
-    float seen = 1.0 - smoothstep(0.3, 0.9, foot * finer / one);
+    float seen = (1.0 - smoothstep(0.3, 0.9, foot * finer / one)) * far_from_edge();
     if (seen <= 0.0) return 0.0;
     vec2 size = dots_within.zw - dots_within.xy, q = dots_within.xy + (1.0 - abs(1.0 - 2.0 * fract(0.5 * finer * (at - dots_within.xy) / size))) * size;
     vec3 sum = vec3(0.0);
@@ -234,8 +270,15 @@ vec4 grows_at(vec2 at) {
     float own = 1.0 - smoothstep(0.16, 0.22, y / light), wood = wood_of(d, m / light) * (1.0 - smoothstep(1.3, 1.7, y / max(m, 0.24 * light)));
     // the colour of what is green there, as bright as all of it is; but beside a meadow a tree is not as bright as that
     vec3 green = mix(d.mean, d.leaves.rgb / max(d.leaves.a, 0.01), smoothstep(0.5, 1.5, d.leaves.a));
+    if (sea.shine.w > 1.5) {
+        m = min(m, (sea.shine.w > 2.5 ? 1.35 : 1.9) * dot(green, LUMA));        // those are as dark as what is around them is bright
+        // and what is olive there would be golden in the light of the sun.  But in autumn they are brown, or as red as rust
+        green *= sea.shine.w > 2.5 ? vec3(1.07, 1.0, 0.93) : mix(vec3(0.88, 1.0, 0.94), vec3(1.0), smoothstep(0.04, 0.16, (green.r - green.g) / max(max(green.r, green.g), 0.02)));
+    }
     green *= min(m, mix(0.24 * light, max(m, 0.24 * light), wood)) / max(dot(green, LUMA), 0.01);
     float dry = dots_open ? 1.0 - open_water(here.a) : 1.0, sure = smoothstep(0.25, 0.65, max(leafy(d.mean), smoothstep(1.2, 2.4, d.leaves.a)));
+    if (sea.shine.w > 1.5 && sea.shine.w < 2.5) sure = max(sure, 0.7 * dark_brown(c).x);       // dry grass with single ones on it
+    if (dots_town) sure *= mix(0.25, 0.65, smoothstep(2.5, 4.8, d.leaves.a));
     return vec4(green, sure * max(wood, own) * (1.0 - track) * dry * (1.0 - dark_brown(c).y));
 }
 
@@ -244,6 +287,7 @@ vec4 grows_at(vec2 at) {
 vec4 grown_there(vec2 off) {
     vec2 place = place_at + off;
     if (woods_there(place)) return textureLod(woods, fract(place * sea.l_woods.x), 0.0);
+    if (bare_there(place)) return vec4(0.0);
     return textureLod(grown, (clamp(dots_at + dots_per_metre * off, dots_within.xy, dots_within.zw) + 0.5) / vec2(textureSize(grown, 0)), 0.0);
 }
 // Whether a tree may stand there, `off` metres from here, or near it.
@@ -303,6 +347,10 @@ float room_for(vec2 p, vec3 over) {
 }
 const vec3 ALL = vec3(0.0, 0.0, 1e3);       // nothing is in their way
 float high_of(float own, float tall) { return tall * (0.60 + 0.40 * fract(7.0 * own)); }
+float sparse = 1.0;     // the steeper a side is, the fewer stand on it: in parts of those on level ground
+float too_steep(float up) { return smoothstep(0.72, 0.56, up); }        // how many do not.  up: how much of the way it faces is up
+// Among houses there are gardens, and no tree is higher than a house: in parts of how high it would be in a wood.  place: metres on the map.
+float gardens(vec2 place) { return built_there(ivec2(floor(place / A_TILE))) >= HOUSED ? 0.6 : 1.0; }
 
 // The same trees standing on the ground, each crown made of seven boughs.  A line of sight goes back from p, by `way` with each step: the most steps
 // between top and low where it touches one of them.  z is metres above the ground.  Down on it from above a step is one metre up.
@@ -330,14 +378,18 @@ void trees_met(vec3 p, vec3 way, float top, float low, vec2 here, float tall, ve
 #ifdef TREES
             if (elsewhere(t.xy * APART - here)) continue;
 #endif
+#ifdef TOWN
+            float high = min(high_of(t.w, tall) * gardens(t.xy * APART), room_for(t.xy * APART, over)), r = min(t.z * APART, 0.83 * high);
+#else
             float high = min(high_of(t.w, tall), room_for(t.xy * APART, over)), r = min(t.z * APART, 0.83 * high);      // a low one is a bush, and not a disc on the ground
+#endif
             if (high < 0.3) continue;
             vec3 m = vec3(p.xy - t.xy * APART, p.z + r - high);
             float b = dot(m, way), d = b * b - a * (dot(m, m) - within * r * r);
             if (d <= 0.0 || sqrt(d) - b <= a * met.x || felled(t)) continue;
             // whether it is there at all is up to the ground it stands on.  At the edge of a wood they are smaller
             vec4 ground = growth(t.xy * APART - here);
-            float grown = smoothstep(0.0, 0.3, 1.25 * ground.w - fract(13.0 * t.w));
+            float grown = smoothstep(0.0, 0.3, 1.25 * ground.w * sparse - fract(13.0 * t.w));
             if (grown < 0.1) continue;
             r *= 0.5 + 0.5 * grown;
             high *= 0.5 + 0.5 * grown;
@@ -580,10 +632,6 @@ vec3 one_or_other(vec3 c, float which, float soft) {
     return not_black(c * y / dot(c, LUMA));
 }
 
-// What ps2_land_built says of a tile: 0: it is not built over, 1 to 2: it is, and how far its streets are turned from the east to the north, as a part
-// of a right angle; 3: lamps light them; HOUSED and more: the same as from 1 on, and houses stand there.
-const float HOUSED = 5.0;
-float built_there(ivec2 tile) { return sea.l_built[(tile.y & 7) * 2 + (tile.x >> 2 & 1)][tile.x & 3]; }
 float turned_there(float built) { return built - (built >= HOUSED ? HOUSED : 1.0); }
 // How much of the ground is built over somewhere: from one tile to the next it takes some 100 metres.  y: how far its streets are turned, as above, or 2.
 // p: metres from the camera, east and north.
@@ -593,8 +641,8 @@ vec2 built_over(vec2 p) {
     vec4 v;
     for (int k = 0; k < 4; k++) v[k] = built_there(i + ivec2(k & 1, k >> 1));
     float own = v[(part.x > 0.5 ? 1 : 0) + (part.y > 0.5 ? 2 : 0)];
-    v = min(v, 1.0);
-    return vec2(mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y) * smoothstep(1400.0, 1200.0, max(abs(p.x), abs(p.y))), max(turned_there(own), 0.0));
+    v = clamp(v, 0.0, 1.0);
+    return vec2(mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y) * smoothstep(3000.0, 2700.0, max(abs(p.x), abs(p.y))), max(turned_there(own), 0.0));
 }
 vec2 way_of(float turned) { return turned < 2.0 ? vec2(cos(1.5708 * turned), sin(1.5708 * turned)) : vec2(1.0, 0.0); }
 vec2 street_way(float turned) { return way_of(turned > 0.0 && turned < 2.0 && determinant(dots_per_metre) < 0.0 ? 1.0 - turned : turned); }      // in the picture, which may be mirrored
@@ -615,7 +663,7 @@ vec3 blocks(vec2 at, float foot, float turned) {
 }
 // A town's own picture `finer` times as fine, as `again`, but as squares that run along its streets.
 float roofs(vec2 at, float finer, float one, float foot, float turned) {
-    float seen = 1.0 - smoothstep(0.3, 0.9, foot * finer / one);
+    float seen = (1.0 - smoothstep(0.3, 0.9, foot * finer / one)) * far_from_edge();
     if (seen <= 0.0) return 0.0;
     vec2 size = dots_within.zw - dots_within.xy, back = 1.0 - 2.0 * fract(0.5 * finer * (at - dots_within.xy) / size), q = dots_within.xy + (1.0 - abs(back)) * size;
     vec3 sum = vec3(0.0);
@@ -623,6 +671,9 @@ float roofs(vec2 at, float finer, float one, float foot, float turned) {
     float y = dot(square_of(q, clamp(1.5 * foot * finer / one, 0.04, 1.0), street_way(turned) * vec2(back.x < 0.0 ? -1.0 : 1.0, back.y < 0.0 ? -1.0 : 1.0)), LUMA), m = 0.2 * (dot(sum, LUMA) + y);
     return seen * clamp((y - m) / max(m, 0.02), -1.0, 1.0);
 }
+
+// How much of the ground of a town is a quay, a runway or a square: what is as bright as concrete there, and green nowhere.
+float concrete(vec3 c, float town, float green) { return town * (1.0 - green) * smoothstep(0.28, 0.40, dot(c, LUMA) / light_here()); }
 
 // The ground as it is seen from close by.  c: the game's colour, dots: and what is around there; from: metres from the camera, east, north and up,
 // dx, dy: how that changes from pixel to pixel; n: which way the ground faces; pixel, foot: metres a pixel covers, across the line of sight and on the
@@ -691,7 +742,9 @@ vec3 near_ground(vec3 c, Dots dots, vec3 from, vec3 dx, vec3 dy, vec3 n, float p
         vec3 town_there = blocks(dots_at, foot, town.y);
         if (town.y < 2.0) town_there = not_black(town_there);
         const vec2 LANES[5] = vec2[](vec2(2.3, 0.30), vec2(5.3, 0.28), vec2(13.0, 0.24), vec2(31.0, 0.18), vec2(73.0, 0.12));      // how much finer, how much of it
-        for (int k = 0; k < 5; k++) town_there *= 1.0 + LANES[k].y * roofs(dots_at + 11.0 * float(k), LANES[k].x, one, foot, town.y);
+        // that is of one colour, and no small town is seen on it
+        float even = 1.0 - 0.75 * smoothstep(0.20, 0.06, dots.mixed) * concrete(dots.mean, town.x, green);
+        for (int k = 0; k < 5; k++) town_there *= 1.0 + even * LANES[k].y * roofs(dots_at + 11.0 * float(k), LANES[k].x, one, foot, town.y);
         c = mix(c, town_there, paved);
     }
     // its light
@@ -761,9 +814,10 @@ vec3 rough_ground(vec3 from, vec3 n, Dots dots, float falls, float pixel, float 
 // ---- houses ----
 // A town is an aerial photograph on the ground, and from a low flight its roofs, gardens and streets were pressed into stripes.  So its houses stand
 // up.  Each bright dot of it is a roof (house_of in grow.frag), and any_woods says how high.  The line of sight goes from one dot to the next down to the
-// first wall or roof.  They stand in rows along the streets, which each tile has its own of.  All of it is drawn on the ground, so what stands behind a
-// house is not hidden by it: that is why none is near a building of the game's own or a target, and why they are no higher.
-const float A_TILE = 2048.0 / 4.92, A_DOT = A_TILE / 64.0;
+// first wall or roof.  They stand in rows along the streets, which each tile has its own of.  None is near a building of the game's own or a target.
+const float A_DOT = A_TILE / 64.0;
+float house_near = 0.0;         // the house that is seen: how much nearer than the ground behind it, as a part of the way there.  0: there is none
+#ifdef TOWN
 struct House {
     float up;                   // how high above the ground a line ends at it, metres; 0: it gets down to the ground
     float high, along;          // how high its walls are, and where along one that is
@@ -772,6 +826,11 @@ struct House {
     vec2 middle;                // of that dot, metres from the camera
     float own;                  // a number of its own
 };
+// Whether a house is still there near the end of the town.  there: where it is in its tile, ends: see below.
+bool any_house(float own, vec2 there, vec4 ends) {
+    vec4 left = ends + vec4(there, A_TILE - there);
+    return fract(57.0 * own) > 0.9 * smoothstep(140.0, 10.0, min(min(left.x, left.y), min(left.z, left.w)));
+}
 // A line comes down from `top` metres above the ground.  from: where it gets to the ground, metres from the camera; back: how far it is from there for
 // each metre that it is higher; most: how high they are there, in parts of their height; over: how high the camera is above the ground.
 House house_met(vec2 from, vec2 back, float top, float most, float over) {
@@ -784,9 +843,12 @@ House house_met(vec2 from, vec2 back, float top, float most, float over) {
     for (int part = 0; part < 3 && t < 0.9999; part++) {
         ivec2 tile = ivec2(floor((sea.eye.xy + first + go * (t + 1e-4)) / A_TILE));
         vec2 corner = vec2(tile) * A_TILE - sea.eye.xy, leaves = mix((corner + A_TILE * vec2(greaterThan(go, vec2(0.0))) - first) / go, vec2(1e9), still);
-        float last = clamp(min(leaves.x, leaves.y), t + 1e-4, 1.0), built = built_there(tile);
+        float last = clamp(min(leaves.x, leaves.y), t + 1e-4, 1.0), built = abs(built_there(tile));
         if (built >= HOUSED) {
-            bool turned = built > HOUSED;
+            bool turned = built > HOUSED, apart = built_there(tile) < 0.0;
+            // how far the town goes on to the west, south, east and north: towards its end there are fewer of them
+            vec4 ends = vec4(built_there(tile - ivec2(1, 0)), built_there(tile - ivec2(0, 1)), built_there(tile + ivec2(1, 0)), built_there(tile + ivec2(0, 1)));
+            ends = mix(vec4(1e3), vec4(0.0), lessThan(ends, vec4(HOUSED)));
             vec2 way = way_of(built - HOUSED);
             mat2 to = mat2(way.x, -way.y, way.y, way.x);        // along the streets and across them
             vec2 a = to * (first - corner) / A_DOT, b = to * go / A_DOT, at = a + b * (t + 1e-5);       // in dots
@@ -798,13 +860,13 @@ House house_met(vec2 from, vec2 back, float top, float most, float over) {
                 float until = min(min(next.x, next.y), last);
                 vec2 middle = vec2(cell) + 0.5, there = (turned ? middle * to : middle) * A_DOT;      // of the dot: in the rows, and in the tile
                 bool inside = all(greaterThan(there, vec2(edge))) && all(lessThan(there, vec2(A_TILE - edge)));
-                vec4 is = inside ? texelFetch(any_woods, (tile & 7) * 64 + ivec2(there / A_DOT), 0) : vec4(0.0);
-                if (is.y > 0.0) {
+                vec4 is = inside ? texelFetch(any_woods, (tile & 15) * 64 + ivec2(there / A_DOT), 0) : vec4(0.0);
+                if (is.y > 0.0 && (apart || any_house(is.w, there, ends))) {
                     vec2 off = corner + there;
                     // the nearest are lower than the camera, as trees are
                     float high = HOUSES * is.y * most, room = max(over - 6.0, 0.0) + 0.6 * max(length(off) - 20.0, 0.0);
                     // which way the roof falls from its ridge, if it has one.  Along slanted streets most are flat
-                    vec2 ridge = is.z < 0.25 || turned && is.w > 0.35 ? vec2(0.0) : is.z < 0.75 ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
+                    vec2 ridge = is.z < 0.25 || turned && is.w > 0.35 && !apart ? vec2(0.0) : is.z < 0.75 ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
                     float steep = ridge == vec2(0.0) || high > room ? 0.0 : PITCH * A_DOT * most, tip = high + 0.5 * steep;
                     high = min(high, room);
                     if (tip >= top * (1.0 - until) && !taken(sea.eye.xy + off)) {
@@ -859,14 +921,18 @@ vec3 house_wall(vec3 roof, House h, float pixel, float share, float facing) {
 struct Seen {
     vec3 colour, off;           // off: how far it is from there to the place that is seen instead: a roof.  Metres east, north and up
     float light;                // how much of the sun's light that has, in parts of what the ground has
+    float nearer;               // see house_near
     bool wall;
 };
+float houses_to = 2.2;          // how many metres a pixel covers where the last ones are; those that stand by themselves are lost among the trees sooner
 bool in_town(vec3 from, float pixel) {
-    return sea.l_woods.y > 0.0 && pixel < 1.2 && max(abs(from.x), abs(from.y)) < sea.l_woods.y && built_there(ivec2(floor((sea.eye.xy + from.xy) / A_TILE))) >= HOUSED;
+    float built = built_there(ivec2(floor((sea.eye.xy + from.xy) / A_TILE)));
+    houses_to = built < 0.0 ? 1.1 : 2.2;
+    return sea.l_woods.y > 0.0 && pixel < houses_to && max(abs(from.x), abs(from.y)) < sea.l_woods.y && abs(built) >= HOUSED;
 }
 // How high they are there, in parts of their height: far away they rise from the ground, and there are none on a steep side.
 float housed(vec3 from, vec3 normal, float pixel) {
-    return sea.l_place.w * smoothstep(1.2, 0.8, pixel) * smoothstep(0.0, 300.0, sea.l_woods.y - max(abs(from.x), abs(from.y))) * smoothstep(0.70, 0.85, normal.z);
+    return sea.l_place.w * smoothstep(houses_to, 0.68 * houses_to, pixel) * smoothstep(0.0, 300.0, sea.l_woods.y - max(abs(from.x), abs(from.y))) * smoothstep(0.70, 0.85, normal.z);
 }
 Seen town_seen(vec3 from, vec3 here, vec3 normal, float pixel, float sun, vec3 to) {
     vec3 v = normalize(from);
@@ -875,49 +941,138 @@ Seen town_seen(vec3 from, vec3 here, vec3 normal, float pixel, float sun, vec3 t
     vec2 back = -v.xy / max(falls, 0.06), light = to.xy / max(to.z, 0.35);
     House met = house_met(from.xy, back, min(HOUSES * most, over), most, over);
     vec2 off = back * met.up;
-    float facing = dot(met.wall, light);
+    float facing = dot(met.wall, light), nearer = clamp(met.up / max(over, 0.1), 0.0, 0.98);
     bool shade = most > 0.0 && facing >= 0.0 && house_met(from.xy + off - light * met.up, light, HOUSES * most, most, over).up > met.up + 0.1;     // another one stands in its light
-    if (met.wall != vec2(0.0)) return Seen(house_wall(dot_of(dots_at + dots_per_metre * (met.middle - here.xy)).rgb, met, pixel, share, shade ? 0.0 : max(facing, 0.0)), vec3(0.0), 1.0, true);
+    if (met.wall != vec2(0.0)) return Seen(house_wall(dot_of(dots_at + dots_per_metre * (met.middle - here.xy)).rgb, met, pixel, share, shade ? 0.0 : max(facing, 0.0)), vec3(0.0), 1.0, nearer, true);
     float bright = mix(1.0, shade ? 0.35 : clamp((1.0 + dot(met.lean, light)) / sqrt(1.0 + dot(met.lean, met.lean)), 0.0, 1.5), share * min(1.9 * to.z / (to.z + 0.35), 1.0));
-    return Seen(bright * dot_of(dots_at + dots_per_metre * (from.xy + off - here.xy)).rgb, vec3(off, met.up), bright, false);
+    return Seen(bright * dot_of(dots_at + dots_per_metre * (from.xy + off - here.xy)).rgb, vec3(off, met.up), bright, nearer, false);
 }
-// Whether a house on the quay hides the water there.
-bool behind_house(vec3 from, vec3 normal) {
-    float pixel = length(from) * sea.l_lens.x / pc.scale;
-    if (!in_town(from, pixel)) return false;
-    vec3 v = normalize(from);
-    float falls = -v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), over = falls * length(from), most = housed(from, normal, pixel);
-    return house_met(from.xy, -v.xy / max(falls, 0.06), min(HOUSES * most, over), most, over).up > 0.0;
+// Far away an edge is finer than a pixel, and would glitter: there it looks four times, in a town.  That is one of the places in the pixel.
+vec3 one_of_four(int k, vec3 dx, vec3 dy) { return (0.25 * float(k) - 0.375) * dy + (0.25 * float(k * 2 % 4 + k / 2) - 0.375) * dx; }
+float four_times(float pixel) { return houses_to < 2.0 ? 0.0 : smoothstep(0.12, 0.24, pixel); }
+// How much of the water there a house on the quay hides.  dx, dy: how far it is to the next pixels.
+float behind_house(vec3 from, vec3 normal, vec3 dx, vec3 dy) {
+    float pixel = length(from) * sea.l_lens.x / pc.scale, one = 0.0, all = 0.0;
+    if (!in_town(from, pixel)) return 0.0;
+    float afar = four_times(pixel);
+    for (int k = afar < 1.0 ? -1 : 0; k < (afar > 0.0 ? 4 : 0); k++) {
+        vec3 at = k < 0 ? from : from + one_of_four(k, dx, dy), v = normalize(at);
+        float falls = -v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), over = falls * length(at), most = housed(at, normal, pixel);
+        if (house_met(at.xy, -v.xy / max(falls, 0.06), min(HOUSES * most, over), most, over).up > 0.0) {
+            if (k < 0) one = 1.0;
+            else all += 0.25;
+        }
+    }
+    return mix(one, all, afar);
+}
+#else
+float behind_house(vec3 from, vec3 normal, vec3 dx, vec3 dy) { return 0.0; }
+#endif
+
+#ifdef TOWN
+// The tree that stands on the way from the camera to a house that is seen `up` metres above the ground.  rgb: what is seen of it, a: how much, 0: there is
+// none.  on: where that line of sight would get to the ground, here: the place that dots_at is that of; aside: how far it is to there for each metre up.
+vec4 tree_before(vec2 on, vec2 here, vec2 aside, float up, float pixel, float down, vec3 v, vec3 to, float sun) {
+    vec2 light = to.xy / max(to.z, 0.35), base = on - here;
+    float top = TALL * max(gardens(on), gardens(on + aside * TALL));
+    if (pixel >= LAST || up >= top || !any_near(base + aside * up, base + aside * 1.05 * top)) return vec4(0.0);
+    vec4 met = vec4(up, 0.0, 0.0, 1.0), crown, none, grown = vec4(0.5), nothing;
+    ivec3 whose = ivec3(0, 0, -1), nobody;
+    bunched = 1.0 - smoothstep(0.05, 0.12, pixel);
+    trees_met(vec3(on, 0.0), vec3(aside, 1.0), top, up, here, TALL, ALL, vec2(pixel, 0.0), 0.55, met, crown, whose, grown);
+    if (whose.z < 0) return vec4(0.0);
+    vec2 there = on + aside * met.x;
+    vec4 over = vec4(met.x + 0.3, 0.0, 0.0, 1.0);
+    trees_met(vec3(there - light * met.x, 0.0), vec3(light, 1.0), top, over.x, here, TALL, ALL, vec2(0.0), -1.0, over, none, nobody, nothing);
+    vec3 tint = grown.rgb * (0.80 + 0.40 * sea_noise(crown.xy / 55.0 + 7.7).x);
+    float lit = leaves_lit(leaves_on, met.yzw, to_next_bough(vec3(there, met.x), crown, whose, grown.w), up_it(met.x, TALL * gardens(crown.xy)), smoothstep(0.3, 2.5, over.x - met.x), grown.w, tint, pixel, down, v, to, sun);
+    return vec4(tint * clamp(lit, 0.1, 2.2), 1.0 - smoothstep(0.5 * LAST, LAST, pixel));
+}
+#endif
+
+// Up to there trees.frag draws them, and only their shade is missing.  falls: how much a line of sight comes nearer to the ground with each metre.
+bool drawn_apart(vec3 from, float falls) { return length(from) <= (falls < FLAT - 0.002 ? FLAT_TO : OWN); }
+
+// A steep side is drawn out on the game's picture of it, which was taken from above.  So the rock that is seen close by is there once more, twenty times and
+// five times as large: crags and gullies.  How bright they are, in parts of what that side is.  at: metres; n: which way it faces.
+float crags(vec3 at, vec3 dx, vec3 dy, vec3 n, float sun, vec3 to) {
+    bool east = abs(n.x) > abs(n.y);
+    vec2 q = east ? at.yz : at.xz, qx = east ? dx.yz : dx.xz, qy = east ? dy.yz : dy.xz, slope = vec2(0.0);
+    float b = 1.0;
+    for (int k = 0; k < 2; k++) {
+        float wide = k == 0 ? 80.0 : 20.0;              // metres: PS2_LIGHT_NEAR, where sea.l_place begins anew, has whole numbers of them
+        vec4 one = textureGrad(close_by, vec3(q / wide + 0.37 * float(k), ROCK), qx / wide, qy / wide);     // as in made_of
+        slope += (k == 0 ? 1.0 : 0.7) * (4.0 * one.xy - 2.0);
+        b *= 1.0 + (k == 0 ? 0.9 : 0.6) * (2.0 * one.z - 1.0);
+    }
+    vec3 lean = east ? vec3(0.0, slope) : vec3(slope.x, 0.0, slope.y);
+    float faces = max(dot(n, to), 0.35), direct = clamp((faces - 0.8 * dot(lean, to)) / faces, 0.15, 1.9);
+    float share = sun * dot(sea.l_sunny.rgb, LUMA) / max(dot(sea.l_sunny.rgb + sea.l_shady.rgb, LUMA), 0.01) * smoothstep(-0.05, 0.25, dot(n, to));
+    return b * mix(clamp(1.0 + 0.5 * slope.y, 0.5, 1.4), direct, share);
+}
+
+// Sand in the sun: its red comes to its end first, and with the others still growing it would turn from sand to the white of bones.  So from some way below
+// that on it gets brighter more and more slowly, all three alike, and the warm light does not make it as orange as a peach.  Snow has no such colour, and
+// stays as white as it is.
+vec3 not_bleached(vec3 c) {
+    const float FROM = 0.55, TO = 0.86;
+    float most = max(c.r, max(c.g, c.b)), sand = smoothstep(0.06, 0.20, (c.r - c.b) / most);
+    if (most <= FROM) return c;
+    c = mix(c, vec3(dot(c, LUMA)), 0.28 * sand * smoothstep(FROM, 0.85, most));
+    return c * mix(1.0, (FROM + (TO - FROM) * (1.0 - exp((FROM - most) / (TO - FROM)))) / most, sand);
 }
 
 // c: the game's colour of the ground; from: metres from the camera, east, north and up; normal: which way it faces; foot: metres a
-// pixel covers; dots: what is around there in the game's picture; sun: how much gets there.
-vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float sun, vec3 dx, vec3 dy) {
+// pixel covers; dots: what is around there in the game's picture; sun: how much gets there; wet: there is water, and only what stands before it counts.
+vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float sun, vec3 dx, vec3 dy, bool wet) {
     float pixel = length(from) * sea.l_lens.x / pc.scale;       // metres it covers across the line of sight
     if (foot > 4.0 && pixel > LAST) return c;
-    vec3 to = normalize(sea.shine.xyz + vec3(0.0, 0.0, 1e-3));
-    float roof = 1.0, afar = 0.0;
+    only_green = bare_there(sea.eye.xy + from.xy);
+    if (only_green) dots = dots_about(dots_at, c);
+    vec3 to = normalize(sea.shine.xyz + vec3(0.0, 0.0, 1e-3)), v = normalize(from);
+    float roof = 1.0, afar = 0.0, falls_there = -v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), down = max(falls_there, 0.06);
+    float up_there = 0.0;               // how high the roof is that is seen,
+    vec4 tree_there = vec4(0.0);        // and what of a tree is before it, or before a wall
+#ifdef TOWN
     if (in_town(from, pixel)) {
-        afar = smoothstep(0.12, 0.24, pixel);
-        vec3 all = vec3(0.0);
+        afar = four_times(pixel);
+        vec4 all = vec4(0.0);
         Seen it;
         if (afar < 1.0) it = town_seen(from, from, normal, pixel, sun, to);
-        if (afar > 0.0) for (int k = 0; k < 4; k++) {       // there an edge is finer than a pixel, and would glitter: it looks four times
-            Seen one = town_seen(from + (0.25 * float(k) - 0.375) * dy + (0.25 * float(k * 2 % 4 + k / 2) - 0.375) * dx, from, normal, pixel, sun, to);
-            all += 0.25 * one.colour;
-            if (afar == 1.0 && k == 1) it = one;
+        if (afar > 0.0) {
+            vec3 first;
+            for (int k = 0; k < 4; k++) {       // opposite corners first
+                Seen one = town_seen(from + one_of_four(k == 1 ? 3 : k == 3 ? 1 : k, dx, dy), from, normal, pixel, sun, to);
+                if (!wet || one.nearer > 0.0) all += vec4(one.colour, 1.0);
+                house_near += 0.25 * one.nearer;
+                if (afar == 1.0 && k == 0) it = one;
+                if (k == 0) first = one.colour;
+                else if (k == 1 && all.w == 2.0 && dot(abs(one.colour - first), LUMA) < 0.06 * dot(one.colour + first, LUMA)) {       // one surface: that is enough
+                    house_near *= 2.0;
+                    break;
+                }
+            }
         }
-        if (it.wall) return mix(it.colour, all, afar);
+        all /= max(all.w, 1.0);
+        if (afar < 1.0) house_near = mix(it.nearer, house_near, afar);
+        if (wet && (afar == 1.0 || it.nearer == 0.0)) return all.rgb;
+        if (it.nearer > 0.0 && !drawn_apart(from, falls_there)) {
+            vec2 on = sea.eye.xy + from.xy;
+            tree_there = tree_before(on, on, -v.xy / down, it.nearer * falls_there * length(from), pixel, down, v, to, sun);
+        }
+        if (it.wall) return mix(mix(it.colour, all.rgb, afar), tree_there.rgb, tree_there.a);
         if (it.off.z > 0.0) {
             dots_at += dots_per_metre * it.off.xy;
             place_at += it.off.xy;
             from += it.off;
+            up_there = it.off.z;
             c = dot_of(dots_at).rgb;
             dots = dots_about(dots_at, c);
         }
-        c = mix(c, all, afar);
+        c = mix(c, all.rgb, afar);
         roof = mix(it.light, 1.0, afar);
     }
+#endif
     // down a steep side the pattern runs on, instead of being drawn out
     float steep = smoothstep(0.75, 0.45, normal.z), y = dot(c, LUMA), most = max(max(c.r, max(c.g, c.b)), 0.02);
     vec2 p = sea.eye.xy + from.xy + steep * normalize(normal.xy + 1e-5) * (sea.eye.z + from.z);
@@ -928,7 +1083,8 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float s
     float track = close * (1.0 - leafy(c)) * smoothstep(1.10, 1.35, y / max(dot(mean, LUMA), 0.01));
     float green = max(leafy(kind), close * smoothstep(1.2, 2.4, leaves.a)) * (1.0 - track) * (1.0 - smoothstep(0.40, 0.55, y)) * (1.0 - steep) * (1.0 - dark_brown(c).y);
     float snow = smoothstep(0.42, 0.62, y) * (1.0 - smoothstep(0.12, 0.30, 1.0 - min(c.r, min(c.g, c.b)) / most)) * snowy(c) * snowy(mean);      // a single grey dot on a plain is none
-    snow = max(snow, smoothstep(0.10, 0.25, (c.b - c.r) / most)) * (1.0 - steep);       // or it is blue: in the shade, or by night
+    vec2 town = built_over(from.xy) * vec2(1.0 - steep, 1.0);
+    snow = max(snow, smoothstep(0.10, 0.25, (c.b - c.r) / most) * (sea.shine.w > 2.5 ? 0.0 : 1.0)) * (1.0 - steep) * (1.0 - town.x);        // or it is blue: in the shade, or by night
     vec3 f = folds(p, 11.0, foot);
     float bare = 1.0 + (1.0 - 0.25 * smoothstep(0.30, 0.55, y)) * (0.30 * sun * dot(f.yz, -to.xy) + 0.45 * f.x);
     if (snow > 0.0) {       // drifts, and here and there ripples across the wind
@@ -940,12 +1096,14 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float s
     // roofs and streets: level, not green, and hardly two dots alike.  No folds and stones there, only what is left of them close by.  But a town looks
     // much the same on a smaller scale: its own picture has the lanes and roofs that it is too coarse for
     float built = smoothstep(0.12, 0.28, dots.mixed) * smoothstep(0.90, 0.97, normal.z) * (1.0 - green) * (1.0 - snow);
-    bare = mix(bare, 1.0 + 0.16 * folds(p + 200.0, 1.3, max(foot, 0.05)).x, built);
+    float hard = concrete(mean, town.x, green);
+    bare = mix(bare, 1.0 + 0.16 * folds(p + 200.0, 1.3, max(foot, 0.05)).x, max(built, hard));
     if (built > 0.0) {
         float one = 1.0 / max(length(dots_per_metre[0]), 0.01);
-        bare *= 1.0 + built * (0.45 * again(dots_at, 2.3, one, foot) + 0.42 * again(dots_at + 11.0, 5.3, one, foot) + 0.28 * again(dots_at + 23.0, 17.0, one, foot));
+        bare *= 1.0 + built * (1.0 - 0.75 * hard) * (0.45 * again(dots_at, 2.3, one, foot) + 0.42 * again(dots_at + 11.0, 5.3, one, foot) + 0.28 * again(dots_at + 23.0, 17.0, one, foot));
     }
-    vec2 town = built_over(from.xy) * vec2(1.0 - steep, 1.0);
+    float crag = sea.l_place.w * smoothstep(0.70, 0.52, normal.z) * (1.0 - smoothstep(0.8, 3.0, pixel));
+    if (crag > 0.0) bare *= mix(1.0, crags(sea.l_place.xyz + from, dx, dy, normal, sun, to), crag);
     float fine = sea.l_place.w * (1.0 - smoothstep(0.05, 0.12, pixel)), edges = (1.0 - fine) * (1.0 - smoothstep(0.15, 0.50, pixel)) * (1.0 - snow);
     // what stands up there, unless it is a town or a track
     float falls = max(-dot(normalize(from), normal), 0.04);
@@ -983,39 +1141,47 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float s
     float shaded = 1.0;
     // they stand on the ground: what is seen is the first one on the way down to it.  They end where a tree has only a few pixels.  Along a
     // slope that is hardly seen from the side the way down is as good as endless: there they are lower than they should be
-    vec3 v = normalize(from);
-    float falls_there = -v.z - dot(normal.xy, v.xy) / max(normal.z, 0.3), down = max(falls_there, 0.06);
     const float tall = TALL;
-    float near = (1.0 - smoothstep(0.5 * LAST, LAST, pixel)) * (1.0 - steep);
+    sparse = 1.0 - too_steep(normal.z);
+    float near = sparse > 0.0 ? 1.0 - smoothstep(0.5 * LAST, LAST, pixel) : 0.0;
     vec2 aside = -v.xy / down, light = to.xy / max(to.z, 0.35);
     float low = max(young_at(vec3(p, 0.0), vec3(aside, 1.0), length(from) * down, 0.0, tall), 0.0);
-    vec2 on = sea.eye.xy + from.xy;         // p runs on down a steep side: with that the same tree would be there at one height, and gone at the next
+    vec2 here = sea.eye.xy + from.xy, on = here - aside * up_there;         // p runs on down a steep side: with that the same tree would be there at one height, and gone at the next
     // asked for where the line of sight is as high as what grows between the trees: there trees.frag stops drawing that
-    float clear = wood > 0.0 ? cleared(on + aside * low) : 0.0;
-    wood *= 1.0 - clear;
-    bool near_by = length(from) <= (falls_there < FLAT - 0.002 ? FLAT_TO : OWN);       // trees.frag has drawn them: only their shade is missing
+    float clear = wood > 0.0 ? cleared(on + aside * low) : 0.0, top = tall;
+#ifdef TOWN
+    top *= max(gardens(on), gardens(on + aside * tall));
+#endif
+    wood *= (1.0 - clear) * (1.0 - 0.8 * town.x);
+    bool near_by = drawn_apart(from, falls_there);
+#ifdef TOWN
+    if (up_there > 0.0) {       // on a roof there is only the shade of those beside it
+        wood = 0.0;
+        near_by = true;
+    }
+#endif
     if (near > 0.0 && wood < 0.5 && leaves.a <= 0.0) {      // is there anything green on the way to the camera, or to the sun?
-        bool some = any_near(vec2(0.0), light * 1.1 * tall) || !near_by && any_near(vec2(0.0), aside * 1.05 * tall);
+        bool some = any_near(vec2(0.0), light * 1.1 * top) || !near_by && any_near(vec2(0.0), aside * 1.05 * top);
         if (some) {         // a tree may be as small as a dot
-            float any = 0.0, each = tall / clamp(ceil(length(aside) * tall / 6.0), 4.0, 26.0);
-            for (float h = 0.25 * tall; h < 1.1 * tall; h += 0.25 * tall) any += green_there(light * h);
-            for (float h = each; h < 1.05 * tall; h += each) any += green_there(aside * h);
-            some = any > 0.0;
+            float any = 0.0, each = top / clamp(ceil(length(aside) * top / 6.0), 4.0, 26.0);
+            for (float h = 0.25 * top; h < 1.1 * top; h += 0.25 * top) any += green_there(light * h);
+            for (float h = each; h < 1.05 * top; h += each) any += green_there(aside * h);
+            some = any > 0.04;
         }
         if (!some) near = 0.0;
     }
     if (near > 0.0) {
-        vec4 met = vec4(low * smoothstep(0.3, 0.7, wood), 0.0, 0.0, 1.0), over = met, crown, none, grown = vec4(c, 0.5), nothing;
+        vec4 met = vec4(max(low * smoothstep(0.3, 0.7, wood), up_there), 0.0, 0.0, 1.0), over = met, crown, none, grown = vec4(c, 0.5), nothing;
         ivec3 whose = ivec3(0, 0, -1), nobody;
         float fold;
         bunched = 1.0 - smoothstep(0.05, 0.12, pixel);
-        if (!near_by) trees_met(vec3(on, 0.0), vec3(aside, 1.0), tall, met.x, on, tall, ALL, vec2(pixel, 0.0), 0.55, met, crown, whose, grown);
+        if (!near_by) trees_met(vec3(on, 0.0), vec3(aside, 1.0), top, met.x, here, tall, ALL, vec2(pixel, 0.0), 0.55, met, crown, whose, grown);
         vec2 there = on + aside * met.x;
         bool grass = whose.z < 0 && wood <= 0.0;
         over.x = met.x + 0.3;
         if (whose.z >= 0 || wood > 0.0) leafs = near * (whose.z < 0 ? wood * (1.0 - fine * smoothstep(2.1, 0.8, low)) : 1.0);      // what is hardly there any more is grass
         bool soft = whose.z < 0 && (wood < 1.0 && (grass || clear > 0.0) || leafs < 0.99 * near * wood);
-        trees_met(vec3(there - light * met.x, 0.0), vec3(light, 1.0), tall, over.x, on, tall, ALL, vec2(0.0), soft ? -2.0 : -1.0, over, none, nobody, nothing);
+        trees_met(vec3(there - light * met.x, 0.0), vec3(light, 1.0), top, over.x, here, tall, ALL, vec2(0.0), soft ? -2.0 : -1.0, over, none, nobody, nothing);
         float shade = soft ? over.y : smoothstep(0.3, 2.5, over.x - met.x);
         if (leafs > 0.0) {
             vec3 at = vec3(there, met.x), m = met.yzw;
@@ -1030,7 +1196,12 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float s
                 grown.rgb *= 0.80 + 0.40 * sea_noise(crown.xy / 55.0 + 7.7).x;      // here the one kind of tree, there the other
             }
             tint = grown.rgb;
-            lit = leaves_lit(whose.z < 0 ? at : leaves_on, m, fold, whose.z < 0 ? -1.0 : up_it(met.x, tall), shade, grown.w, tint, pixel, down, v, to, sun);
+#ifdef TOWN
+            float it_has = whose.z < 0 ? tall : tall * gardens(crown.xy);
+#else
+            const float it_has = tall;
+#endif
+            lit = leaves_lit(whose.z < 0 ? at : leaves_on, m, fold, whose.z < 0 ? -1.0 : up_it(met.x, it_has), shade, grown.w, tint, pixel, down, v, to, sun);
         }
         if (soft) shaded = 1.0 - 0.45 * min(1.9 * to.z / (to.z + 0.35), 1.0) * near * sun * over.y;    // their shadow on the meadow beside them: when the sun is low most light comes from the sky
     }
@@ -1049,7 +1220,7 @@ vec3 close_ground(vec3 c, vec3 from, vec3 normal, float foot, Dots dots, float s
     }
     much = mix(much * shaded, lit, leafs);
     c = mix(c, tint, leafs);
-    return c * roof * mix(1.0, clamp(much, 0.1, 2.2), max(1.0 - smoothstep(2.0, 4.0, foot), leafs));
+    return mix(c * mix(roof, 1.0, leafs) * mix(1.0, clamp(much, 0.1, 2.2), max(1.0 - smoothstep(2.0, 4.0, foot), leafs)), tree_there.rgb, tree_there.a);
 }
 #endif
 #endif

@@ -101,10 +101,10 @@ flight display is hidden in them.
 without it the picture is the original game's, apart from the cameras, the flight display and
 the [corrections](#what-was-fixed-for-ac4) below.
 
-The modern look takes more of the graphics card than the original picture. It was tested on
-one PC, with a fast card of 2020, and ran at full speed at 4x internal resolution with
-everything on. If the game slows down on yours, lower the internal resolution first, then set
-**Clouds** to Medium or Low.
+The modern look takes more of the graphics card than the original picture, most of all low
+over towns and woods. It was tested on one PC, with a fast card of 2020, and ran at full speed
+at 4x internal resolution with everything on. If the game slows down on yours, lower the
+internal resolution first, then set **Clouds** to Medium or Low.
 
 Known limits:
 

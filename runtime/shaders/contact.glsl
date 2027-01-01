@@ -20,8 +20,9 @@ float of_four(float f) {        // the mean of the block; not inside a condition
 
 // How much of the light from around is blocked, 0 to 1.  A flat surface is a
 // straight line in 1/distance, so two opposite neighbours that average nearer
-// than the middle mean a corner or crease.
-float contact(vec2 uv, float q) {
+// than the middle mean a corner or crease.  The houses of a town are small: of them only what is within 5 metres
+// counts, or far away they would be a grain on each other.
+float contact(vec2 uv, float q, bool house) {
     vec2 size = vec2(textureSize(depth, 0));
     float height = size.y * pc.area.y, sum = 0.0;
     for (int i = 0; i < 12; i++) {
@@ -32,6 +33,7 @@ float contact(vec2 uv, float q) {
         if (any(greaterThan(max(u0, u1), pc.area.xy)) || any(lessThan(min(u0, u1), vec2(pc.left, 0.0)))) continue;
         float z0 = textureLod(depth, u0, 0.0).r, z1 = textureLod(depth, u1, 0.0).r;
         if (min(z0, z1) <= SKY || is_tree(z0) || is_tree(z1)) continue;     // open sky blocks nothing, and trees have shadows of their own (ground.glsl)
+        if (r > 5.0 * 4.92 * q && (house || is_house(z0) || is_house(z1))) continue;
         float q0 = nearness(z0), q1 = nearness(z1);
         float bend = (0.5 * (q0 + q1) - q) / (q * r);
         float jump = max(q0, q1) / q - 1.0;                       // something else in front, not a crease
@@ -41,4 +43,4 @@ float contact(vec2 uv, float q) {
 }
 
 // What is left of the light at a place with this stored depth, before of_four.
-float contact_shade(vec2 uv, float z) { return is_tree(z) ? 1.0 : 1.0 - SHADOW * (1.0 - fog_at(z)) * contact(uv, nearness(z)); }
+float contact_shade(vec2 uv, float z) { return is_tree(z) ? 1.0 : 1.0 - SHADOW * (1.0 - fog_at(z)) * contact(uv, nearness(z), is_house(z)); }

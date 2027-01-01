@@ -323,9 +323,14 @@ static const u8 built_over[][5] = {
     { 15, 133, 140, 133, 143 }, { 15, 134, 134, 134, 135 }, { 15, 132, 150, 134, 150 }, { 15, 126, 150, 128, 151 }
 };
 #define FARBANTI 14u            /* all over that map suburbs and woods take turns, and the woods are the darker pictures */
-#define HARBOUR 5u              /* in these two there are houses all over; the others have runways, hangars and works */
+#define HARBOUR 5u              /* in these two there are houses all over; most others have runways, hangars and works */
 #define REFINERY 4u             /* in these two it is night: what is bright on the ground is light that falls on it */
 #define SAN_SALVACION 12u
+
+/* Where trees are not green: their woods look no different from dry ground or rock there, or from snow, so this too was read off the maps as they look from
+   above.  In Farbanti it is autumn, around the harbour and in missions 11 and 13 they are olive and brown, with black gaps between them; in mission 1 they
+   are as blue as they are green. */
+int ps2_land_wooded(u32 map) { return map == HARBOUR || map == 11u || map == 13u || map == FARBANTI || map == 17u ? 1 : map == 1u || map == 31u ? 2 : 0; }
 
 /* How bright a picture is on the whole, 0 to 1. */
 static float how_bright(const u8 *ram, const tables *t, u32 id) {
@@ -366,44 +371,93 @@ static float street_way(const u8 *ram, const tables *t, u32 id) {
     return (float)(way < 0.0 ? way + 1.0 : way);
 }
 
+/* Whether a town on that map has houses.  In mission 1 those south of the airfield do, and in mission 16 the one in the north. */
+static int has_houses(u32 map, s32 z) { return map == HARBOUR || map == FARBANTI || ((map == 1u || map == 31u) && z < 192) || (map == 13u && z >= 193); }
+
+void ps2_land_roofs(u32 map, float *least, float *most) {
+    *least = map == 1u || map == 31u ? 0.34f : map == 13u ? 0.35f : 0.06f;
+    *most = map == 1u || map == 31u ? 0.60f : map == 13u ? 9.0f : 0.42f;
+}
+
+/* Which picture the tile x, z of the map has, and how it lies there; 0xFFFF: none. */
+static u16 picture_of(const u8 *ram, const tables *t, s32 x, s32 z) {
+    const u32 tx = inside(x), tz = inside(z), at = t->tiles + ram[t->groups + (tx >> 4) + (tz >> 4) * 16u] * 512u + ((tx & 15u) + (tz & 15u) * 16u) * 2u;
+    u16 entry = 0xFFFFu;
+    if (at + 2u <= RAM) memcpy(&entry, ram + at, 2);
+    return entry;
+}
+
+static int a_town(const u8 *ram, const tables *t, u32 map, s32 x, s32 z) {
+    static struct { u32 of; float is; } kept[1024];         /* how bright a picture is; of: which one it is */
+    static u32 turn;
+    u32 n;
+    if (map == FARBANTI) {
+        const u32 id = picture_of(ram, t, x, z) & 0x3FFu, of = 1u << 31 | map << 16 | id;
+        if (x < 100) return 0;
+        if (kept[id].of != of || ++turn % 211u == 0u) {     /* now and then again: it may still have been on its way from the disc */
+            kept[id].of = of;
+            kept[id].is = how_bright(ram, t, id);
+        }
+        return kept[id].is > 0.155f;
+    }
+    for (n = 0; n < sizeof built_over / sizeof built_over[0]; n++) {
+        const u8 *b = built_over[n];
+        if (b[0] == map && x >= b[1] && x <= b[3] && z >= b[2] && z <= b[4]) return 1;
+    }
+    return 0;
+}
+
 void ps2_land_built(const u8 *ram, u32 map, double east, double north, float *built) {
-    static struct { u32 of; float is; } kept[1024];         /* what was found for a tile; of: which one it is */
+    enum { SIDE = PS2_LAND_BUILT, AROUND = 3, ALL = SIDE + 2 * AROUND };     /* so many tiles from a town some houses still stand by themselves */
+    static struct { u32 of; float is; } kept[1024];         /* which way the streets of a picture run; of: which one it is */
     const double x = east / TILE + PS2_LAND_SIDE / 2, z = north / TILE + PS2_LAND_SIDE / 2;
-    const u32 side = PS2_LAND_BUILT;
+    u8 town[ALL][ALL];      /* 1: a town, 2: and there are houses */
     tables t;
     s32 i, k, x0, z0;
-    u32 n;
-    memset(built, 0, side * side * sizeof *built);
+    memset(built, 0, SIDE * SIDE * sizeof *built);
     if (!ram || !(fabs(x) < 1e6 && fabs(z) < 1e6) || !find(ram, &t)) return;
     if (map == 31u) map = 1u;           /* the same land, for two players */
-    x0 = (s32)floor(x - 0.5 * side + 0.5);
-    z0 = (s32)floor(z - 0.5 * side + 0.5);
-    for (k = z0; k < z0 + (s32)side; k++) for (i = x0; i < x0 + (s32)side; i++) {
-        const u32 tx = inside(i), tz = inside(k), at = t.tiles + ram[t.groups + (tx >> 4) + (tz >> 4) * 16u] * 512u + ((tx & 15u) + (tz & 15u) * 16u) * 2u;
-        float *is = &built[((u32)k % side) * side + (u32)i % side];
-        u32 of, id;
-        u16 entry;
-        float turned;
-        if (at + 2u > RAM) continue;
-        memcpy(&entry, ram + at, 2);
-        id = entry & 0x3FFu;
-        if (map == FARBANTI) *is = i >= 100 && how_bright(ram, &t, id) > 0.155f;
-        else for (n = 0; n < sizeof built_over / sizeof built_over[0]; n++) {
-            const u8 *b = built_over[n];
-            if (b[0] == map && i >= b[1] && i <= b[3] && k >= b[2] && k <= b[4]) *is = 1.0f;
-        }
-        if (*is <= 0.0f) continue;
+    x0 = (s32)floor(x - 0.5 * SIDE + 0.5) - AROUND;
+    z0 = (s32)floor(z - 0.5 * SIDE + 0.5) - AROUND;
+    for (k = 0; k < ALL; k++) for (i = 0; i < ALL; i++) town[k][i] = (u8)(a_town(ram, &t, map, x0 + i, z0 + k) ? 1 + has_houses(map, z0 + k) : 0);
+    for (k = AROUND; k < AROUND + SIDE; k++) for (i = AROUND; i < AROUND + SIDE; i++) {
+        float *is = &built[((u32)(z0 + k) % SIDE) * SIDE + (u32)(x0 + i) % SIDE], turned;
+        const u16 entry = picture_of(ram, &t, x0 + i, z0 + k);
+        const u32 id = entry & 0x3FFu, of = 1u << 31 | map << 16 | id;
+        int houses = town[k][i], a, b;
+        if (!houses && map != FARBANTI && map != 1u) for (b = k - AROUND; b <= k + AROUND; b++) for (a = i - AROUND; a <= i + AROUND; a++) houses |= town[b][a] & 2;     /* there all between is wood */
+        if (!houses || entry == 0xFFFFu) continue;
         if (map == REFINERY || map == SAN_SALVACION) { *is = 3.0f; continue; }
-        of = 1u << 31 | map << 16 | id;
-        n = id;
-        if (kept[n].of != of) {
-            kept[n].of = of;
-            kept[n].is = street_way(ram, &t, id);
+        if (kept[id].of != of) {
+            kept[id].of = of;
+            kept[id].is = street_way(ram, &t, id);
         }
-        turned = kept[n].is;
+        turned = kept[id].is;
         if (turned > 0.0f && (entry >> 10 ^ entry >> 11) & 1u) turned = 1.0f - turned;      /* it lies there mirrored */
-        *is = 1.0f + turned + (map == HARBOUR || map == FARBANTI ? PS2_LAND_HOUSES : 0);
+        *is = 1.0f + turned + (houses & 2 ? PS2_LAND_HOUSES : 0);
+        if (!town[k][i]) *is = -*is;
     }
+}
+
+void ps2_land_bare(u32 map, double east, double north, u32 *bare) {
+    static struct { u32 map, known; s32 x0, z0; u32 bare[PS2_LAND_BARE]; } kept;
+    const double x = east / TILE + PS2_LAND_SIDE / 2, z = north / TILE + PS2_LAND_SIDE / 2;
+    s32 i, k, x0, z0;
+    memset(bare, 0, PS2_LAND_BARE * sizeof *bare);
+    if (ps2_land_wooded(map) != 2 || !(fabs(x) < 1e6 && fabs(z) < 1e6)) return;
+    if (map == 31u) map = 1u;
+    x0 = (s32)floor(x - 0.5 * PS2_LAND_BARE + 0.5);
+    z0 = (s32)floor(z - 0.5 * PS2_LAND_BARE + 0.5);
+    if (!kept.known || kept.map != map || kept.x0 != x0 || kept.z0 != z0) {
+        memset(&kept, 0, sizeof kept);
+        kept.known = 1u;
+        kept.map = map;
+        kept.x0 = x0;
+        kept.z0 = z0;
+        for (k = z0; k < z0 + PS2_LAND_BARE; k++) for (i = x0; i < x0 + PS2_LAND_BARE; i++)
+            if (a_town(NULL, NULL, map, i, k) && !has_houses(map, k)) kept.bare[(u32)k % PS2_LAND_BARE] |= 1u << ((u32)i % PS2_LAND_BARE);
+    }
+    memcpy(bare, kept.bare, sizeof kept.bare);
 }
 
 int ps2_land_ground(const u8 *ram, s32 x, s32 z, u8 *to, u32 row) {

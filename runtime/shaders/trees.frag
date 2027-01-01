@@ -36,9 +36,11 @@ const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 #include "ground.glsl"
 
 // Whether what is seen there is ground so flat to the line of sight that its trees are drawn here (FLAT).  Then those before it have to be too, or that
-// wood would begin behind them with its trunks and its shade in full view.  z: its depth, q: that as nearness, way: the line of sight.
-bool flat_there(float z, float q, vec3 way) {
+// wood would begin behind them with its trunks and its shade in full view.  z: its depth, q: that as nearness, way: the line of sight, falls: how much
+// that comes nearer to this ground with each metre.
+bool flat_there(float z, float q, vec3 way, float falls) {
     if (is_tree(z)) return true;            // so far away no other ground has any
+    if (is_house(z)) return falls < FLAT;   // that says nothing of the ground it stands on
     vec2 n;                                 // nearness grows evenly over a plane, and says which way that faces
     for (int i = 0; i < 2; i++) {
         ivec2 at = ivec2(gl_FragCoord.xy), next = i == 0 ? ivec2(1, 0) : ivec2(0, 1);
@@ -74,10 +76,12 @@ void main() {
     float own = falls < FLAT ? FLAT_TO : OWN;
     if (pc.things == 2u ? edge > own || falls <= 0.0 && v_way_out == 0
         : v_way_out == 0 ? over <= 1.0 || t + v_high / max(falls, 0.01) <= own || !taken(sea.eye.xy + v.xy * seen)
-        : edge <= own || v_high + since * falls < 0.0 || falls > 0.0 && over > -0.1 && (seen > FLAT_TO || !flat_there(z, q, way))) discard;
+        : edge <= own || v_high + since * falls < 0.0 || falls > 0.0 && over > -0.1 && (seen > FLAT_TO || !flat_there(z, q, way, falls))) discard;
     // as in ground.glsl, so that a tree goes on where that ends
-    float pixel = t * sea.l_lens.x / pc.scale, near = (1.0 - smoothstep(0.5 * LAST, LAST, pixel)) * (1.0 - smoothstep(0.75, 0.45, inversesqrt(1.0 + dot(slope, slope))));
-    float tall = TALL * smoothstep(0.0, 0.6, near);
+    float pixel = t * sea.l_lens.x / pc.scale, near = 1.0 - smoothstep(0.5 * LAST, LAST, pixel);
+    sparse = 1.0 - too_steep(inversesqrt(1.0 + dot(slope, slope)));
+    if (sparse <= 0.0) discard;
+    float tall = pc.high * smoothstep(0.0, 0.6, near);
     if (tall < 0.5) discard;
     // A step along it is a metre down.  Where it hardly falls, or rises, as it does to the tops of trees that are higher than the camera, it is a longer way
     float down = max(falls, 0.06), rise = falls < 0.06 ? falls / 0.06 : 1.0;
@@ -110,7 +114,7 @@ void main() {
     float young = young_at(p, back, eye, low, tall);
     vec3 amid = p + back * young;
     if (whose.z < 7 && whose.z >= 0) young = -1e9;
-    if (young > met.x && young > low && young <= top && amid.z > 0.0 && !taken(amid.xy)) {
+    if (pc.high == TALL && young > met.x && young > low && young <= top && amid.z > 0.0 && !taken(amid.xy)) {       // and not in gardens
         vec2 off = amid.xy - here;
         vec4 wood = elsewhere(off) ? vec4(0.0) : growth(off);
         if (wood.w > 0.6 && min(min(grown_there(off + vec2(7.0, 0.0)).w, grown_there(off - vec2(7.0, 0.0)).w),
@@ -138,7 +142,8 @@ void main() {
     if (whose.z == -2) lit = leaves_lit(there, met.yzw, 1.5 * crown.w - 0.25, -1.0, max(shade, 0.3), grown.w, c, pixel, down, v, to, sun);
     else if (whose.z == 7) lit = 0.35 + 0.65 * sun * (1.0 - shade);
     else lit = leaves_lit(leaves_on, met.yzw, to_next_bough(there, crown, whose, grown.w), up_it(there.z, tall * min(room_for(crown.xy, above) / high_of(grown.w, tall), 1.0)), shade, grown.w, c, pixel, down, v, to, sun);
-    if (ahead > mix(sea.reach.y, sea.reach.z, 0.5)) discard;
+    if (ahead > mix(sea.reach.y, sea.reach.z, 0.5) || near < 0.2) discard;
+    lit = mix(0.85, lit, smoothstep(0.2, 0.9, near));       // where the last ones are they get lost in the picture of the ground, or they would be strings of beads
     // close by one looks at them from the side, and sees what the sky alone lights: that is dark, but not black
     lit = clamp(length(vec2(lit, 0.26 * (1.0 - smoothstep(0.10, 0.30, pixel)))), 0.1, 2.2);
     // and then as in gs.frag

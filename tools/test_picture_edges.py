@@ -27,7 +27,7 @@ static ps2_vk_vertex rep_verts[256], out[256];
 static u32 rep_ndraws, rep_nverts, rt_scale;
 '''
 code += between(video, 'static void snap_sprite_rows(', '/* The PS2 takes a pixel at its middle')
-code += between(video, 'static void cover_first_half(', "/* Called after this frame's fence")
+code += between(video, 'static int cover_first_half(', "/* Called after this frame's fence")
 code += r'''
 static int failed;
 #define CHECK(ok, ...) do { if (!(ok)) { if (failed++ < 12) { printf(__VA_ARGS__); printf("\n"); } } } while (0)
@@ -106,10 +106,11 @@ static double film_at(double x) {
     return seen;
 }
 
+static int found;
 static void hand_over(void) {
     memcpy(out, rep_verts, sizeof out);
     snap_sprite_rows(out);
-    cover_first_half(out);
+    found = cover_first_half(out);
     join_film(out);
 }
 
@@ -121,6 +122,7 @@ int main(void) {
         whole_picture(0);
         if (split) { vk_draw *d = draw(0, 0); d->depth = 4u; d->scissor[0] = 256; }        /* something solid of the second player's */
         hand_over();
+        CHECK(found, "%ux: the copy of a whole picture is not seen", rt_scale);
         for (u32 i = 0; i < 512 * rt_scale; i++) {
             const double x = (i + 0.5) / s, from = split && x >= 256 ? 256 : 0;
             looks(x, 200, &u, &v);
@@ -133,6 +135,17 @@ int main(void) {
             CHECK(v >= 0.875 - 1e-4, "%ux: row %u looks at %.4f, which the game leaves out", rt_scale, i, v);
             CHECK(fabs(v - fmin(fmax(y - 0.5, covered), 447)) < 0.05, "%ux: row %u looks at %.4f", rt_scale, i, v);
         }
+        /* and all those that only repeat the next one are left out on the screen, and no other */
+        u32 n[4], is[4] = { 0 };
+        const u32 wide = 512 * rt_scale, high = 448 * rt_scale;
+        double u2, v2;
+        edges_repeated(rt_scale, n);
+#define SAME(x, y, x2, y2) (looks((x + 0.5) / s, (y + 0.5) / s, &u, &v), looks((x2 + 0.5) / s, (y2 + 0.5) / s, &u2, &v2), fabs(u - u2) + fabs(v - v2) < 0.3 / s)
+        while (SAME(is[0], 99.0, is[0] + 1.0, 99.0)) is[0]++;
+        while (SAME(300.0, is[1], 300.0, is[1] + 1.0)) is[1]++;
+        while (SAME(wide - 1.0 - is[2], 99.0, wide - 2.0 - is[2], 99.0)) is[2]++;
+        while (SAME(300.0, high - 1.0 - is[3], 300.0, high - 2.0 - is[3])) is[3]++;
+        for (int k = 0; k < 4; k++) CHECK(n[k] == is[k], "%ux: %u columns or rows at edge %d repeat the next one, not %u", rt_scale, is[k], k, n[k]);
     }
     /* anything else that reads a picture stays as it is: the picture itself, a part of it, one of another size */
     for (rt_scale = 2; rt_scale <= 8; rt_scale += 2) {
@@ -148,7 +161,7 @@ int main(void) {
         memcpy(as_before, rep_verts, sizeof as_before);
         snap_sprite_rows(as_before);
         hand_over();
-        CHECK(!memcmp(as_before, out, sizeof out), "%ux: a draw that is no copy of a whole picture was changed", rt_scale);
+        CHECK(!memcmp(as_before, out, sizeof out) && !found, "%ux: a draw that is no copy of a whole picture was changed", rt_scale);
     }
     /* its columns lie half a texel to the right, as the filter looks half a texel to the left */
     for (rt_scale = 2; rt_scale <= 8; rt_scale++) {

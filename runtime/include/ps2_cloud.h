@@ -103,6 +103,8 @@ int ps2_cloud_briefing_read(const u8 *ram, ps2_cloud_briefing *says);
    so much, and new ones come where `more`, from ps2_cloud_more, is high. */
 #define PS2_CLOUD_MAP_BYTES (2u * (4u * PS2_CLOUD_MAP * PS2_CLOUD_MAP - 1u) / 3u)
 void ps2_cloud_map(const u8 *game, const u8 *swell, const u8 *more, double cover, int few, u8 *map);
+/* Opens gaps in a map made by that, where something hangs in the clouds that has to be found.  Returns how many; map: NULL: only that. */
+int ps2_cloud_gaps(const u8 *ram, const ps2_cloud_layer *layer, u8 *map);
 void ps2_cloud_swell(u8 *swell);            /* PS2_CLOUD_MAP squared bytes, the same for every map */
 void ps2_cloud_more(u8 *more);              /* and so are these */
 /* For clouds of ice in place of `swell`: streaks along its rows, the same for every mission.  And the limit above which there is

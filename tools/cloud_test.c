@@ -165,6 +165,38 @@ int main(void) {
             CHECK(ps2_cloud_layer_read(ram, &l) && fabs(l.middle - l.low - 1100) < 0.1, "map %d: clouds that are low already are at %.0f m", i, l.middle - l.low);
             memcpy(ram + 0xF33100 + 0xC4, &high, 4);
         }
+        {   /* over the ravines of mission 13 the sheet has a gap around each airship that hangs in it, and only there */
+            const u32 objects = 0x20E80000u;
+            const float calm[2] = { 0, 0 }, still[2] = { moved[0], moved[1] };
+            static u8 whole[PS2_CLOUD_MAP_BYTES], gaps[PS2_CLOUD_MAP_BYTES];
+            const int n = PS2_CLOUD_MAP, at[2] = { n / 2 + n / 8, n / 2 - n / 16 };     /* east of the middle, and north of it */
+            const double cell = 256 * FIELD / n;
+            memcpy(ram + drift + 0x20, &calm[0], 4); memcpy(ram + drift + 0x28, &calm[1], 4);
+            ram[0x29F377] = 11;
+            CHECK(ps2_cloud_layer_read(ram, &l) && ps2_cloud_gaps(ram, &l, NULL) == 0, "gaps without anything there");
+            memcpy(ram + 0x2A1F70, &objects, 4);
+            for (int i = 1; i <= 5; i++) {      /* one in the sheet, one below it, one above, something else in it, and one far away */
+                const double up = i == 2 ? l.middle - l.low - 300 : i == 3 ? l.middle + l.high + 300 : l.middle + 60;
+                const float p[3] = { (float)(4.92 * cell * (at[0] + 0.5 - n / 2 + (i == 5 ? n / 4 : 0))), (float)(-4.92 * up), (float)(4.92 * cell * (n / 2 - at[1] - 0.5)) };
+                memcpy(ram + 0xE80000 + i * 0xA0, p, sizeof p);
+                ram[0xE80000 + i * 0xA0 + 0x69] = i == 4 ? 7 : 0x41;
+            }
+            memset(whole, 255, sizeof whole);
+            memcpy(gaps, whole, sizeof gaps);
+            CHECK(ps2_cloud_gaps(ram, &l, NULL) == 2 && ps2_cloud_gaps(ram, &l, gaps) == 2, "%d airships hang in the sheet, not 2", ps2_cloud_gaps(ram, &l, NULL));
+            for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+                const double near = fmin(hypot(x - at[0], y - at[1]), hypot(x - at[0] - n / 4, y - at[1])) * cell;
+                const u8 *is = &gaps[2 * (y * n + x)];
+                CHECK(is[1] == 255 && (near > 500 || is[0] == 0) && (near < 1600 || is[0] == 255), "%.0f m from an airship the sheet has %d of 255", near, is[0]);
+            }
+            {   const u8 *half = gaps + 2 * n * n;      /* and the smaller maps are those of this one */
+                CHECK(half[2 * (at[1] / 2 * (n / 2) + at[0] / 2)] == 0 && half[0] == 255, "the smaller maps have no gaps");
+            }
+            ram[0x29F377] = 10;
+            CHECK(ps2_cloud_layer_read(ram, &l) && ps2_cloud_gaps(ram, &l, NULL) == 0, "gaps in the clouds of another mission");
+            memset(ram + 0x2A1F70, 0, 4); memset(ram + 0xE80000, 0, 6 * 0xA0);
+            memcpy(ram + drift + 0x20, &still[0], 4); memcpy(ram + drift + 0x28, &still[1], 4);
+        }
         ram[0x29F377] = 0;
         for (int i = 0; i < 5; i++) {                                   /* no wind is stronger than a storm of 70 m/s */
             const float winds[5][2] = { { 125, 0 }, { 380, 0 }, { 4938.2f, 0 }, { -900, 1200 }, { NAN, 3 } }, calm[2] = { 0, 0 };

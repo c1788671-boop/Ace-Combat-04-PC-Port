@@ -22,6 +22,9 @@ layout(location = 6) flat in vec2 v_corner;
 
 layout(location = 0, index = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_blend;
+#ifdef TOWN     // gs_town.frag.spv, for the ground close by where houses stand (ground.glsl): they are nearer than it, and hide what is behind them
+layout(depth_greater) out float gl_FragDepth;
+#endif
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(set = 1, binding = 0) uniform sampler2D dsttex;
@@ -391,6 +394,9 @@ void main() {
         tdx = gdx;
         tdy = gdy;
     }
+#ifdef TOWN
+    gl_FragDepth = gl_FragCoord.z;
+#endif
     if ((pc.flags.w & 3u) == 1u) { out_color = vec4(1.0, 0.0, 1.0, 1.0); return; }
     if ((pc.flags.w & 3u) == 2u) { out_color = vec4(v_color.rgb, 1.0); return; }
     if ((KIND == 0u || KIND == 11u) && (v_round_uv & RUV_MARK) != 0u) {
@@ -602,13 +608,25 @@ void main() {
             dots_per_metre = mat2(dFdx(dots), dFdy(dots)) * inverse(mat2(px.xy, py.xy));
             float a = length(px), b = length(py), foot = pow(max(a, b), 0.7) * pow(min(a, b), 0.3);     // less than it is where one looks along the ground
             if (n.z < 0.0) n = -n;
-            if (water > 0.0 && behind_house(p, n)) {
-                water = 0.0;
-                c.a = 1.0;
+            if (water < 1.0) c.rgb = to_next_tile(c.rgb);
+            float hidden = water > 0.0 ? behind_house(p, n, px, py) : 0.0;
+            bool wet = hidden > 0.0 && water > 0.5;
+            water *= 1.0 - hidden;
+            if (hidden > 0.5) c.a = 1.0;
+            if (water < 1.0) {
+                vec3 land = close_ground(c.rgb, p, n, foot, dots_about(tile, c.rgb), 0.3 + 0.7 * past_clouds(p, 1.0), px, py, wet);
+                c.rgb = wet ? land : mix(land, c.rgb, water);
             }
-            if (water < 1.0) c.rgb = mix(close_ground(c.rgb, p, n, foot, dots_about(tile, c.rgb), 0.3 + 0.7 * past_clouds(p, 1.0), px, py), c.rgb, water);
+#ifdef TOWN
+            if (house_near > 0.0) {
+                ahead *= 1.0 - house_near;
+                gl_FragDepth = of_house(max(sea.depth.x / ahead - sea.depth.y, gl_FragCoord.z));
+            }
+#endif
         }
-        if (KIND < 2u) c.rgb = min(c.rgb * in_the_light(out_there(to * ahead / 4.92), ahead / 4.92 * sea.l_lens.x / pc.scale, KIND == 1u), 1.0);
+        if (KIND < 2u) c.rgb *= in_the_light(out_there(to * ahead / 4.92), ahead / 4.92 * sea.l_lens.x / pc.scale, KIND == 1u);
+        if (KIND == 1u) c.rgb = not_bleached(c.rgb);
+        if (KIND < 2u) c.rgb = min(c.rgb, 1.0);
         c.rgb = mix(haze_along(normalize(to)), c.rgb, clear_after(ahead / 4.92 * length(to)));
         solid = 1.0 - smoothstep(sea.reach.y, sea.reach.z, ahead);
         if (solid <= 0.0) discard;

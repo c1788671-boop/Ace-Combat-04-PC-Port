@@ -219,7 +219,8 @@ General fixes that AC4 exposed:
   the `usual` ones, in the order in which they are needed, then for those of earlier sessions (`ac4_pipelines.keys`), so
   that no flight stands still at its first explosion. Before, the renderer did it itself, and after an update the first
   pictures stood still six times for two seconds. The list was made from the `.keys` files of a first start and of a
-  fight, a loss and its replay in each mission. One that is missing in it holds up one picture, once.
+  fight, a loss and its replay in each mission. One that is missing in it holds up one picture, once. The two large ones
+  for towns come after all that the opening film needs: when they came first, the film stood still for 0.7 s.
 - **CLUTs drawn by the GPU** (`ps2_gs.c`, gs.frag set 3 `clutrt`): when a texture's CLUT lies
   in a render target newer than VRAM (AC4 renders its sun-halo palette every field), the
   texture is decoded to CLUT indices and gs.frag reads the colours from that render target
@@ -294,8 +295,10 @@ General fixes that AC4 exposed:
   lies behind showed as a line at the left, at the top, and where the second view of a split screen begins. The ground
   right before the camera, as after a crash, begins up to 3/8 of a pixel later still, which left a third column open
   at 4x. The copy that brings the finished picture to the display now repeats the first column and row there that lie
-  7/8 of a pixel or more from the edge; nothing changes at 1x. `tools/test_picture_edges.py` runs these functions on
-  the strips of such a copy at 2x to 8x.
+  7/8 of a pixel or more from the edge; nothing changes at 1x. For a while that was seen on a closer look: up to four
+  columns and rows at the outer edge were the same, and two at the far side, where the game's view ends half a pixel early.
+  They are no longer shown (`edges_repeated`): the rest is made larger by a few thousandths, which nobody sees.
+  `tools/test_picture_edges.py` runs these functions on the strips of such a copy at 2x to 8x.
 - **PSMT8H indices from a render target** (`ps2_gs.c` `index_rt`/`clut_palette_texture`,
   gs.frag `flags.y` bit 1): in flight AC4 remaps the back buffer's alpha through a CLUT
   (TEX0 tbp 0, PSMT8H, FBMSK 00FFFFFF; entries `0x80 - i` below 128) and then blends its
@@ -378,6 +381,9 @@ General fixes that AC4 exposed:
   other camera it would be somewhere else, now and then right where another aircraft is. The middle of a view is 128
   columns beside the 2048 of a whole picture. Time goes by once: the second view only looks at the
   wrecks of the first, and all it has of its own is the oil on its lens and how fast it moves (`ps2_wreck_view`).
+  After a crash the game fades a player's half out with a black cover that is as wide as that half (`light_kind`). As long
+  as only one over the whole picture counted, the light and the farthest treetops were drawn on top of it, and a net of
+  bright trees was left on the dark hills.
   Contact shadows (`contact.frag`) are laid over the solid scene before clouds, smoke and fire are drawn: they
   read the depth, which has none of these in it, and showed through them as dots. In a cockpit, which comes
   last, `light.frag` adds them. They look at 12 pairs of places around each pixel. Turned at random from pixel
@@ -483,13 +489,14 @@ General fixes that AC4 exposed:
   `green_in` counts them, once for each of the ground's pictures, and in country with woods (`sea.shine.w`) what is dark
   and brownish is wood too. Dark water is blue: there is none of it in the dark dots of mission 4, and nothing else in
   those of mission 8. A stretch of the river in mission 10 is painted brown, but far more so than any wood: red and blue
-  are 0.5 to 0.7 of the brightest colour apart there, in woods 0.4 at most (`dark_brown`). Water has
-  no trees. Each pixel asks for some ten trees whether they are there, so every picture of the ground gets a second one
-  with the answers, once (`grown_make`, `grow.frag`): over a wood that saves 1.4 to 1.8 ms at 4x. A picture holds 8 x 8
-  tiles that lie far apart on the map, so nothing may look beyond the edge of its own (`dots_within`, `tile_part`);
-  around the camera there is another picture for that, see **All tiles around the camera** below.
-  Where a texture pack has a picture for a tile, that one is up to eight times as fine and holds this tile alone. All of
-  this counts in the game's dots, not in those of the picture (`dots_all`, `dots_level`). At first it did not, and on such
+  are 0.5 to 0.7 of the brightest colour apart there, in woods 0.4 at most (`dark_brown`). Six more maps have woods
+  without any of this, see **Woods that are not green** below. Water has no trees. Each pixel asks for some ten trees
+  whether they are there, so every picture of the ground gets a second one with the answers, once (`grown_make`,
+  `grow.frag`): over a wood that saves 1.4 to 1.8 ms at 4x. A picture holds 8 x 8 tiles that lie far apart on the map,
+  so nothing may look beyond the edge of its own (`dots_within`, `tile_part`); around the camera there is another
+  picture for that, see **All tiles around the camera** below. Where a texture pack has a picture for a tile, that one
+  is up to eight times as fine and holds this tile alone. All of this counts in the game's dots, not in those of the
+  picture (`dots_all`, `dots_level`). At first it did not, and on such
   tiles the trees followed a corner of the picture, four times as large, up to a straight edge on every side. How far it is
   to a tree is counted in dots from the middle of the tile (`v_craft`): counted from the corner of all 8 x 8, a number has
   no room left for the small step from one pixel to the next close by, and a tree on the brink had a shadow in one block
@@ -555,7 +562,7 @@ General fixes that AC4 exposed:
   not hold: patchy fields and rocks are as uneven, and all rules by contrast and straight lines missed runways or found
   forest edges. The maps never change, so the towns, harbours and airfields of eleven maps were read off them as they
   look from above, as rectangles of tiles (`built_over`, 416 m a tile). Around Farbanti (mission 17) suburbs and woods
-  take turns all over the map; there the woods are the darker pictures. The shader gets the 8 x 8 tiles around the
+  take turns all over the map; there the woods are the darker pictures. The shader gets the 16 x 16 tiles around the
   camera. In a town the dots of the picture are roofs, yards and streets: `blocks` draws them as squares with sharp
   edges, but lets those go over into each other that differ only a little, or it looks like a quilt. Where the streets do
   not run along the rows of dots, squares would be stairs, and edges that follow the colours look like puddles. So
@@ -563,7 +570,8 @@ General fixes that AC4 exposed:
   angle is the same for all of them, which gives it to within 3 degrees; and the squares are turned as far. The town's
   own picture is laid over it five times, 2.3 to 73 times as fine, down to some 5 cm. In missions 5 and 15 it is night,
   and what is bright on the ground is the light of lamps, which has no edges. At 4x all of this costs 0.1 to 0.8 ms close
-  above the ground and nothing from higher up; in 90 recorded scenes from normal heights not one dot changes.
+  above the ground and nothing from higher up. What is bright and not green in a town is concrete (`concrete`): it has no
+  folds, as soil has, and where it is all of one colour hardly any of those finer pictures, which made a maze of a quay.
   `tools/test_land.py` checks the tiles and the angles on a made-up map.
 - **Looking along the ground** (`rough_ground` in `ground.glsl`): on a flat pass one looks almost along the ground, and
   there the game's dots, metres wide, were pressed into stripes. Out in the open that does not happen, as tufts, bushes
@@ -587,14 +595,37 @@ General fixes that AC4 exposed:
   house stands in its light, and a house on the quay hides the water behind it (`behind_house`). The houses stand in
   rows along the streets, which each tile has its own of (`ps2_land_built`, in the picture or mirrored, as it lies
   there): where a line comes into the next tile it goes on in the rows of that, and there is none on the last 5 m before
-  it, or it would be cut in two. Only the harbour town of mission 6 and Farbanti have them. The other places are
-  runways, hangars and works, and in San Salvacion and at the refinery what is bright on the ground is light. All of it
-  is drawn on the ground, without a depth of its own, so what stands behind a house is not hidden by it. That is why
-  none stands where a building of the game's own does, or within 18 m of a target (`taken`), and why none is higher than
-  8.4 m. Right before the camera they are lower than it is, as trees are, and 1.1 to 1.4 km away they rise from the
-  ground. Where an edge is finer than a pixel it would glitter: there four lines of sight share a pixel, and 4 to 14 %
-  of the contrast is too fine for its pixels, in the far part of Farbanti a third, as before. At 4x it costs 1 to 3.5
-  ms, with a town all over the picture; in 90 recorded scenes from normal heights not one dot changes.
+  it, or it would be cut in two. The harbour town of mission 6 and Farbanti have them, the town south of the airfield in
+  mission 1, and the one in the north of mission 16 (`has_houses`). In the last two the ground is as bright as many a
+  roof, so a roof has to be brighter there (`ps2_land_roofs`), and beside it there has to be something dark, a shadow or a
+  garden. The other places are runways, hangars and works, and in San Salvacion and at the refinery what is bright on the
+  ground is light. None stands where a building of the game's own does, or within 18 m of a target (`taken`), and none is
+  higher than 8.4 m. Right before the camera they are lower than it is, as trees are.
+  A town does not end as its tiles do, in a straight line: on its last 140 m more and more houses are missing
+  (`any_house`), and in the country up to three tiles away a bright dot that stands out by itself is a farm, with a ridge
+  and trees around it (`farm_of`). Around Farbanti there are none, as all between its suburbs is wood, and in mission 1
+  neither: its woods come right up to the town, and there they took 1 to 2.5 ms for hardly anything to see.
+  They stand up to where a pixel covers 2.2 m, which is some 3 km away, and get lower from 1.5 m on. In the first version
+  they ended at 1.4 km, and were only drawn on the ground, so what stood behind a house was not hidden by it. Now how near
+  it is goes into the depth, and the last twelve bits of that say that it is a house (`of_house`), as with trees: contact
+  shadows look no farther than 5 m there, or houses far away were a grain on each other. But with a depth of its own a
+  pixel has to be worked out even where something hides it. So this ground has a program of its own, `gs_town.frag`, which
+  is the same source with `TOWN`, and it is used only for tiles with houses or farms on them, as far as those are seen
+  (`houses_end`). With it for all ground, pictures took 1 to 3 ms longer where no house was in view.
+  Where an edge is finer than a pixel it would glitter: there four lines of sight share a pixel, or two, if they agree.
+  Of the contrast 5 to 15 % is too fine for its pixels, and far out a quarter to a third, about as much as in the plain
+  picture of the ground. At 4x the heaviest views of a town that were found take 12 to 14.8 ms in all on a fast card of
+  2020, 2 to 7 ms more than when houses and woods ended at 1.4 km.
+- **Quays and motorways** (`paved` in `grow.frag`): a quay, a pier and a motorway are as bright as a roof, and at first
+  houses stood on all of them. The quay of mission 6, where the ships lie, was a plateau as high as a house, with walls and
+  windows around every darker spot. Their size does not tell them from roofs: a railway shed is longer than many a quay. But
+  whichever way one goes from a roof, there is soon a shadow, a garden or a lane. So 16 directions are tried from each
+  bright dot, and it is no roof if one comes to the water over ground that is at least 0.6 times as bright, or gets along
+  for 50 dots, more than 300 m, over ground 0.75 times as bright; one darker spot on the way is forgiven.
+  Between water on both sides, 13 dots apart at most, it is a bridge. And a dot is none either if nearly half of the 25 around
+  it are like that, or single houses were left over on a motorway. In the desert of mission 16 all is that bright, so there
+  none of this is asked. What it takes wrongly is a shed 500 m long at the station of Farbanti. In a town no tree stands
+  within two dots of the water: the edge of a quay is as dark as a wood, and bushes grew on the breakwaters.
 - **Walls from close by** (`wall.glsl`): one dot of a building's picture is as wide as a door, or as a whole house
   front, and from close by it was a blur. Now each of them is a square with sharp edges. Dark ones between bright ones
   are windows (`house_front`), with panes of some 1.3 by 1.7 m, frames, and here and there a blind. The rest is
@@ -608,19 +639,39 @@ General fixes that AC4 exposed:
   tenths of it are taken, as all of it looked cut out of paper, and none on level ground, where soft shadows are painted.
   A camouflage net, which is green, is no house either. What differs only a little goes over into each other as before,
   or a wall in the shade looks like a quilt. It costs up to 1.2 ms at 4x with a building right before the camera.
+- **Woods that are not green** (`ps2_land_wooded`; `leafy` in `ground.glsl`): around the harbour town of mission 6 and
+  Farbanti, in the mountains of mission 11, the ravines of mission 13 and on the dry land of mission 16 woods are olive,
+  brown or as red as rust, and in mission 1 as blue as they are green. `green_in` finds hardly any green there, and
+  the woods stayed a flat photograph between meadows, while other missions had trees. Dot by dot nothing tells them
+  from dry ground, rock or the dark side of a hill. So which maps have them was read off the maps, as with the towns.
+  There all that is dark and brownish is wood, and of its sunny side what is a little greener than dry ground; in
+  mission 1 it is what is blue-green and darker than a street. But the runways there are as blue, so in its airfields
+  only green counts (`ps2_land_bare`, for 32 x 32 tiles around the camera). Such a tree has the colour of the picture,
+  a little less yellow, or olive would be gold in the evening sun.
+  In the gardens of a town trees are 0.6 times as high as in a wood (`gardens`, `TREES_LOW`).
+- **Rocks** (`crags`, `too_steep` in `ground.glsl`): a steep side is drawn out on the game's picture, which was taken from
+  above. So the rock that is seen close by is laid on it once more, twenty times and five times as large, and lit like it:
+  crags and gullies. The steeper a side is, the fewer trees stand on it, and there are none from about 56 degrees on.
+  Thin lines of dots between some tiles are in the game's pictures themselves: of the borders between two tiles 15 to 18 %
+  do not fit in missions 6 and 11, 9 % in mission 18, and less than 3 % on most other maps.
 - **All tiles around the camera** (`ps2_land_ground`, `woods_follow`, `woods_make`): as a tile knew nothing of its
   neighbours, trees were cut in two where it ended, the shade of a tree stopped there, a wood became a meadow, and the
-  relief above broke off, all of it along one straight line. Now the 8 x 8 tiles around the camera, up to 1.4 km from
+  relief above broke off, all of it along one straight line. Now the 16 x 16 tiles around the camera, up to 3.1 km from
   it, lie side by side in one picture, read from the game's memory as the ground close by has them. Each tile of the map
   has its place in it, and one that comes into view on one side takes that of one that has gone out of it on the other.
-  One of the 64 is read again with each picture, as it may still have been on its way from the disc. From this
+  One of the 256 is read again with each picture, as it may still have been on its way from the disc. From this
   `grow.frag` makes a second one, with what grows there. `dot_of` and `grown_there` look there for all that lies beyond
-  their own tile. Only a tile from a texture pack keeps to itself: its colours are others than those of its neighbours
-  in the game's memory. In split screen each player has such pictures of their own.
+  their own tile; a tile from a texture pack is the same there as the game's own, as coarse as that is. In split screen each
+  player has such pictures of their own.
+  On a low pass a row of tiles comes in every second or two. Only those are copied to the card, and drawn again with the
+  tiles beside them, as what stands on a dot is up to those around it, 53 dots away at most. That takes 0.5 to 1 ms at 4x in
+  that picture; all of it took 2.3 to 4.7, enough for a picture to come late. A map that has come together from such
+  pieces gives the same picture, dot for dot, as one that was drawn at once; without the tiles beside them up to 15 % of
+  the dots were others.
   A third one saves time: it only says whether a tree may stand at a dot or up to three dots from it (`any_woods`).
   Before that, every line of sight over open country asked two or three trees every 7 m. Now one look for each 27 m
   tells it that there are none (`any_near`), and where there are some, they are only looked up from the first such place
-  to the last (`any_from_to`). On the plain of mission 12 that takes 2 ms off a picture at 4x. Asking at each step of
+  to the last (`any_from_to`). On the plain of mission 12 that took 2 ms off a picture at 4x. Asking at each step of
   the way was faster in a meadow with single trees, and slower in a wood. With it and without it 191 recorded scenes are
   the same.
   `tools/test_land.py` checks how a tile is read from the memory, mirrored ones and those beyond the edge of the map
@@ -643,7 +694,8 @@ General fixes that AC4 exposed:
   what stands out above it is added, when all that is solid is in the picture; and there, through a roof on the walls,
   those that hide a vehicle or a building. But where one looks almost along the ground, 7 cm down for each metre or less
   (`FLAT`), they all are drawn in this way up to 1500 m: on the ground itself the line of sight skipped whole trees from
-  one pixel to the next, and a wood seen from the side was cut into slices.
+  one pixel to the next, and a wood seen from the side was cut into slices. The last ones get lower and take on the colour
+  of the picture behind them, or they would stand there like strings of beads.
   Lower than the trees one looks up to their tops. A step along the line of sight is a metre down; where it hardly
   falls, or rises, it is a longer way instead (`rise`).
   Two triangles that are halves of one square have the same picture, and each also draws those trees of the other whose
@@ -665,8 +717,11 @@ General fixes that AC4 exposed:
   stands (`felled`), and what grows between the trees gets lower towards the meadow over some 10 m, unevenly
   (`cleared`).
   Together with the second picture of the ground it costs 0.2 to 0.5 ms at 4x, and 2 to 4 ms close above a wood. The
-  heaviest view that was found, 8 m above the ground between trees, takes 15 ms on a fast card of 2020; flights along
+  heaviest view that was found, 8 m above the ground between trees, takes 15.4 ms on a fast card of 2020; flights along
   woods and four crashes into them ran at 60 pictures per second without a late one.
+  Two things were left as they are. Trees and houses right before the camera stay lower than it is, or leaves would fill
+  the picture. And whoever flies lower than the treetops and pitches up by 22 to 28 degrees sees them vanish a tenth of a
+  second early: when no ground is in view any more, the game draws none, and there is nothing that they could stand on.
 - **Sunlight and shade** (`ps2_light.c`, the names with `l_` in `sea.glsl`; with modern lighting): AC4 paints light
   into its colours. Ground, sky and clouds have their own for each mission; lit are only aircraft and what stands on
   the ground, by a sun, a second light and one from everywhere (`0x2A2AF0`, +0x10 and +0x40, the direction at
@@ -691,6 +746,9 @@ General fixes that AC4 exposed:
   still of such an evening, and the whiter the game paints it high up, the more of this there is. What is much darker stays
   as it is. The sky's colours change so slowly that each of the
   256 steps is seen as a line; half a step of noise hides them (`grain`).
+  Sand in the sun went white: its red came to its end first, and with the other two still growing the clearings of
+  mission 4 turned from sand to bone. So from 0.55 on sand gets brighter more and more slowly, all three colours alike
+  (`not_bleached`). There the original has 146, 128, 103 of 255; it was 201, 165, 120 and is 187, 155, 119. Snow stays white.
   At the end the picture is developed (`developed`): white is made neutral against a green sky, purple turns blue and
   pink sandy, unless it is as strong as paint or fire, and contrast and colour grow with the daylight. That would
   leave dark paint black, so aircraft and what breaks off them get it back beforehand (`before_light` in `gs.frag`),
@@ -884,7 +942,11 @@ General fixes that AC4 exposed:
     rain far away is as broad and even, with soft edges; with finer threads in it, the gaps looked smeared.
     `cloud.frag` follows the snow along each line of sight in steps of 90 m and more, and adds it up in between the pieces of cloud, as
     they come. `cloud_way.frag` does the same, so that smoke and fire fade in it like everything else;
-  - in a shower, flakes fly past (`snow_air` in `rain.glsl`), as many as it snows there. The game's own go on everywhere.
+  - in a shower, flakes fly past (`snow_air` in `rain.glsl`), as many as it snows there. The game's own go on everywhere;
+  - the sheet has a gap around each airship that hangs in it or right beside it (`ps2_cloud_gaps`): nothing up to 700 m, all
+    of it from 1150 m on, with an uneven edge. Before, five were in the middle of the cloud, where nobody would ever find
+    them; the few flat cards of the original hide none. They stand still, so each gap is made once, with the map. From
+    below it is a bright opening with something dark in it.
 
   How many airships can be made out, wherever no mountain is in the way, calculated for 24 lines of sight to each and three heights:
 
@@ -892,11 +954,13 @@ General fixes that AC4 exposed:
   |---|---|---|---|
   | With the game's haze alone | 100 % | 100 % | 100 % |
   | A closed layer from 1380 m on | 56 % | 54 % | 53 % |
-  | As it is | 86 % | 72 % | 61 % |
+  | Without the gaps | 86 % | 72 % | 61 % |
+  | As it is | 91 % | 76 % | 64 % |
 
   Each airship is worth 100 points and the mission needs 1300 within seven minutes. A model of a pilot, who sees only what is ahead, flies to
   the nearest airship in sight and otherwise searches, has 13 of them within 3:34 in half of the flights with the game's haze and
-  within 3:53 with this weather, and in time in 97 and 94 of 100. With snow a third thicker it was 5:11 and 81.
+  within 3:53 with this weather, and in time in 97 and 94 of 100. With snow a third thicker it was 5:11 and 81. The gaps change
+  nothing of that.
 
 - **The weather** is one function of the game (`func_0019FFF0`) and goes by the number of the map, the byte at
   `0x29F377`. On 8 (Crowne Beach, mission 9) and 28 it draws 280 lines of rain around the camera, all in one command

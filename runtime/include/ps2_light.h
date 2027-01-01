@@ -60,7 +60,8 @@ typedef struct {
                                    close by has to be, which goes on into itself there; w: 1 when there is something to draw on it */
     float built[PS2_LAND_BUILT * PS2_LAND_BUILT];       /* from ps2_land_built */
     float woods[4];             /* the picture of what grows around the camera: what part of it a metre is, and for how many metres each way from the
-                                   camera it is sure to be there; 0: there is none */
+                                   camera it is sure to be there; 0: there is none.  And what ps2_land_roofs says */
+    u32 bare[PS2_LAND_BARE];    /* from ps2_land_bare */
 } ps2_light_uniform;
 #define PS2_LIGHT_NEAR 640.0
 

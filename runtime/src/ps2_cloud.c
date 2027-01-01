@@ -412,12 +412,25 @@ static void covered(float *v, const u8 *more, double cover) {
     }
 }
 
+/* The same map at half the size, a quarter and so on, one behind the other. */
+static void smaller_maps(u8 *map) {
+    int x, y, k, size;
+    for (size = PS2_CLOUD_MAP / 2; size > 0; size /= 2) {
+        const u8 *of = map;
+        map += 8 * size * size;
+        for (y = 0; y < size; y++) for (x = 0; x < size; x++) for (k = 0; k < 2; k++) {
+            const u8 *p = of + 2 * (2 * y * 2 * size + 2 * x) + k, *q = p + 4 * size;
+            map[2 * (y * size + x) + k] = (u8)((p[0] + p[2] + q[0] + q[2] + 2) / 4);
+        }
+    }
+}
+
 void ps2_cloud_map(const u8 *game, const u8 *swell, const u8 *more, double cover, int few, u8 *map) {
     static const float round[5] = { 1.0f / 16, 4.0f / 16, 6.0f / 16, 4.0f / 16, 1.0f / 16 };
     static float a[256][256], b[256][256], c[256][PS2_CLOUD_MAP], thick[PS2_CLOUD_MAP * PS2_CLOUD_MAP];
     const int n = PS2_CLOUD_MAP, fine = n / 256, blocks = made_of_blocks(game);
     float weight[PS2_CLOUD_MAP / 256][4];
-    int x, y, k, size;
+    int x, y, k;
     for (y = 0; y < 256; y++) for (x = 0; x < 256; x++)         /* a card is wider than a field of the map */
         for (a[y][x] = 0.0f, k = 0; k < 5; k++) a[y][x] += round[k] * game[y * 256 + ((x + k - 2) & 255)] / 255.0f;
     for (y = 0; y < 256; y++) for (x = 0; x < 256; x++)
@@ -443,14 +456,48 @@ void ps2_cloud_map(const u8 *game, const u8 *swell, const u8 *more, double cover
         map[2 * k] = byte_of(thick[k]);
         map[2 * k + 1] = swell[k];
     }
-    for (size = n / 2; size > 0; size /= 2) {
-        const u8 *of = map;
-        map += 8 * size * size;
-        for (y = 0; y < size; y++) for (x = 0; x < size; x++) for (k = 0; k < 2; k++) {
-            const u8 *p = of + 2 * (2 * y * 2 * size + 2 * x) + k, *q = p + 4 * size;
-            map[2 * (y * size + x) + k] = (u8)((p[0] + p[2] + q[0] + q[2] + 2) / 4);
+    smaller_maps(map);
+}
+
+/* The airships of mission 13 hang still, wherever the game's dice have put them, and some are in the middle of that sheet: there nobody would ever find them,
+   for no frame shows where they are.  In the original picture its few flat cards hide none.  So the sheet has a gap around each of these. */
+#define OBJECTS 0x2A1F70u       /* points to the game's objects, which lie one after the other */
+#define OBJECT 0xA0u
+#define AIRSHIP 0x41u           /* at + 0x69 */
+#define GAP 700.0               /* metres: no cloud up to there, */
+#define GAP_ENDS 1150.0         /* and all of it from there on */
+int ps2_cloud_gaps(const u8 *ram, const ps2_cloud_layer *layer, u8 *map) {
+    const u32 at = ram ? behind(ram, OBJECTS, 256u * OBJECT) : 0u;
+    const int side = PS2_CLOUD_MAP, reach = (int)(1.2 * GAP_ENDS / SIDE * side) + 1;
+    u32 i;
+    int n = 0;
+    if (!at || !layer->any || ram[MAP] != RAVINES) return 0;
+    for (i = 1; i < 256u; i++) {
+        float p[3];
+        double to[2], up;
+        int x, y, k, l;
+        memcpy(p, ram + at + i * OBJECT, sizeof p);
+        if (ram[at + i * OBJECT + 0x69u] != AIRSHIP || !(fabsf(p[0]) < 1e6f && fabsf(p[1]) < 1e6f && fabsf(p[2]) < 1e6f)) continue;
+        up = -p[1] / UNITS;
+        if (up < layer->middle - layer->low - 50.0 || up > layer->middle + layer->high + 50.0) continue;
+        n++;
+        if (!map) continue;
+        to[0] = (p[0] / UNITS / SIDE + 0.5) * side - 0.5;
+        to[1] = (0.5 - p[2] / UNITS / SIDE) * side - 0.5;
+        x = (int)floor(to[0]);
+        y = (int)floor(to[1]);
+        for (k = -reach; k <= reach; k++) for (l = -reach; l <= reach; l++) {
+            const int a = (x + l) & (side - 1), b = (y + k) & (side - 1);
+            const float q = (float)a / (float)side, r = (float)b / (float)side;
+            const double far = hypot(x + l - to[0], y + k - to[1]) * SIDE / side * (1.0 + 0.25 * smooth_at(128, 37u, 128.0f * q, 128.0f * r, 0.5f));
+            double w = (far - GAP) / (GAP_ENDS - GAP);
+            u8 *is = &map[2 * (b * side + a)];
+            w = w < 0.0 ? 0.0 : w > 1.0 ? 1.0 : w;
+            *is = (u8)(*is * w * w * (3.0 - 2.0 * w));
         }
     }
+    if (map && n) smaller_maps(map);
+    return n;
 }
 
 /* ---- snow showers ----
