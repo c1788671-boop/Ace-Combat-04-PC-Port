@@ -52,6 +52,9 @@ layout(set = 2, binding = 0) uniform Sea {
     vec4 l_to;              // direction to the sun in the picture's axes; w: how torn the clouds' shadows are
     vec4 l_glow;            // the haze around the sun
     vec4 l_tone, l_white;   // see light.frag
+    vec4 l_place;           // where the camera is, east, north and up, in metres, begins anew after 640 of them; w: 1 when there is close_by
+    vec4 l_built[16];       // which of the 8 x 8 tiles around the camera are built over, see ground.glsl
+    vec4 l_woods;           // `woods` in ground.glsl: what part of it a metre is, and for how many from the camera it is sure to be there
     uvec4 taken[512];       // where no tree grows, see ground.glsl
 } sea;
 layout(set = 2, binding = 1) uniform sampler2D l_clouds;    // how thick the clouds are, how high they swell; from north to south

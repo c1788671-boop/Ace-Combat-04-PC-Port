@@ -36,6 +36,8 @@ void ps2_pad_publish(int port, const ps2_pad_state *st);
 #define VK_MAX_DRAWS    (1u << 16)
 #define VK_MAX_TEXTURES 8192
 #define VK_TEX_BYTES    (512u << 20)
+#define WOODS_TILES     8u                      /* tiles on a side of the ground around the camera (woods_follow), and dots */
+#define WOODS_SIDE      (WOODS_TILES * PS2_LAND_DOTS)
 
 /* the uniform block of sea.glsl */
 typedef struct { ps2_sea_uniform sea; ps2_craft_uniform craft; ps2_glass_uniform glass; ps2_wreck_uniform wreck; ps2_wreck_foam foam;
@@ -339,11 +341,14 @@ typedef struct {
     VkDeviceMemory sea_mem;
     void *sea_ptr;
     VkDescriptorSet sea_set;
-    VkImageView sea_maps[2];    /* that are in this set: of the clouds, and of the light on the land */
+    VkImageView sea_maps[6];    /* that are in this set: of the clouds, of the light on the land, what the ground is made of, what grows there, its pictures, and whether anything grows near */
     VkBuffer cloud_buf;
     VkDeviceMemory cloud_mem;
     void *cloud_ptr;
     VkDescriptorSet cloud_set;
+    VkBuffer woods_buf;         /* the ground around the camera on its way to the card (woods_make) */
+    VkDeviceMemory woods_mem;
+    void *woods_ptr;
 } vk_frame;
 
 static SDL_Window *window;
@@ -416,8 +421,8 @@ static VkDescriptorPool seapool;
 static VkPipelineLayout gs_layout, present_layout;
 static VkShaderModule gs_vs, gs_fs, present_vs, present_fs;
 static VkPipeline present_pipe;
-static VkShaderModule gs_zfs, colclip_fs, contact_fs, light_fs, sea_fs, land_vs, land_fs, trees_vs, trees_fs, grow_fs, flame_vs, flame_fs, puff_vs, puff_fs, cloud_fs, cloud_mix_fs, cloud_way_fs, zscene_fs, around_fs;
-static VkPipeline colclip_pipe, contact_pipe, light_pipe, sea_pipe, land_pipe[2], trees_pipe, grow_pipe, flame_pipe, puff_pipe, cloud_pipe, cloud_mix_pipe, cloud_way_pipe, zscene_pipe, around_pipe;
+static VkShaderModule gs_zfs, colclip_fs, contact_fs, light_fs, sea_fs, land_vs, land_fs, trees_vs, trees_fs, grow_fs, close_fs, flame_vs, flame_fs, puff_vs, puff_fs, cloud_fs, cloud_mix_fs, cloud_way_fs, zscene_fs, around_fs;
+static VkPipeline colclip_pipe, contact_pipe, light_pipe, sea_pipe, land_pipe[2], trees_pipe, grow_pipe, close_pipe, flame_pipe, puff_pipe, cloud_pipe, cloud_mix_pipe, cloud_way_pipe, zscene_pipe, around_pipe;
 static int zcopy_ok, colclip_ok, light_ok, land_ok, cloud_ok, effects_ok;
 static vk_target *cur_zt;
 static VkSampler sampler;
@@ -432,7 +437,7 @@ static u32 max_layers;
 static VkDescriptorSet blank_set;
 static VkImage blank_img;
 static VkDeviceMemory blank_mem;
-static VkImageView blank_view;
+static VkImageView blank_view, blank_layers;    /* the same as the one layer of an array */
 
 extern u64 ps2_gs_prim_seq;
 extern u64 ps2_gs_vtx_draw, ps2_gs_vtx_adc;
@@ -479,7 +484,10 @@ static VkPhysicalDeviceMemoryProperties memprops;
 static int vk_ready;
 static int rendering_open;
 
-typedef struct { u64 key; VkPipeline pipe; } vk_pipe_entry;
+/* The renderer asks for them, and pipe_warm_main, which builds the usual ones while the game starts. */
+static pthread_mutex_t pipe_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pipe_cv = PTHREAD_COND_INITIALIZER;
+typedef struct { u64 key; VkPipeline pipe; int ready; } vk_pipe_entry;
 #define PIPE_MAX  2048u
 #define PIPE_HASH 4096u
 static vk_pipe_entry pipes[PIPE_MAX];
@@ -492,7 +500,8 @@ static u32 pipe_bucket(u64 key) {
 
 static VkPipelineCache pipe_cache;
 static u64 *pipe_warm;
-static u32 pipe_warm_n, pipe_warm_i;
+static u32 pipe_warm_n;
+static int pipe_warm_busy, pipe_warm_stop;
 static u32 pipe_saved_n;
 static u64 pipe_saved_ns;
 static u64 stat_pipe_warm;
@@ -509,7 +518,6 @@ typedef struct {
     float point_size;
     float tex_scale;
     u32   clut_xy;
-    u32   water;
     u32   mip;
 } gs_push;
 
@@ -835,6 +843,14 @@ static VkCompareOp compare_of_ztst(u32 z) {
 static int trace_mask_pipe_env = -1;
 
 #define DEPTH_ONLY (1u << 12)       /* in `depth`: no picture is drawn */
+/* In `blend`: what is drawn, and what is done with it.  In its program these are constants (gs.frag has KIND, HAZY, PAST and WALLS), so it only
+   holds the parts that it needs. */
+enum { GROUND = 1, EFFECT_SMOKE, EFFECT_TRAIL, EFFECT_FIRE, CRAFT_GLOSS, CRAFT_PLAIN, SKY_GRAIN, CRAFT_WRECK, CAPTION, FILM_STRIP, TARGET_FRAME };
+#define KIND_AT 12u
+#define IN_HAZE (1u << 16)
+#define PAST_CLOUDS (1u << 17)
+#define HAS_WALLS (1u << 18)
+_Static_assert(TARGET_FRAME < 16, "there are four bits for it");
 static VkPipeline get_pipeline(u32 topology, u32 blend, u32 depth) {
     u64 key = ((u64)topology << 40) | ((u64)blend << 16) | depth;
     VkPipelineShaderStageCreateInfo stages[2];
@@ -854,14 +870,30 @@ static VkPipeline get_pipeline(u32 topology, u32 blend, u32 depth) {
     VkGraphicsPipelineCreateInfo gp;
     VkFormat colfmt = VK_FORMAT_R8G8B8A8_UNORM;
     VkPipeline pipe = VK_NULL_HANDLE;
+    const u32 parts[] = { blend >> KIND_AT & 15u, (blend & IN_HAZE) != 0u, (blend & PAST_CLOUDS) != 0u, (blend & HAS_WALLS) != 0u };
+    const VkSpecializationMapEntry part[] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 }, { 3, 12, 4 } };
+    const VkSpecializationInfo spec = { 4, part, sizeof parts, parts };
+    vk_pipe_entry *own = NULL;
 
-    u32 h = pipe_bucket(key);
-    for (;; h = (h + 1u) & (PIPE_HASH - 1u)) {
+    pthread_mutex_lock(&pipe_lock);
+    for (u32 h = pipe_bucket(key); ; h = (h + 1u) & (PIPE_HASH - 1u)) {
         u16 s = pipe_slot[h];
-        if (!s) break;
-        if (pipes[s - 1u].key == key) return pipes[s - 1u].pipe;
+        if (s && pipes[s - 1u].key == key) {
+            while (!pipes[s - 1u].ready) pthread_cond_wait(&pipe_cv, &pipe_lock);      /* the other thread is at it */
+            pipe = pipes[s - 1u].pipe;
+            break;
+        }
+        if (!s) {
+            if (npipes < PIPE_MAX) {
+                own = &pipes[npipes];
+                own->key = key;
+                pipe_slot[h] = (u16)++npipes;
+            }
+            break;
+        }
     }
-    if (npipes >= PIPE_MAX) return VK_NULL_HANDLE;
+    pthread_mutex_unlock(&pipe_lock);
+    if (!own) return pipe;
 
     memset(stages, 0, sizeof(stages));
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -872,6 +904,7 @@ static VkPipeline get_pipeline(u32 topology, u32 blend, u32 depth) {
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = (depth >> 10) & 1u ? gs_zfs : gs_fs;
     stages[1].pName = "main";
+    stages[0].pSpecializationInfo = stages[1].pSpecializationInfo = &spec;
 
     bind.binding = 0;
     bind.stride = sizeof(ps2_vk_vertex);
@@ -996,16 +1029,17 @@ static VkPipeline get_pipeline(u32 topology, u32 blend, u32 depth) {
 
     u64 compile_start = renderer_speed_enabled() ? vk_mono_ns() : 0;
     VkResult compile_result = vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL, &pipe);
+    if (compile_result != VK_SUCCESS)
+        pipe = VK_NULL_HANDLE;
+    pthread_mutex_lock(&pipe_lock);
     if (compile_start) {
         speed_pipe_ns += vk_mono_ns() - compile_start;
         speed_pipe_n++;
     }
-    if (compile_result != VK_SUCCESS)
-        pipe = VK_NULL_HANDLE;
-    pipes[npipes].key = key;
-    pipes[npipes].pipe = pipe;
-    pipe_slot[h] = (u16)(npipes + 1u);
-    npipes++;
+    own->pipe = pipe;
+    own->ready = 1;
+    pthread_cond_broadcast(&pipe_cv);
+    pthread_mutex_unlock(&pipe_lock);
     return pipe;
 }
 
@@ -1054,6 +1088,52 @@ static void pipe_write_file(const char *path, const void *a, size_t na,
 /* Shared cache format signature; retain compatibility with existing caches. */
 #define PIPE_KEYS_MAGIC "AC5PIPE1"
 
+/* What everybody needs sooner or later, and in about this order.  It is built while the game starts, on a thread of its own: each program for a part of
+   gs.frag takes a fifth of a second, a wreck's more than half a second, and the ground nearly two.  A first flight would stand still at its first
+   explosion.  What is missing here is built when it is needed, and remembered for the next time. */
+#define SHAPE_OF(shape, what, how, blend) ((u32)(shape) << 24 | (u32)(what) << KIND_AT | (how) | (blend))
+#define OF(what, how, blend) SHAPE_OF(PS2_VK_TRIANGLES, what, how, blend)
+#define LINES_OF(what, how, blend) SHAPE_OF(PS2_VK_LINES, what, how, blend)
+#define POINTS_OF(what, how, blend) SHAPE_OF(PS2_VK_POINTS, what, how, blend)
+static const struct { u32 blend, depth; } usual[] = {
+    /* the opening film and the menus */
+    { OF(0, 0, 0x000), 0x119 }, { OF(0, 0, 0x000), 0x01D }, { OF(0, 0, 0x164), 0x019 }, { OF(0, 0, 0x064), 0x119 }, { OF(0, 0, 0x064), 0x01D },
+    { OF(0, 0, 0x168), 0x019 }, { OF(0, 0, 0x064), 0x019 }, { OF(0, 0, 0x144), 0x01F }, { OF(0, 0, 0x144), 0x11A }, { OF(0, 0, 0x044), 0x0F9 },
+    { OF(0, 0, 0x158), 0x019 }, { OF(0, 0, 0x158), 0x119 }, { OF(0, 0, 0x044), 0x019 }, { OF(0, 0, 0x144), 0x019 }, { OF(0, 0, 0x142), 0x019 },
+    { OF(0, 0, 0x042), 0x019 }, { OF(0, 0, 0x044), 0x119 }, { OF(0, 0, 0x144), 0x119 }, { OF(0, 0, 0x048), 0x119 }, { OF(0, 0, 0x048), 0x01D },
+    { OF(0, 0, 0x048), 0x019 }, { OF(0, 0, 0x164), 0x119 }, { OF(0, 0, 0x144), 0x01A }, { OF(0, 0, 0x044), 0x0FB }, { OF(0, 0, 0x154), 0x119 },
+    { OF(0, 0, 0x000), 0x1006 }, { OF(0, 0, 0x14A), 0x019 }, { OF(0, 0, 0x044), 0x419 }, { OF(0, 0, 0x168), 0x01B }, { OF(0, 0, 0x162), 0x01B },
+    { OF(0, 0, 0x062), 0x019 }, { OF(0, 0, 0x062), 0x0F9 }, { OF(0, 0, 0x156), 0x019 }, { OF(0, 0, 0x14A), 0x01B }, { LINES_OF(0, 0, 0x144), 0x01B },
+    { OF(CAPTION, 0, 0x109), 0x019 }, { OF(CAPTION, 0, 0x109), 0x01B }, { OF(CAPTION, 0, 0x109), 0x119 },
+    /* sky and land */
+    { OF(SKY_GRAIN, 0, 0x048), 0x01D }, { OF(SKY_GRAIN, 0, 0x064), 0x01D }, { OF(SKY_GRAIN, 0, 0x148), 0x119 }, { OF(SKY_GRAIN, 0, 0x044), 0x01D },
+    { OF(GROUND, IN_HAZE, 0x144), 0x01F }, { OF(GROUND, IN_HAZE, 0x044), 0x01F }, { OF(GROUND, 0, 0x144), 0x01F },
+    { OF(0, IN_HAZE, 0x144), 0x01A }, { OF(0, IN_HAZE, 0x144), 0x11A }, { OF(0, IN_HAZE, 0x000), 0x0FA }, { OF(0, PAST_CLOUDS, 0x144), 0x01A },
+    /* what is on it, and in the air */
+    { OF(0, IN_HAZE | HAS_WALLS, 0x144), 0x01E }, { OF(0, IN_HAZE | HAS_WALLS, 0x144), 0x11F }, { OF(0, IN_HAZE | HAS_WALLS, 0x048), 0x11F },
+    { OF(0, IN_HAZE | HAS_WALLS, 0x064), 0x01E }, { OF(0, IN_HAZE | HAS_WALLS, 0x064), 0x11F }, { OF(0, IN_HAZE | HAS_WALLS, 0x058), 0x01E },
+    { OF(0, IN_HAZE | HAS_WALLS, 0x158), 0x01E }, { OF(0, IN_HAZE | HAS_WALLS, 0x044), 0x01E }, { OF(0, IN_HAZE | HAS_WALLS, 0x000), 0x01E },
+    { OF(CRAFT_GLOSS, IN_HAZE | HAS_WALLS, 0x044), 0x01E }, { OF(CRAFT_GLOSS, IN_HAZE | HAS_WALLS, 0x144), 0x01E },
+    { OF(CRAFT_PLAIN, IN_HAZE | HAS_WALLS, 0x000), 0x01F }, { OF(CRAFT_PLAIN, IN_HAZE | HAS_WALLS, 0x000), 0x01E }, { OF(CRAFT_PLAIN, IN_HAZE | HAS_WALLS, 0x044), 0x01E },
+    { OF(CRAFT_PLAIN, IN_HAZE | HAS_WALLS, 0x144), 0x01E }, { OF(CRAFT_PLAIN, IN_HAZE | HAS_WALLS, 0x064), 0x01E }, { OF(CRAFT_PLAIN, IN_HAZE | HAS_WALLS, 0x058), 0x01E },
+    { OF(CRAFT_GLOSS, 0, 0x044), 0x01E }, { OF(CRAFT_GLOSS, 0, 0x144), 0x01E },
+    { OF(CRAFT_PLAIN, 0, 0x000), 0x01F }, { OF(CRAFT_PLAIN, 0, 0x044), 0x01E }, { OF(CRAFT_PLAIN, 0, 0x064), 0x01E }, { OF(CRAFT_PLAIN, 0, 0x058), 0x01E },
+    /* a fight */
+    { OF(EFFECT_SMOKE, 0, 0x144), 0x01B }, { OF(EFFECT_TRAIL, 0, 0x144), 0x01B }, { OF(EFFECT_FIRE, 0, 0x148), 0x01B }, { OF(EFFECT_FIRE, 0, 0x148), 0x11B },
+    { OF(EFFECT_SMOKE, PAST_CLOUDS, 0x144), 0x01B }, { OF(EFFECT_TRAIL, PAST_CLOUDS, 0x144), 0x01B }, { OF(EFFECT_FIRE, PAST_CLOUDS, 0x148), 0x01B },
+    { OF(TARGET_FRAME, 0, 0x144), 0x019 },
+    { LINES_OF(0, PAST_CLOUDS, 0x144), 0x01B }, { LINES_OF(0, PAST_CLOUDS, 0x148), 0x01B }, { LINES_OF(0, 0, 0x048), 0x01B }, { LINES_OF(0, 0, 0x148), 0x11B },
+    { POINTS_OF(0, PAST_CLOUDS, 0x144), 0x01B }, { POINTS_OF(0, PAST_CLOUDS, 0x148), 0x01B },
+    { OF(CRAFT_WRECK, IN_HAZE, 0x044), 0x01E }, { OF(CRAFT_WRECK, IN_HAZE, 0x064), 0x01E }, { OF(CRAFT_WRECK, IN_HAZE, 0x000), 0x01F },
+    { OF(CRAFT_WRECK, 0, 0x044), 0x01E }, { OF(CRAFT_WRECK, 0, 0x064), 0x01E }, { OF(CRAFT_WRECK, 0, 0x000), 0x01F },
+    /* only some missions, or only some aircraft */
+    { OF(0, IN_HAZE | HAS_WALLS, 0x168), 0x01E }, { OF(0, IN_HAZE, 0x064), 0x01E }, { OF(0, 0, 0x044), 0x01D }, { OF(0, 0, 0x000), 0x019 }, { OF(0, 0, 0x058), 0x019 },
+    { OF(EFFECT_TRAIL, 0, 0x144), 0x01A }, { OF(EFFECT_FIRE, 0, 0x148), 0x01A },
+    { OF(CRAFT_WRECK, IN_HAZE, 0x058), 0x01E }, { OF(CRAFT_WRECK, IN_HAZE, 0x144), 0x01E }, { OF(CRAFT_WRECK, IN_HAZE, 0x000), 0x01E },
+    { OF(CRAFT_WRECK, 0, 0x058), 0x01E }, { OF(CRAFT_WRECK, 0, 0x144), 0x01E }, { OF(CRAFT_WRECK, 0, 0x000), 0x01E },
+};
+#define USUAL ((u32)(sizeof usual / sizeof usual[0]))
+
 static void pipe_cache_open(void) {
     VkPipelineCacheCreateInfo ci;
     VkPhysicalDeviceProperties pr;
@@ -1093,39 +1173,35 @@ static void pipe_cache_open(void) {
             ci.initialDataSize ? path : "nothing");
     free(data);
 
+    u32 count = 0;
     snprintf(path, sizeof path, "%s.keys", prefix);
     data = pipe_read_file(path, &n);
-    if (data && n >= 16u && !memcmp(data, PIPE_KEYS_MAGIC, 8)) {
-        u32 count;
-        memcpy(&count, (const u8 *)data + 8, 4);
-        if (count <= PIPE_MAX && 16u + (size_t)count * 8u <= n
-            && (pipe_warm = (u64 *)malloc((size_t)(count ? count : 1u) * 8u)) != NULL) {
-            memcpy(pipe_warm, (const u8 *)data + 16, (size_t)count * 8u);
-            pipe_warm_n = count;
-            ps2_log("vk: %u pipeline states from earlier sessions to build ahead of use",
-                    count);
-        }
+    if (data && n >= 16u && !memcmp(data, PIPE_KEYS_MAGIC, 8)) memcpy(&count, (const u8 *)data + 8, 4);
+    if (count > PIPE_MAX || 16u + (size_t)count * 8u > n) count = 0;
+    pipe_warm = (u64 *)malloc((count + USUAL) * sizeof *pipe_warm);
+    if (pipe_warm) {
+        for (u32 i = 0; i < USUAL; i++) pipe_warm[i] = (u64)usual[i].blend << 16 | usual[i].depth;
+        if (count) memcpy(pipe_warm + USUAL, (const u8 *)data + 16, (size_t)count * 8u);
+        pipe_warm_n = count + USUAL;
+        ps2_log("vk: %u pipeline states to build ahead of use, %u of them from earlier sessions", pipe_warm_n, count);
     }
     free(data);
 }
 
-static void pipe_warm_step(u64 budget_ns) {
-    u64 t0 = vk_mono_ns();
-    while (pipe_warm_i < pipe_warm_n) {
-        u64 k = pipe_warm[pipe_warm_i++];
+static void *pipe_warm_main(void *arg) {
+    (void)arg;
+    for (u32 i = 0; i < pipe_warm_n && !__atomic_load_n(&pipe_warm_stop, __ATOMIC_ACQUIRE); i++) {
+        const u64 k = pipe_warm[i];
         if (k >> 48) continue;   /* Legacy native mesh pipelines */
         (void)get_pipeline((u32)((k >> 40) & 0xFFu), (u32)((k >> 16) & 0xFFFFFFu),
                            (u32)(k & 0xFFFFu));
         stat_pipe_warm++;
-        if (vk_mono_ns() - t0 >= budget_ns) break;
     }
-    if (pipe_warm_i >= pipe_warm_n && pipe_warm) {
-        ps2_log("vk: %llu remembered pipeline states built in advance",
-                (unsigned long long)stat_pipe_warm);
-        free(pipe_warm);
-        pipe_warm = NULL;
-        pipe_warm_n = pipe_warm_i = 0;
-    }
+    ps2_log("vk: %llu pipeline states built in advance",
+            (unsigned long long)stat_pipe_warm);
+    free(pipe_warm);
+    __atomic_store_n(&pipe_warm_busy, 0, __ATOMIC_RELEASE);
+    return NULL;
 }
 
 static void pipe_cache_save(int with_data) {
@@ -1864,19 +1940,20 @@ static int vk_init(void) {
     dlc.bindingCount = 1;
     dlc.pBindings = &dlb;
     VKCHK(vkCreateDescriptorSetLayout(dev, &dlc, NULL, &deslayout));
-    {   VkDescriptorSetLayoutBinding all[3];        /* the values of the scene, and two maps (sea.glsl) */
+    {   VkDescriptorSetLayoutBinding all[7];        /* the values of the scene, two maps (sea.glsl), the ground from close by, and three of the woods around the camera (ground.glsl) */
         VkDescriptorPoolSize room[2];
-        all[0] = all[1] = all[2] = dlb;
+        for (u32 k = 0; k < 7u; k++) {
+            all[k] = dlb;
+            all[k].binding = k;
+        }
         all[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        all[1].binding = 1;
-        all[2].binding = 2;
-        dlc.bindingCount = 3;
+        dlc.bindingCount = 7;
         dlc.pBindings = all;
         VKCHK(vkCreateDescriptorSetLayout(dev, &dlc, NULL, &sealayout));
         room[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         room[0].descriptorCount = 4 * FRAMES_IN_FLIGHT;
         room[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        room[1].descriptorCount = 8 * FRAMES_IN_FLIGHT;
+        room[1].descriptorCount = 24 * FRAMES_IN_FLIGHT;
         pci.maxSets = 4 * FRAMES_IN_FLIGHT;
         pci.poolSizeCount = 2;
         pci.pPoolSizes = room;
@@ -1977,6 +2054,8 @@ static int vk_init(void) {
     trees_fs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/grow.frag.spv", base);
     grow_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/close.frag.spv", base);
+    close_fs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/flame.vert.spv", base);
     flame_vs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/flame.frag.spv", base);
@@ -2086,6 +2165,9 @@ static int vk_init(void) {
             bi.range = sizeof(ps2_cloud_uniform);
             w.dstSet = fr->cloud_set;
             vkUpdateDescriptorSets(dev, 1, &w, 0, NULL);
+            if (make_buffer(WOODS_SIDE * WOODS_SIDE * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            &fr->woods_buf, &fr->woods_mem, &fr->woods_ptr) != 0)
+                return -1;
         }
     }
 
@@ -2094,6 +2176,16 @@ static int vk_init(void) {
                    VK_IMAGE_ASPECT_COLOR_BIT,
                    &blank_img, &blank_mem, &blank_view) != 0) return -1;
     blank_set = alloc_set(blank_view);
+    {   VkImageViewCreateInfo vi;
+        memset(&vi, 0, sizeof vi);
+        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vi.image = blank_img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+        VKCHK(vkCreateImageView(dev, &vi, NULL, &blank_layers));
+    }
 
     {
         u32 s;
@@ -2356,6 +2448,10 @@ static int vk_init(void) {
                 rci.pColorAttachmentFormats = &rgba8;
                 st[1].module = grow_fs;
                 if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL, &grow_pipe) != VK_SUCCESS) grow_pipe = VK_NULL_HANDLE;
+                if (close_fs) {
+                    st[1].module = close_fs;
+                    if (vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL, &close_pipe) != VK_SUCCESS) close_pipe = VK_NULL_HANDLE;
+                }
             }
             if (light_ok && zscene_fs) {
                 VkFormat one = VK_FORMAT_R32_SFLOAT;
@@ -3117,6 +3213,7 @@ static void fill_picture(VkCommandBuffer cmd, VkImageView into, u32 w, u32 h, u3
     push[0] = (float)rt_w;
     push[1] = (float)rt_h;
     push[2] = (float)far;
+    push[3] = (float)(view_split ? 0.5 * (view_to - view_from) : rt_w);
     vkCmdBeginRendering(cmd, &ri);
     if (pipe) {
         vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -3946,8 +4043,8 @@ static int cloud_camera(float w, float h, ps2_cloud_camera *cam) {
 
 /* ---- explosions, smoke and trails ----
    Sprites with clamped textures, tested against the depth but not written to it, after the
-   solid scene.  gs.frag redraws them as `water` says: lit smoke, or fire. */
-enum { EFFECT_NONE, EFFECT_SMOKE = 2, EFFECT_TRAIL = 3, EFFECT_FIRE = 4 };
+   solid scene.  gs.frag redraws them as its KIND says: lit smoke, or fire. */
+#define EFFECT_NONE 0u
 static float effect_sun[4];             /* direction to the sun: right, down, ahead; w: 1 when ready */
 
 static u32 effect_kind(const vk_draw *d) {
@@ -4883,7 +4980,7 @@ static int effects_scene(VkCommandBuffer cmd, const vk_frame *fr, vk_target *zt,
    two cases.  Where the ground is seen it has its trees, and nothing is done. */
 #define TREES_HIGH 11.0         /* metres; tallest and LAST in ground.glsl */
 #define TREES_LAST 3.2
-#define TREES_OWN 500.0
+#define TREES_OWN 1500.0        /* the first pass has them that far where one looks along the ground, FLAT_TO in ground.glsl */
 typedef struct { float inv_size[2], tex_size[2], img_size[2], scale, high, lens[4], rise[4], depth[2], last; u32 things; float seen[4], within[4]; } trees_push;
 _Static_assert(sizeof(trees_push) <= PUSH_MOST && sizeof(gs_push) <= PUSH_MOST, "the layout has room for it");
 static struct { u32 first, count, things; VkDescriptorSet set, grown; float tex_size[2], img_size[2], within[4]; } tree_tile[1024];
@@ -4916,6 +5013,46 @@ static void tile_part(const vk_draw *d, u32 part[4]) {
     }
 }
 
+/* Draws it: what grows on the picture that is in `set`.  dots: as many as its tiles have, and the whole of it; finer: as in grow.frag, 0: whether any; d: some of the ground. */
+static void grow_into(VkCommandBuffer cmd, const vk_frame *fr, const vk_draw *d, VkImage img, VkImageView view, u32 w, u32 h, VkDescriptorSet set, VkDescriptorSet photo, const float dots[4], float finer) {
+    const ps2_vk_vertex *v = &rep_verts[d->first];
+    const float light = fmaxf(0.2126f * v->r + 0.7152f * v->g + 0.0722f * v->b, 1.0f);
+    const float push[12] = { dots[0], dots[1], dots[2], dots[3], finer, (float)(d->frag_flags >> 17 & 1u), 0.0f, 0.0f, v->r / light, v->g / light, v->b / light, v->a / 128.0f };
+    const VkDescriptorSet sets[3] = { set, photo, fr->sea_set };
+    VkRenderingAttachmentInfo col;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    memset(&col, 0, sizeof col);
+    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    col.imageView = view;
+    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    col.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = w;
+    ri.renderArea.extent.height = h;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &col;
+    memset(&vp, 0, sizeof vp);
+    vp.width = (float)w;
+    vp.height = (float)h;
+    vp.maxDepth = 1.0f;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &ri.renderArea);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, grow_pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
+    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+}
+
 /* Whether a tree stands somewhere takes five places of the game's picture of the ground, and each pixel asks for some ten trees.  So every
    picture gets a second one with the answers (grow.frag), made once.  They belong to a map (green_begin).  A picture from a texture pack is
    finer, and mostly of one tile alone: the answers are for the game's dots, as many as it stands for. */
@@ -4924,14 +5061,7 @@ static void grown_make(VkCommandBuffer cmd, const vk_frame *fr, const vk_draw *d
     const u32 finer = t->hd_scale ? t->hd_scale : 1u;
     const u32 w = t->hd_scale ? t->w / finer : d->tex_w > 1.0f ? (u32)d->tex_w : 1u, h = t->hd_scale ? t->h / finer : d->tex_h > 1.0f ? (u32)d->tex_h : 1u;
     const u64 of = 1u | (u64)green_steps << 1 | (u64)(d->frag_flags >> 17 & 1u) << 4 | (u64)(u32)t->uploaded_gen << 8;
-    const ps2_vk_vertex *v = &rep_verts[d->first];
-    const float light = fmaxf(0.2126f * v->r + 0.7152f * v->g + 0.0722f * v->b, 1.0f);
-    const float push[12] = { fminf(d->tex_w / 8.0f, (float)w), fminf(d->tex_h / 8.0f, (float)h), (float)(t->w / finer), (float)(t->h / finer), (float)finer,
-                             (float)(d->frag_flags >> 17 & 1u), 0.0f, 0.0f, v->r / light, v->g / light, v->b / light, v->a / 128.0f };
-    VkRenderingAttachmentInfo col;
-    VkRenderingInfo ri;
-    VkViewport vp;
-    VkDescriptorSet sets[3];
+    const float dots[4] = { fminf(d->tex_w / 8.0f, (float)w), fminf(d->tex_h / 8.0f, (float)h), (float)(t->w / finer), (float)(t->h / finer) };
     if (!grow_pipe || !t->set || t->grown_of == of) return;
     if (t->grown && (t->grown_w != w || t->grown_h != h)) {        /* another picture has come into its place */
         vkDeviceWaitIdle(dev);
@@ -4948,37 +5078,7 @@ static void grown_make(VkCommandBuffer cmd, const vk_frame *fr, const vk_draw *d
         if (t->grown_set) rebind_set_s(t->grown_set, t->grown_view, sampler_point);
         else t->grown_set = alloc_set_s(t->grown_view, sampler_point);
     }
-    barrier(cmd, t->grown, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    memset(&col, 0, sizeof col);
-    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    col.imageView = t->grown_view;
-    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    col.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    memset(&ri, 0, sizeof ri);
-    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    ri.renderArea.extent.width = w;
-    ri.renderArea.extent.height = h;
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &col;
-    memset(&vp, 0, sizeof vp);
-    vp.width = (float)w;
-    vp.height = (float)h;
-    vp.maxDepth = 1.0f;
-    sets[0] = sets[1] = t->set;
-    sets[2] = fr->sea_set;
-    vkCmdBeginRendering(cmd, &ri);
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &ri.renderArea);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, grow_pipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, 3, sets, 0, NULL);
-    vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRendering(cmd);
-    barrier(cmd, t->grown, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    grow_into(cmd, fr, d, t->grown, t->grown_view, w, h, t->set, t->set, dots, (float)finer);
     t->grown_of = of;
 }
 
@@ -5007,15 +5107,36 @@ static void tree_tile_add(const vk_draw *d, double far) {
     tree_tile[tree_tiles++].img_size[1] = (float)t->h;
 }
 
+/* The triangles of them, the nearest first: most trees are behind others, and the card leaves those out. */
+typedef struct { float near_by; u32 tile, at; } tree_part;
+static tree_part tree_parts[8192];
+static int tree_nearer(const void *a, const void *b) {
+    const tree_part *x = a, *y = b;
+    if (x->near_by != y->near_by) return x->near_by > y->near_by ? -1 : 1;
+    return x->tile != y->tile ? (x->tile < y->tile ? -1 : 1) : (x->at > y->at) - (x->at < y->at);
+}
+static u32 tree_order(u32 tiles) {
+    u32 i, k, n = 0;
+    for (i = 0; i < tiles; i++)
+        for (k = 0; k < tree_tile[i].count / 3u && n < sizeof tree_parts / sizeof tree_parts[0]; k++) {
+            const ps2_vk_vertex *v = &rep_verts[tree_tile[i].first + 3u * k];
+            tree_parts[n].near_by = fmaxf(v[0].z, fmaxf(v[1].z, v[2].z));
+            tree_parts[n].tile = i;
+            tree_parts[n++].at = k;
+        }
+    qsort(tree_parts, n, sizeof tree_parts[0], tree_nearer);
+    return n;
+}
+
 /* All of them.  first: before the ground is drawn, those close by, so that no time is lost with the ground behind them; else when all that is solid
    is there, the rest.  Returns 0 if there was nothing to do. */
 static int tree_tops(VkCommandBuffer cmd, vk_frame *fr, vk_target *t, vk_target *zt, u32 used_w, u32 used_h, int first) {
-    const u32 n = tree_tiles;
+    const u32 n = tree_order(tree_tiles);
     trees_push pc;
     VkDescriptorSet sets[3];
     VkViewport vp;
     VkRect2D sc;
-    u32 i;
+    u32 i, k, was = ~0u;
     tree_tiles = 0;
     if (!n || (!first && depth_keep(cmd, fr, zt, used_w, used_h) != 0)) return 0;
     select_target(cmd, t, zt);
@@ -5042,18 +5163,25 @@ static int tree_tops(VkCommandBuffer cmd, vk_frame *fr, vk_target *t, vk_target 
     memcpy(pc.seen, trees_seen, sizeof pc.seen);
     sets[1] = first ? blank_set : zscene_set;
     sets[2] = fr->sea_set;
-    for (i = 0; i < n; i++) {
-        const VkDeviceSize from = (VkDeviceSize)tree_tile[i].first * sizeof(ps2_vk_vertex);
-        memcpy(pc.tex_size, tree_tile[i].tex_size, sizeof pc.tex_size);
-        memcpy(pc.img_size, tree_tile[i].img_size, sizeof pc.img_size);
-        memcpy(pc.within, tree_tile[i].within, sizeof pc.within);
-        pc.things = first ? 2u : tree_tile[i].things;
-        sets[0] = tree_tile[i].set;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &fr->vbuf, &from);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, i ? 1u : 3u, sets, 0, NULL);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 5, 1, &tree_tile[i].grown, 0, NULL);
-        vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-        vkCmdDraw(cmd, pc.things ? 21u : 18u, tree_tile[i].count / 3u, 0, 0);
+    for (k = 0; k < n; k++) {
+        const u32 part = tree_parts[k].at;
+        u32 many = 1u;
+        i = tree_parts[k].tile;
+        if (i != was) {
+            const VkDeviceSize from = (VkDeviceSize)tree_tile[i].first * sizeof(ps2_vk_vertex);
+            memcpy(pc.tex_size, tree_tile[i].tex_size, sizeof pc.tex_size);
+            memcpy(pc.img_size, tree_tile[i].img_size, sizeof pc.img_size);
+            memcpy(pc.within, tree_tile[i].within, sizeof pc.within);
+            pc.things = first ? 2u : tree_tile[i].things;
+            sets[0] = tree_tile[i].set;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &fr->vbuf, &from);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 0, k ? 1u : 3u, sets, 0, NULL);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout, 5, 1, &tree_tile[i].grown, 0, NULL);
+            vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+            was = i;
+        }
+        for (; k + 1u < n && tree_parts[k + 1u].tile == i && tree_parts[k + 1u].at == part + many; k++) many++;
+        vkCmdDraw(cmd, pc.things ? 21u : 18u, many, 0, part);
     }
     t->snap_valid = 0;
     return 1;
@@ -5504,7 +5632,7 @@ static void sea_prepare(vk_frame *fr) {
    corners.  A detailed aircraft is drawn part by part, each followed by the same triangles
    with a picture of a dim sun, added as strongly as the paint's alpha says.  gs.frag lights
    the first and the second is left out. */
-enum { CRAFT_NONE, CRAFT_SKIP, CRAFT_GLOSS = 5, CRAFT_PLAIN = 6, SKY_GRAIN = 7, CRAFT_WRECK = 8, CAPTION = 9, FILM_STRIP = 10, TARGET_FRAME = 11 };  /* from 5 on: gs.frag's `water` */
+enum { CRAFT_NONE, CRAFT_SKIP };    /* or CRAFT_GLOSS, CRAFT_PLAIN, CRAFT_WRECK */
 #define CRAFT_MAP 2048u
 static u8 craft_mark[VK_MAX_DRAWS];
 static ps2_craft_vec craft_corner[3u * PS2_CRAFT_TRIS], craft_view[3u * PS2_CRAFT_TRIS],
@@ -5833,12 +5961,203 @@ static int scene_stands(double seconds) {
 /* The light on everything (ps2_light.c): the sun's, with the shadows of the clouds and of the mountains, and the sky's. */
 static int shade_on;                    /* the ground gets our shadows of the clouds, not the game's */
 
+/* What the ground is made of as one sees it from close by: a picture each of grass, soil, rock, snow and paving (close.frag), a square that goes on into
+   itself.  Made once, with the program's first picture: it takes as long as several.  close_there: 0 not made, 1 there is room for them, 2 they are in it,
+   -1 there is none. */
+#define CLOSE_SIDE 1024u
+#define CLOSE_LEVELS 11u
+#define CLOSE_KINDS 5u
+static VkImage close_img;
+static VkDeviceMemory close_mem;
+static VkImageView close_view, close_into[CLOSE_KINDS];
+static int close_there;
+
+static void close_make(void) {
+    VkImageViewCreateInfo vi;
+    u32 k;
+    close_there = -1;
+    if (!close_pipe || max_layers < CLOSE_KINDS
+        || make_image_layers(CLOSE_SIDE, CLOSE_SIDE, CLOSE_LEVELS, CLOSE_KINDS, VK_FORMAT_R8G8B8A8_UNORM,
+                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                             VK_IMAGE_ASPECT_COLOR_BIT, &close_img, &close_mem, &close_view) != 0) return;
+    memset(&vi, 0, sizeof vi);
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = close_img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    for (k = 0; k < CLOSE_KINDS; k++) {
+        vi.subresourceRange.baseArrayLayer = k;
+        if (vkCreateImageView(dev, &vi, NULL, &close_into[k]) != VK_SUCCESS) return;
+    }
+    close_there = 1;
+}
+
+/* One of its sizes, all the pictures of it, goes from one use to the next. */
+static void close_turn(VkCommandBuffer cmd, u32 level, u32 levels, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 after, VkAccessFlags2 wrote,
+                       VkPipelineStageFlags2 before, VkAccessFlags2 reads) {
+    VkImageMemoryBarrier2 b;
+    barrier_fill(&b, close_img, VK_IMAGE_ASPECT_COLOR_BIT, from, to, after, wrote, before, reads);
+    b.subresourceRange.baseMipLevel = level;
+    b.subresourceRange.levelCount = levels;
+    b.subresourceRange.layerCount = CLOSE_KINDS;
+    barrier_flush(cmd, &b, 1);
+}
+
+static void close_draw(VkCommandBuffer cmd) {       /* outside of any rendering */
+    VkRenderingAttachmentInfo col;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    VkImageBlit bl;
+    u32 k;
+    close_turn(cmd, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    memset(&col, 0, sizeof col);
+    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    col.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = ri.renderArea.extent.height = CLOSE_SIDE;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &col;
+    memset(&vp, 0, sizeof vp);
+    vp.width = vp.height = (float)CLOSE_SIDE;
+    vp.maxDepth = 1.0f;
+    for (k = 0; k < CLOSE_KINDS; k++) {
+        const float push[2] = { (float)k, (float)CLOSE_SIDE };
+        col.imageView = close_into[k];
+        vkCmdBeginRendering(cmd, &ri);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &ri.renderArea);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, close_pipe);
+        vkCmdPushConstants(cmd, gs_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+    }
+    close_turn(cmd, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    close_turn(cmd, 1, CLOSE_LEVELS - 1u, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+               VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    for (k = 1; k < CLOSE_LEVELS; k++) {
+        memset(&bl, 0, sizeof bl);
+        bl.srcSubresource.aspectMask = bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        bl.srcSubresource.layerCount = bl.dstSubresource.layerCount = CLOSE_KINDS;
+        bl.srcSubresource.mipLevel = k - 1u;
+        bl.dstSubresource.mipLevel = k;
+        bl.srcOffsets[1].x = bl.srcOffsets[1].y = (s32)(CLOSE_SIDE >> (k - 1u));
+        bl.dstOffsets[1].x = bl.dstOffsets[1].y = (s32)(CLOSE_SIDE >> k);
+        bl.srcOffsets[1].z = bl.dstOffsets[1].z = 1;
+        vkCmdBlitImage(cmd, close_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, close_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+        close_turn(cmd, k, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                   VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    }
+    close_turn(cmd, 0, CLOSE_LEVELS, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+               VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    close_there = 2;
+}
+
+/* Up to 1.4 km from the camera all tiles lie side by side in one picture, and what grows there in another: that of a tile alone says nothing about
+   what is beside it, and where the next one began the shade of a tree ended as if it were cut.  The game's own pictures are read from its memory, as the
+   ground close by has them.  Each tile has its place, and another one comes there after WOODS_TILES of them.  A third one tells the lines of sight over
+   open country that there is no tree to look for. */
+static struct {
+    VkImage ground, grown, any;
+    VkDeviceMemory ground_mem, grown_mem, any_mem;
+    VkImageView ground_view, grown_view, any_view;
+    VkDescriptorSet set, grown_set;
+    s32 at[WOODS_TILES * WOODS_TILES][2];   /* which tile is in each place */
+    u64 land, of;                           /* the map they are from, and what the second picture was made for */
+    u32 turn;
+    int there, fresh;                       /* it is for this picture; there is something in it that is not on the card yet */
+    const vk_draw *by;                      /* some of the ground that the game draws in it */
+} woods[2];                                 /* of each view */
+static u8 woods_kept[2][WOODS_SIDE * WOODS_SIDE * 4u];
+
+static void woods_follow(void) {
+    const double tile = 2048.0 / 4.92;
+    const u32 v = scene_view, row = WOODS_SIDE * 4u;
+    s32 x0, z0, x, z;
+    u32 i;
+    woods[v].there = 0;
+    if (!land_on || !land_sign || !grow_pipe || !scene_cam.ok || !ps2_ram) return;
+    if (!(fabs(scene_cam.at[0]) < 1e6 && fabs(scene_cam.at[1]) < 1e6)) return;
+    for (i = 0; i < rep_ndraws && !((rep_draws[i].frag_flags >> 16 & 1u) && sea_ground(&rep_draws[i])); i++) {}
+    if (i == rep_ndraws) return;
+    woods[v].by = &rep_draws[i];
+    if (!woods[v].grown) {
+        if (make_image(WOODS_SIDE, WOODS_SIDE, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                       &woods[v].ground, &woods[v].ground_mem, &woods[v].ground_view) != 0
+            || make_image(WOODS_SIDE, WOODS_SIDE, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                          &woods[v].grown, &woods[v].grown_mem, &woods[v].grown_view) != 0
+            || make_image(WOODS_SIDE, WOODS_SIDE, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                          &woods[v].any, &woods[v].any_mem, &woods[v].any_view) != 0) {
+            woods[v].grown = VK_NULL_HANDLE;
+            return;
+        }
+        woods[v].set = alloc_set_s(woods[v].ground_view, sampler_mip);
+        woods[v].grown_set = alloc_set_s(woods[v].grown_view, sampler_point);
+    }
+    x0 = (s32)floor(scene_cam.at[0] / tile + PS2_LAND_SIDE / 2 - 0.5 * WOODS_TILES + 0.5);
+    z0 = (s32)floor(scene_cam.at[1] / tile + PS2_LAND_SIDE / 2 - 0.5 * WOODS_TILES + 0.5);
+    woods[v].turn++;
+    for (z = z0; z < z0 + (s32)WOODS_TILES; z++) for (x = x0; x < x0 + (s32)WOODS_TILES; x++) {
+        const u32 a = (u32)x % WOODS_TILES, b = (u32)z % WOODS_TILES, n = b * WOODS_TILES + a;
+        static u8 now[PS2_LAND_DOTS * PS2_LAND_DOTS * 4u];
+        const int known = woods[v].land == land_sign && woods[v].at[n][0] == x && woods[v].at[n][1] == z;
+        if (known && woods[v].turn % (WOODS_TILES * WOODS_TILES) != n) continue;       /* now and then again: it may still have been on its way from the disc */
+        if (!ps2_land_ground(ps2_ram, x, z, now, PS2_LAND_DOTS * 4u)) { woods[v].land = 0; return; }
+        for (i = 0; i < PS2_LAND_DOTS; i++) {
+            u8 *to = woods_kept[v] + (b * PS2_LAND_DOTS + i) * row + a * PS2_LAND_DOTS * 4u;
+            if (!memcmp(to, now + i * PS2_LAND_DOTS * 4u, PS2_LAND_DOTS * 4u)) continue;
+            memcpy(to, now + i * PS2_LAND_DOTS * 4u, PS2_LAND_DOTS * 4u);
+            woods[v].fresh = 1;
+        }
+        woods[v].at[n][0] = x;
+        woods[v].at[n][1] = z;
+    }
+    woods[v].land = land_sign;
+    woods[v].there = 1;
+}
+
+/* Outside of any rendering, and before anything asks for it. */
+static void woods_make(VkCommandBuffer cmd, const vk_frame *fr) {
+    static const float dots[4] = { 0.0f, 0.0f, (float)WOODS_SIDE, (float)WOODS_SIDE };
+    const u32 v = scene_view;
+    const vk_draw *d = woods[v].by;
+    u64 of;
+    if (!woods[v].there) return;
+    of = 1u | (u64)green_steps << 1 | (u64)(d->frag_flags >> 17 & 1u) << 4 | land_sign << 8;
+    if (!woods[v].fresh && woods[v].of == of) return;
+    if (woods[v].fresh || !woods[v].of) {
+        VkBufferImageCopy c;
+        memcpy(fr->woods_ptr, woods_kept[v], sizeof woods_kept[v]);
+        memset(&c, 0, sizeof c);
+        c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        c.imageSubresource.layerCount = 1;
+        c.imageExtent.width = c.imageExtent.height = WOODS_SIDE;
+        c.imageExtent.depth = 1;
+        barrier(cmd, woods[v].ground, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        vkCmdCopyBufferToImage(cmd, fr->woods_buf, woods[v].ground, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        barrier(cmd, woods[v].ground, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+        woods[v].fresh = 0;
+    }
+    grow_into(cmd, fr, d, woods[v].grown, woods[v].grown_view, WOODS_SIDE, WOODS_SIDE, woods[v].set, woods[v].set, dots, 1.0f);
+    grow_into(cmd, fr, d, woods[v].any, woods[v].any_view, WOODS_SIDE, WOODS_SIDE, woods[v].grown_set, woods[v].set, dots, 0.0f);
+    woods[v].of = of;
+}
+
 static void daylight_prepare(vk_frame *fr) {
     static ps2_light_uniform u;
     static float bright;                /* how bright the land of this map is */
     static u64 lit_sign;                /* the map that lit_kept is made from, */
     static float lit_sun[3];            /* and the sun */
-    VkImageView now[2];
+    VkImageView now[6];
     int k;
     shade_on = 0;
     if (!fr->sea_set) return;
@@ -5867,11 +6186,26 @@ static void daylight_prepare(vk_frame *fr) {
     }
     now[0] = map_there ? map_view : blank_view;
     now[1] = lit_there ? lit_view : blank_view;
-    for (k = 0; k < 2; k++) if (fr->sea_maps[k] != now[k]) {
+    now[2] = close_there > 0 ? close_view : blank_layers;
+    if (land_on && close_there > 0) {
+        for (k = 0; k < 2; k++) u.place[k] = (float)(scene_cam.at[k] - PS2_LIGHT_NEAR * floor(scene_cam.at[k] / PS2_LIGHT_NEAR));
+        u.place[2] = (float)scene_cam.at[2];
+        u.place[3] = 1.0f;
+        ps2_land_built(ps2_ram, ps2_ram ? ps2_ram[GAME_MAP] : 0u, scene_cam.at[0], scene_cam.at[1], u.built);
+    }
+    now[3] = now[4] = now[5] = blank_view;
+    if (woods[scene_view].there) {
+        now[3] = woods[scene_view].grown_view;
+        now[4] = woods[scene_view].ground_view;
+        now[5] = woods[scene_view].any_view;
+        u.woods[0] = (float)(4.92 / 2048.0 / WOODS_TILES);
+        u.woods[1] = (float)(0.5 * (WOODS_TILES - 1u) * 2048.0 / 4.92 - 20.0);
+    }
+    for (k = 0; k < 6; k++) if (fr->sea_maps[k] != now[k]) {
         VkDescriptorImageInfo di;
         VkWriteDescriptorSet w;
         memset(&di, 0, sizeof di);
-        di.sampler = sampler_mip;
+        di.sampler = k == 3 || k == 5 ? sampler_point : sampler_mip;
         di.imageView = fr->sea_maps[k] = now[k];
         di.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         memset(&w, 0, sizeof w);
@@ -6380,6 +6714,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
     }
     reserve_texture_staging(fr);
+    if (!close_there && ps2_cfg.scene_lighting && light_ok) close_make();
+    if (close_there == 1) close_draw(cmd);
     {   /* debugging: PS2_TRACE_AT_FIELD=N traces the first frame from field N */
         static u64 at[16];
         static int nat = -1, next;
@@ -6469,6 +6805,7 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
 
     sea_prepare(fr);
     cloud_prepare(fr);
+    woods_follow();
     daylight_prepare(fr);
     wreck_prepare(fr);
     wreck_foam(fr);
@@ -6500,6 +6837,7 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
             create_target(&rts[rep_draws[i].tex_rt - 1]);
     }
 
+    woods_make(cmd, fr);
     if (craft_ready && craft_shadow_tris && craft_shadows(cmd, fr) != 0) craft_ready = 0;
     maps_upload(cmd);
     if (land_on && land_new) land_upload(cmd);
@@ -6705,7 +7043,11 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
            (those of the hangar, whose picture is 640 wide, lie on black), and so do the names beside enemies */
         const int caption = d->blend == 0x148u && d->tex != 0xFFFF && d->fb_w < 640u && ps2_cfg.scene_lighting && light_ok
             && (d->fix == PS2_VK_LABEL_FIX || (rep_verts[d->first].z <= 0.0f && light_kind(d) == LIGHT_HUD));
-        pipe = get_pipeline(d->topology, thin ? 0x144u : caption ? 0x109u : d->blend, dkey);
+        u32 what = effect ? effect : framed ? TARGET_FRAME : caption ? CAPTION : rt_scale > 1u && film_joined[i] ? FILM_STRIP : wreck_draw(i) ? CRAFT_WRECK : craft_ready && craft_mark[i] ? craft_mark[i] : sea_ready && sea_ground(d);
+        if (!what && (d->clut_rt || (sea_ready && scene_sky_draw(d))) && ps2_cfg.scene_lighting && light_ok) what = SKY_GRAIN;
+        /* what stands on the ground, or sails: wall.glsl has more of it to show than its picture */
+        const int walls = hazy && (!what || what == CRAFT_GLOSS || what == CRAFT_PLAIN) && d->topology == PS2_VK_TRIANGLES && !d->clut_rt && light_kind(d) == LIGHT_SOLID;
+        pipe = get_pipeline(d->topology, (thin ? 0x144u : caption ? 0x109u : d->blend) | what << KIND_AT | (hazy ? IN_HAZE : 0u) | (past ? PAST_CLOUDS : 0u) | (walls ? HAS_WALLS : 0u), dkey);
         if (!pipe) continue;
         {
             VkDescriptorSet rset = 0;
@@ -6832,8 +7174,6 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
         }
 
         memset(&pc, 0, sizeof(pc));
-        pc.water = effect ? effect : framed ? TARGET_FRAME : caption ? CAPTION : rt_scale > 1u && film_joined[i] ? FILM_STRIP : wreck_draw(i) ? CRAFT_WRECK : craft_ready && craft_mark[i] ? craft_mark[i] : sea_ready && sea_ground(d);
-        if (!pc.water && (d->clut_rt || (sea_ready && scene_sky_draw(d))) && ps2_cfg.scene_lighting && light_ok) pc.water = SKY_GRAIN;
         pc.scale = (float)rt_scale;
         pc.point_size = point_sz;
         pc.inv_size[0] = 2.0f / (float)rt_w;
@@ -6860,7 +7200,7 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
         if ((d->mip & (1u << 21)) && d->clut_tex && d->clut_tex <= ntextures)
             pc.flags[1] |= textures[d->clut_tex - 1u].hd_scale << 6;
         pc.flags[2] = d->wrap;
-        pc.flags[3] = debug_solid | (hazy ? 4u : 0u) | (thin ? 8u : 0u) | (past ? (d->blend == 0x144u ? 16u : 32u) | drawn_nearer(d) << 6 : 0u);
+        pc.flags[3] = debug_solid | (thin ? 8u : 0u) | (past ? (d->blend == 0x144u ? 16u : 32u) | drawn_nearer(d) << 6 : 0u);
         pc.clamp_uv[0] = d->minu;
         pc.clamp_uv[1] = d->maxu;
         pc.clamp_uv[2] = d->minv;
@@ -6875,8 +7215,8 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
             pc.fogcol[0] = d->fix == PS2_VK_LABEL_FIX ? 0.5f : 0.6f;
             pc.fogcol[1] = d->fix == PS2_VK_LABEL_FIX;
         }
-        else if (hazy && pc.water == 1u && d->wrap != 10u) tile_part(d, pc.clamp_uv);     /* the GS itself does not look at it then */
-        else if ((pc.water == CRAFT_GLOSS || pc.water == CRAFT_PLAIN) && d->blend == 0x144u) pc.fogcol[3] = 0.0f;
+        else if (hazy && what == 1u && d->wrap != 10u) tile_part(d, pc.clamp_uv);     /* the GS itself does not look at it then */
+        else if ((what == CRAFT_GLOSS || what == CRAFT_PLAIN) && d->blend == 0x144u) pc.fogcol[3] = 0.0f;
         if (!have_pc || memcmp(&pc, &bound_pc, sizeof pc)) {
             vkCmdPushConstants(cmd, gs_layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -6940,7 +7280,7 @@ static void render_view(VkCommandBuffer cmd, vk_frame *fr) {
             vb = 1;
         }
         vkCmdDraw(cmd, d->count, 1, d->first, 0);
-        if (hazy && pc.water == 1u && grown) tree_tile_add(d, TREES_LAST * scene_cam.fx * rt_scale);
+        if (hazy && what == 1u && grown) tree_tile_add(d, TREES_LAST * scene_cam.fx * rt_scale);
         stat_draws++;
         if (meteors > 0 && cloud_step == 1 && light_solid && d->rt == light_rt && !clip_open && sky_part(d)) sky_too(cmd, d, &rts[cur_rt], &rts[cur_zrt]);
         if (effect && flames && flame_draw(cmd, i, fr->sea_set)) {
@@ -8173,11 +8513,15 @@ static void *renderer_main(void *arg) {
     pthread_cond_broadcast(&list_cv);
     pthread_mutex_unlock(&list_lock);
 
+    pthread_t warm;
+    pipe_warm_busy = 1;
+    const int warms = pthread_create(&warm, NULL, pipe_warm_main, NULL) == 0;
+    if (!warms) pipe_warm_busy = 0;
+
     for (;;) {
         struct timespec ts;
         pump_events();
-        if (pipe_warm_n) pipe_warm_step(4000000ull);
-        else if (npipes > pipe_saved_n && vk_mono_ns() - pipe_saved_ns > 20000000000ull)
+        if (!__atomic_load_n(&pipe_warm_busy, __ATOMIC_ACQUIRE) && npipes > pipe_saved_n && vk_mono_ns() - pipe_saved_ns > 20000000000ull)
             pipe_cache_save(0);
         pthread_mutex_lock(&list_lock);
         if (renderer_running <= 0) { pthread_mutex_unlock(&list_lock); break; }
@@ -8211,6 +8555,8 @@ static void *renderer_main(void *arg) {
     }
     SDL_RemoveEventWatch(modal_redraw_watch, NULL);
     if (ps2_settings_save_pending()) ps2_settings_save();
+    __atomic_store_n(&pipe_warm_stop, 1, __ATOMIC_RELEASE);
+    if (warms) pthread_join(warm, NULL);
     pthread_mutex_lock(&gpu_lock);
     if (dev) vkDeviceWaitIdle(dev);
     if (dev) for (int i = 0; i < FRAMES_IN_FLIGHT; i++) gpu_speed_collect(&frames[i]);
@@ -9049,7 +9395,7 @@ void ps2_video_report(void) {
             ntextures, (double)tex_bytes / (1024.0 * 1024.0));
     {   VkDeviceSize used = 0;
         for (u32 i = 0; i < ntexmem; i++) used += texmem[i].used;
-        ps2_log("vk: %u pipelines (%llu built ahead from earlier sessions, cache %s); "
+        ps2_log("vk: %u pipelines (%llu built ahead, cache %s); "
                 "texture images in %u blocks of %llu MB (%.1f MB used), %llu with "
                 "memory of their own", npipes, (unsigned long long)stat_pipe_warm,
                 pipe_cache ? "on" : "off", ntexmem,

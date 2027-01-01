@@ -17,7 +17,7 @@ static u32 word(const u8 *ram, u32 at) {
 }
 
 /* The tables of the map; each is `size` bytes long. */
-typedef struct { u32 blocks, heights, groups, tiles, pictures, colours; } tables;
+typedef struct { u32 blocks, heights, groups, tiles, pictures, colours, fine; } tables;
 
 static u32 table(const u8 *ram, u32 at, u32 size) {
     u32 v = word(ram, at) & 0x1FFFFFFFu;
@@ -33,6 +33,7 @@ static int find(const u8 *ram, tables *t) {
     t->tiles = table(ram, o + 0x20u, 512);          /* 16 x 16 for a block */
     t->pictures = table(ram, o + 0x2Cu, 4);         /* addresses of the pictures with 16 x 16 texels */
     t->colours = table(ram, o + 0x34u, 1024);       /* 256 of them, in the order the GS wants */
+    t->fine = table(ram, o + 0x24u, 4);             /* addresses of the same pictures with 64 x 64, as they are close by */
     return t->blocks && t->heights && t->groups && t->tiles && t->pictures && t->colours;
 }
 
@@ -292,6 +293,137 @@ int ps2_land_at(const u8 *ram, double east, double north, ps2_land_spot *s) {
         land++;
     }
     for (c = 0; c < 3; c++) s->colour[c] = sum[c] / (float)land;
+    return 1;
+}
+
+/* Where the ground is built over: towns, harbours, airfields.  To a program their pictures look like fields and rocks, so these were read off the maps
+   as they look from above.  The number of the map; the first tile from the west and from the south, and the last one. */
+static const u8 built_over[][5] = {
+    { 1, 120, 195, 122, 203 }, { 1, 119, 196, 119, 203 }, { 1, 120, 192, 123, 194 }, { 1, 117, 188, 119, 191 }, { 1, 120, 188, 124, 191 },
+    { 1, 135, 184, 137, 188 }, { 1, 131, 166, 133, 171 }, { 1, 130, 162, 134, 165 }, { 1, 132, 157, 134, 161 },
+    { 2, 129, 41, 131, 44 },
+    { 4, 89, 121, 94, 127 }, { 4, 88, 115, 90, 120 }, { 4, 88, 113, 91, 114 }, { 4, 86, 113, 86, 114 },
+    { 5, 105, 150, 131, 174 }, { 5, 99, 129, 109, 156 }, { 5, 110, 133, 113, 139 }, { 5, 97, 129, 98, 131 }, { 5, 101, 157, 104, 164 },
+    { 5, 127, 175, 131, 183 }, { 5, 130, 176, 144, 188 }, { 5, 142, 167, 150, 177 }, { 5, 114, 188, 129, 188 }, { 5, 121, 175, 121, 187 },
+    { 5, 123, 180, 126, 182 }, { 5, 136, 189, 150, 190 }, { 5, 149, 159, 149, 187 }, { 5, 148, 186, 151, 188 }, { 5, 143, 131, 150, 159 },
+    { 5, 138, 133, 151, 138 }, { 5, 140, 139, 142, 150 }, { 5, 151, 151, 152, 153 }, { 5, 154, 149, 158, 153 }, { 5, 157, 158, 159, 162 },
+    { 5, 139, 191, 142, 198 }, { 5, 142, 199, 143, 211 }, { 5, 144, 209, 146, 217 }, { 5, 147, 213, 149, 222 }, { 5, 148, 223, 150, 252 },
+    { 6, 116, 169, 118, 169 }, { 6, 120, 167, 122, 167 }, { 6, 120, 165, 126, 165 }, { 6, 115, 164, 118, 164 }, { 6, 121, 162, 123, 163 },
+    { 6, 118, 160, 120, 161 }, { 6, 117, 183, 117, 183 },
+    { 7, 86, 110, 94, 113 }, { 7, 86, 108, 89, 109 }, { 7, 88, 114, 94, 118 }, { 7, 156, 123, 167, 126 }, { 7, 151, 121, 156, 122 },
+    { 7, 161, 118, 163, 122 }, { 7, 161, 117, 163, 117 },
+    { 10, 115, 132, 124, 140 }, { 10, 117, 130, 122, 131 }, { 10, 117, 141, 122, 141 }, { 10, 114, 133, 114, 138 }, { 10, 125, 133, 125, 138 },
+    { 10, 123, 140, 128, 145 }, { 10, 129, 141, 130, 144 }, { 10, 127, 138, 128, 139 }, { 10, 122, 143, 122, 144 }, { 10, 126, 135, 127, 137 },
+    { 10, 124, 129, 127, 130 },
+    { 12, 66, 118, 80, 126 }, { 12, 74, 127, 80, 131 }, { 12, 81, 117, 90, 125 }, { 12, 91, 117, 96, 119 }, { 12, 89, 104, 92, 116 },
+    { 12, 98, 163, 116, 167 }, { 12, 100, 171, 110, 174 }, { 12, 148, 115, 165, 133 },
+    { 13, 116, 193, 123, 199 }, { 13, 118, 200, 121, 206 }, { 13, 122, 200, 123, 202 }, { 13, 117, 201, 117, 203 }, { 13, 116, 205, 117, 206 },
+    { 13, 196, 141, 199, 143 }, { 13, 197, 131, 203, 136 }, { 13, 201, 137, 202, 137 },
+    { 15, 126, 144, 139, 149 }, { 15, 139, 144, 143, 149 }, { 15, 124, 146, 125, 147 }, { 15, 131, 136, 132, 143 }, { 15, 134, 136, 135, 143 },
+    { 15, 133, 140, 133, 143 }, { 15, 134, 134, 134, 135 }, { 15, 132, 150, 134, 150 }, { 15, 126, 150, 128, 151 }
+};
+#define FARBANTI 14u            /* all over that map suburbs and woods take turns, and the woods are the darker pictures */
+#define HARBOUR 5u              /* in these two there are houses all over; the others have runways, hangars and works */
+#define REFINERY 4u             /* in these two it is night: what is bright on the ground is light that falls on it */
+#define SAN_SALVACION 12u
+
+/* How bright a picture is on the whole, 0 to 1. */
+static float how_bright(const u8 *ram, const tables *t, u32 id) {
+    const u32 from = word(ram, t->pictures + id * 4u) & 0x1FFFFFFFu;
+    float sum = 0.0f;
+    u32 x, z;
+    if (from < 0x100000u || from + PS2_LAND_TEXELS * PS2_LAND_TEXELS > RAM) return 0.0f;
+    for (z = 0; z < PS2_LAND_TEXELS; z += 2u) for (x = 0; x < PS2_LAND_TEXELS; x += 2u) {
+        const u8 *rgba = colour(ram, t, ram[from + x + z * PS2_LAND_TEXELS]);
+        if (rgba[3] > WATER) sum += 0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2];
+    }
+    return sum / (255.0f * PS2_LAND_TEXELS * PS2_LAND_TEXELS / 4.0f);
+}
+
+/* Which way the streets of a picture run: how far they are turned from its rows of dots, as a part of a right angle.  The edges of roofs and streets face
+   four ways, so what they have in common is four times the angle. */
+static float street_way(const u8 *ram, const tables *t, u32 id) {
+    enum { N = 64 };
+    const u32 from = t->fine ? word(ram, t->fine + id * 4u) & 0x1FFFFFFFu : 0u;
+    static float y[N][N];
+    double sum[2] = { 0.0, 0.0 }, way;
+    u32 x, z;
+    if (from < 0x100000u || from + N * N > RAM) return 0.0f;
+    for (z = 0; z < N; z++) for (x = 0; x < N; x++) {
+        const u8 *rgba = colour(ram, t, ram[from + x + z * N]);
+        y[z][x] = 0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2];
+    }
+    for (z = 1; z < N - 1u; z++) for (x = 1; x < N - 1u; x++) {
+        const double a = 10.0 * (y[z][x + 1u] - y[z][x - 1u]) + 3.0 * (y[z + 1u][x + 1u] - y[z + 1u][x - 1u] + y[z - 1u][x + 1u] - y[z - 1u][x - 1u]);
+        const double b = 10.0 * (y[z + 1u][x] - y[z - 1u][x]) + 3.0 * (y[z + 1u][x + 1u] - y[z - 1u][x + 1u] + y[z + 1u][x - 1u] - y[z - 1u][x - 1u]);
+        const double c = a * a - b * b, d = 2.0 * a * b, size = a * a + b * b;
+        if (size < 1.0) continue;
+        sum[0] += (c * c - d * d) / (size * sqrt(size));
+        sum[1] += 2.0 * c * d / (size * sqrt(size));
+    }
+    way = atan2(sum[1], sum[0]) / 6.283185307;      /* four times the angle, as a part of a whole turn */
+    if (fabs(way) < 0.05) way = 0.0;                /* nearly along the rows: as they are */
+    return (float)(way < 0.0 ? way + 1.0 : way);
+}
+
+void ps2_land_built(const u8 *ram, u32 map, double east, double north, float *built) {
+    static struct { u32 of; float is; } kept[1024];         /* what was found for a tile; of: which one it is */
+    const double x = east / TILE + PS2_LAND_SIDE / 2, z = north / TILE + PS2_LAND_SIDE / 2;
+    const u32 side = PS2_LAND_BUILT;
+    tables t;
+    s32 i, k, x0, z0;
+    u32 n;
+    memset(built, 0, side * side * sizeof *built);
+    if (!ram || !(fabs(x) < 1e6 && fabs(z) < 1e6) || !find(ram, &t)) return;
+    if (map == 31u) map = 1u;           /* the same land, for two players */
+    x0 = (s32)floor(x - 0.5 * side + 0.5);
+    z0 = (s32)floor(z - 0.5 * side + 0.5);
+    for (k = z0; k < z0 + (s32)side; k++) for (i = x0; i < x0 + (s32)side; i++) {
+        const u32 tx = inside(i), tz = inside(k), at = t.tiles + ram[t.groups + (tx >> 4) + (tz >> 4) * 16u] * 512u + ((tx & 15u) + (tz & 15u) * 16u) * 2u;
+        float *is = &built[((u32)k % side) * side + (u32)i % side];
+        u32 of, id;
+        u16 entry;
+        float turned;
+        if (at + 2u > RAM) continue;
+        memcpy(&entry, ram + at, 2);
+        id = entry & 0x3FFu;
+        if (map == FARBANTI) *is = i >= 100 && how_bright(ram, &t, id) > 0.155f;
+        else for (n = 0; n < sizeof built_over / sizeof built_over[0]; n++) {
+            const u8 *b = built_over[n];
+            if (b[0] == map && i >= b[1] && i <= b[3] && k >= b[2] && k <= b[4]) *is = 1.0f;
+        }
+        if (*is <= 0.0f) continue;
+        if (map == REFINERY || map == SAN_SALVACION) { *is = 3.0f; continue; }
+        of = 1u << 31 | map << 16 | id;
+        n = id;
+        if (kept[n].of != of) {
+            kept[n].of = of;
+            kept[n].is = street_way(ram, &t, id);
+        }
+        turned = kept[n].is;
+        if (turned > 0.0f && (entry >> 10 ^ entry >> 11) & 1u) turned = 1.0f - turned;      /* it lies there mirrored */
+        *is = 1.0f + turned + (map == HARBOUR || map == FARBANTI ? PS2_LAND_HOUSES : 0);
+    }
+}
+
+int ps2_land_ground(const u8 *ram, s32 x, s32 z, u8 *to, u32 row) {
+    const u32 tx = inside(x), tz = inside(z);
+    tables t;
+    u32 at, from, i, k;
+    u16 entry;
+    if (!ram || !find(ram, &t) || !t.fine) return 0;
+    at = t.tiles + ram[t.groups + (tx >> 4) + (tz >> 4) * 16u] * 512u + ((tx & 15u) + (tz & 15u) * 16u) * 2u;
+    if (at + 2u > RAM) return 0;
+    memcpy(&entry, ram + at, 2);
+    from = word(ram, t.fine + (entry & 0x3FFu) * 4u) & 0x1FFFFFFFu;
+    if (from < 0x100000u || from + PS2_LAND_DOTS * PS2_LAND_DOTS > RAM) return 0;
+    for (k = 0; k < PS2_LAND_DOTS; k++) for (i = 0; i < PS2_LAND_DOTS; i++) {       /* some are mirrored */
+        const u32 a = entry >> 10 & 1u ? PS2_LAND_DOTS - 1u - i : i, b = entry >> 11 & 1u ? PS2_LAND_DOTS - 1u - k : k;
+        const u8 *rgba = colour(ram, &t, ram[from + a + b * PS2_LAND_DOTS]);
+        u8 *dot = to + k * row + i * 4u;
+        memcpy(dot, rgba, 3);
+        dot[3] = rgba[3] > 127u ? 255u : (u8)(2u * rgba[3]);
+    }
     return 1;
 }
 

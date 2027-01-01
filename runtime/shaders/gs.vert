@@ -1,4 +1,6 @@
 #version 450
+layout(constant_id = 0) const uint KIND = 0u;       // see gs.frag
+
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec4 in_color;
 layout(location = 2) in vec3 in_stq;
@@ -25,7 +27,6 @@ layout(push_constant) uniform PC {
     float point_size;
     float tex_scale;
     uint  clut_xy;
-    uint  water;
 } pc;
 
 void main() {
@@ -34,8 +35,8 @@ void main() {
     v_fog   = in_fog;
     v_round_uv = in_round_uv;
     v_clamp = in_clamp;
-    v_craft = pc.water >= 5u ? vec4(unpackSnorm2x16(in_clamp.x), unpackSnorm2x16(in_clamp.y))
-            : pc.water == 1u ? vec4(in_stq.xy - in_stq.z * 0.5 * vec2(pc.clamp_uv.xz + pc.clamp_uv.yw) / pc.tex_size, 0.0, 0.0) : vec4(0.0);
+    v_craft = KIND >= 5u ? vec4(unpackSnorm2x16(in_clamp.x), unpackSnorm2x16(in_clamp.y))
+            : KIND == 1u ? vec4(in_stq.xy - in_stq.z * 0.5 * vec2(pc.clamp_uv.xz + pc.clamp_uv.yw) / pc.tex_size, 0.0, 0.0) : vec4(0.0);
     v_corner = vec2(in_pos.z, in_stq.z);
     gl_PointSize = pc.point_size;
     gl_Position = vec4(in_pos.x * pc.inv_size.x - 1.0,

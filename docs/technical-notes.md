@@ -209,6 +209,17 @@ General fixes that AC4 exposed:
   replaced by the next one, so its draws never ran. AC4 carries render targets from field to
   field (the frame copy, haze and glow buffers), and the field after a drop flashed. The EE
   now waits (at most 100 ms) for the renderer instead; `PS2_DROP_FIELDS=1` restores dropping.
+- **a program for each kind of draw** (`ps2_video.c` `get_pipeline`; `KIND`, `HAZY`, `PAST` and `WALLS` in
+  gs.frag): gs.frag draws everything, from a letter to the ground. As one program for all of it, it was slow for a
+  letter too: a card keeps room for the most that any part needs, also where that part is skipped. Now what is drawn is
+  a constant of each program (a specialization constant) instead of a push constant, and the compiler leaves the rest
+  out. At 4x that takes up to 0.9 ms off a picture of a flight, and 3 to 9 ms off one of the opening film, which did not
+  keep 60 pictures per second where the gulls fly. Each new combination has to be built once, which takes a fifth of a
+  second, and the ground nearly two. `pipe_warm_main` does that on a thread of its own while the game starts, first for
+  the `usual` ones, in the order in which they are needed, then for those of earlier sessions (`ac4_pipelines.keys`), so
+  that no flight stands still at its first explosion. Before, the renderer did it itself, and after an update the first
+  pictures stood still six times for two seconds. The list was made from the `.keys` files of a first start and of a
+  fight, a loss and its replay in each mission. One that is missing in it holds up one picture, once.
 - **CLUTs drawn by the GPU** (`ps2_gs.c`, gs.frag set 3 `clutrt`): when a texture's CLUT lies
   in a render target newer than VRAM (AC4 renders its sun-halo palette every field), the
   texture is decoded to CLUT indices and gs.frag reads the colours from that render target
@@ -217,7 +228,7 @@ General fixes that AC4 exposed:
   (`0x320000`). Their epochs only tell them apart if something was uploaded between the two,
   as it is in the cockpit; seen from outside, the halo took its colours from the haze and had
   rings and hard edges. Of equals `rt_covering` now takes the one drawn last (`gs_rt_turn`).
-  With modern lighting the halo also gets grain of half a level (gs.frag's `water` 7): it fades in
+  With modern lighting the halo also gets grain of half a level (gs.frag's `KIND` 7): it fades in
   steps of one level of 255, which the added contrast made visible as fine rings.
   `PS2_NO_CLUT_RT=1` turns it off. PCSX2 needs its "CPU sprite render" hack for the same draw.
 - **presentation** (`ps2_video.c`): the submit signalled a "rendered" semaphore per frame in
@@ -447,7 +458,7 @@ General fixes that AC4 exposed:
   edge the outermost blocks repeat. `ps2_land_read` makes one instance of each tile that is not flat water, and an
   array of all pictures, whenever the map is another one (`ps2_land_sign`). They are drawn over the sky and
   the sea and behind everything else, at depths between the two, the nearest first in a pass of its own. From
-  0.85 to 0.95 of its reach the game's ground, with all that stands on it, thins out over it (`gs.frag`, flag 4),
+  0.85 to 0.95 of its reach the game's ground, with all that stands on it, thins out over it (`gs.frag`, `HAZY`),
   as it has finer pictures. One haze lies over sea, land and objects (`clear_after`: a third is left after 18 km,
   less where the game ends its ground nearer), and its colours are exactly those the sky has at the same height
   in that picture (`ps2_sea_haze`), so that nothing stands out from it at the horizon. The sky's corners lie in rings a
@@ -475,7 +486,8 @@ General fixes that AC4 exposed:
   are 0.5 to 0.7 of the brightest colour apart there, in woods 0.4 at most (`dark_brown`). Water has
   no trees. Each pixel asks for some ten trees whether they are there, so every picture of the ground gets a second one
   with the answers, once (`grown_make`, `grow.frag`): over a wood that saves 1.4 to 1.8 ms at 4x. A picture holds 8 x 8
-  tiles that lie far apart on the map, so nothing may look beyond the edge of its own (`dots_within`, `tile_part`).
+  tiles that lie far apart on the map, so nothing may look beyond the edge of its own (`dots_within`, `tile_part`);
+  around the camera there is another picture for that, see **All tiles around the camera** below.
   Where a texture pack has a picture for a tile, that one is up to eight times as fine and holds this tile alone. All of
   this counts in the game's dots, not in those of the picture (`dots_all`, `dots_level`). At first it did not, and on such
   tiles the trees followed a corner of the picture, four times as large, up to a straight edge on every side. How far it is
@@ -491,8 +503,10 @@ General fixes that AC4 exposed:
   ground it stands on and not to that behind it: `dots_per_metre` says how far that is from the place at hand in the
   game's picture. The slope of the ground that this takes comes from the q of its corners (`v_corner`), as the depth is
   too coarse for it. So the trees at the edge of a wood are whole, hide the meadow behind them and throw their shadow on
-  it. They get lower, and keep their shape, where the camera comes closer to the ground than 16 m (`tallest`), so that it
-  never gets into one. A bright dot that is not green is part of a track, which stays clear. Lumps in the air (`lumps`) make the boughs
+  it. The camera never gets into one: up to 20 m from it they stay 6 m lower than it is, so that no leaves lie over the
+  wings of the own aircraft either, and from 38 m on they are as high as they are (`room_for`). At first all of them got
+  lower where the camera came closer to the ground than 16 m, and a low pass through a clearing led through bushes. A bright
+  dot that is not green is part of a track, which stays clear. Lumps in the air (`lumps`) make the boughs
   uneven and tear their outlines; leaves, each of which looks its own way (`leaves_at`), are as fine as the pixels
   allow, down to 6 cm: 2 to 4 pixels each, as finer ones, or ones with more contrast, shimmer when the camera moves.
   From less than about 150 m one sees that they grow in bunches (`bunches`): small domes, no two
@@ -515,29 +529,144 @@ General fixes that AC4 exposed:
   of the roofs. Where a pixel covers 2 to 4 m all of that fades out. It costs 0.3 to 0.45 ms at 4x, near the ground only, and over a wood up to 4 ms more.
   Random numbers were the dearest part of that: graphics cards take four times as long to multiply large whole
   numbers, so `any_one` and `any_of` make do with one or two.
-- **Trees above the ground** (`trees.vert`, `trees.frag`, `tree_tops`): all that is drawn on the ground itself, so a wood
-  ended at the top of a hill as if it were cut, and what stands on the ground was drawn over the trees before it. And
-  where one triangle meets the next, each guessed at the other's trees and crowns were cut in two. So up to 500 m (`OWN`)
-  no tree is drawn on the ground any more. Every triangle of it gets a wall on each side, as high as the highest trees. A
-  line of sight ends on the triangle or leaves through one of its walls; either way it is looked up in `trees_met`, where
-  only trees that stand on that triangle count, and how far away a tree is goes into the depth. All of this comes before
-  the ground itself (`trees_first`), so that no time is lost with ground that is hidden behind trees. In the first version
-  the ground still drew those in front of itself, without a depth of their own, and the dust of a crash, which looks at
-  that, was cut off along straight lines. A roof over the tiles alone, which came before that, did not
-  see what comes in from the side: rows of crowns floated over the tops of hills. Below the crowns there are trunks, and
-  in a wood what grows between them, or the sky would show through. That is level, and at the edge of a wood it would be seen
-  from the side like a table top: it needs wood on all sides, 7 m around. Farther away the ground still draws all that is in the
-  way, and only what stands out above it is added, when all that is solid is in the picture; and there, through a roof on
-  the walls, those that hide a vehicle or a building.
+- **What the ground is made of** (`close.frag`; `near_ground` in `ground.glsl`): from below 25 m a pixel covers 2 cm and
+  less, while the game's picture has one dot for 3 to 6 m and the folds above end at 30 cm. All of that was a blur, on
+  each low pass and after each crash. Now the game's picture only says which colour it is there, and grass, soil with
+  stones, rock, snow or paving is what has that colour. The card makes a picture of each, once, with the program's first
+  picture, as it takes 50 to 80 ms: 1024 x 1024 dots for 4 x 4 m, which go on into themselves on all sides, in eleven
+  sizes, with the slope, the brightness (1 on the whole) and the height of each place. Side by side they looked like a
+  woven cloth from 30 m up. So `laid_out` lays the ground out in patches some metres wide, each from another corner of
+  the square, and every second one turned by 53 degrees: with the sides of a triangle of 3, 4 and 5 it still fits after
+  640 m, and `l_place` counts to that, as a whole map has no room left for a centimetre in its numbers. Snow is what is
+  bright in the game's picture and has as much blue as red, there and around it (`snowy`); steeper than 37 to 52 degrees
+  it is rock; what is green is grass, and dry, yellow country has tufts of it; the rest is soil. At first sand passed
+  for snow, as it lies as smooth. Then half of the pale plain in mission 12 stayed a blur, and single grey dots on it
+  looked like puddles. Where two of them meet, the higher one covers the other, so stones look out of the snow and grass
+  stands on soil. Up to 5 to 9 cm for each pixel the line of sight goes down through the heights, step by step, and once
+  more towards the sun for the shade. Where one kind gives way to another this depth begins sooner for what is high: the
+  same everywhere, all blades stood in one row there, like a curtain. Blades are finer than a pixel, and the first
+  version would have glittered: 63 to 95 % of the picture's contrast was gone or came anew when the same was drawn with
+  four times as many pixels. Now only what is several pixels wide stands up, the picture of the grass is a little
+  blurred, and it is 2 to 20 %, in the woods 14 to 25 %. The colours of the game's picture go over into each other for
+  metres: `one_or_other` makes it the one or the other, with an uneven border, up to 750 m away. A track keeps clean
+  sides. No ground is quite black (`not_black`): from close by a black dot looks like a hole.
+- **Towns from close by** (`ps2_land_built`; `built_over`, `blocks` and `roofs` in `ground.glsl`): the first version
+  turned the streets of the harbour town in mission 6 into a meadow. What tells a town from a field by its picture did
+  not hold: patchy fields and rocks are as uneven, and all rules by contrast and straight lines missed runways or found
+  forest edges. The maps never change, so the towns, harbours and airfields of eleven maps were read off them as they
+  look from above, as rectangles of tiles (`built_over`, 416 m a tile). Around Farbanti (mission 17) suburbs and woods
+  take turns all over the map; there the woods are the darker pictures. The shader gets the 8 x 8 tiles around the
+  camera. In a town the dots of the picture are roofs, yards and streets: `blocks` draws them as squares with sharp
+  edges, but lets those go over into each other that differ only a little, or it looks like a quilt. Where the streets do
+  not run along the rows of dots, squares would be stairs, and edges that follow the colours look like puddles. So
+  `street_way` finds out how far they are turned: the edges of a town face four ways at right angles, and four times that
+  angle is the same for all of them, which gives it to within 3 degrees; and the squares are turned as far. The town's
+  own picture is laid over it five times, 2.3 to 73 times as fine, down to some 5 cm. In missions 5 and 15 it is night,
+  and what is bright on the ground is the light of lamps, which has no edges. At 4x all of this costs 0.1 to 0.8 ms close
+  above the ground and nothing from higher up; in 90 recorded scenes from normal heights not one dot changes.
+  `tools/test_land.py` checks the tiles and the angles on a made-up map.
+- **Looking along the ground** (`rough_ground` in `ground.glsl`): on a flat pass one looks almost along the ground, and
+  there the game's dots, metres wide, were pressed into stripes. Out in the open that does not happen, as tufts, bushes
+  and stones stand up. So where a line of sight comes less than 25 to 40 cm nearer to the ground with each metre, it now
+  goes down through such a relief, in 28 steps: the same patterns as close by, 8 and 32 times as large and as high as
+  some three pixels, but at least 40 cm. What is dark in the game's picture grows or lies on the ground, and is higher.
+  What the line meets has the colour that the picture has below it: so a dark bush stands before the pale ground behind
+  it, and is no longer a stripe on it. It begins 25 to 50 m from the camera and fades out at 700 m to 1.4 km; ending it
+  sooner brought the stripes back. Only what is several pixels wide stands up, and nothing finer than the way from one
+  step to the next, or it would glitter: 3 to 11 % of the contrast is too fine for its pixels, about as much as before,
+  and 18 instead of 9 % far out on the dry plain of mission 16. From one patch of the pattern to the next its height
+  goes over (`high_over`): with a step there, thin lines ran over snow and pale ground. It costs 0.6 to 1.6 ms at 4x,
+  where the ground fills most of the picture.
+- **Towns from the side** (`house_met`, `town_seen` in `ground.glsl`; `house_of` in `grow.frag`): a town is an aerial
+  photograph on the ground, and on a flat pass its roofs, gardens and streets were pressed into stripes as well. There
+  are no bushes to stand up there, but houses. So each bright dot of the photograph, 6.5 m wide, is a roof now, and the
+  line of sight goes from dot to dot down to the first wall or roof in its way. What is a sixth brighter than the 45 m
+  around it is a roof, and so is what is as bright as no street: that makes one long flat building of a warehouse. It
+  has one or two storeys; a row that is one dot wide gets a pitched roof. `any_woods` has room for all of this, as it
+  covers the tiles around the camera anyway. Walls have windows, a second line towards the sun tells whether another
+  house stands in its light, and a house on the quay hides the water behind it (`behind_house`). The houses stand in
+  rows along the streets, which each tile has its own of (`ps2_land_built`, in the picture or mirrored, as it lies
+  there): where a line comes into the next tile it goes on in the rows of that, and there is none on the last 5 m before
+  it, or it would be cut in two. Only the harbour town of mission 6 and Farbanti have them. The other places are
+  runways, hangars and works, and in San Salvacion and at the refinery what is bright on the ground is light. All of it
+  is drawn on the ground, without a depth of its own, so what stands behind a house is not hidden by it. That is why
+  none stands where a building of the game's own does, or within 18 m of a target (`taken`), and why none is higher than
+  8.4 m. Right before the camera they are lower than it is, as trees are, and 1.1 to 1.4 km away they rise from the
+  ground. Where an edge is finer than a pixel it would glitter: there four lines of sight share a pixel, and 4 to 14 %
+  of the contrast is too fine for its pixels, in the far part of Farbanti a third, as before. At 4x it costs 1 to 3.5
+  ms, with a town all over the picture; in 90 recorded scenes from normal heights not one dot changes.
+- **Walls from close by** (`wall.glsl`): one dot of a building's picture is as wide as a door, or as a whole house
+  front, and from close by it was a blur. Now each of them is a square with sharp edges. Dark ones between bright ones
+  are windows (`house_front`), with panes of some 1.3 by 1.7 m, frames, and here and there a blind. The rest is
+  concrete: slabs of some 3 m with joints between them, stains, streaks that the rain has left, and pores. All of it is
+  counted in dots of the picture, so it stays where it is on a ship that sails. The houses of a mission share one large
+  picture, and nobody shoots at them. What is a target has a small one of its own: hangars, ships, cranes, guns, towers
+  of girders. There squares would be stairs, and windows wrong. So it gets the plates and the stains, and what is painted
+  on it, the frame of a door or a beam, gets sharp outlines of its own shape (`outlined`): each place becomes the
+  darkest or the brightest of the dots around it, whichever its soft colour is nearer to. The two are means in which a
+  dot counts by how far it is from the average and by how near it is, or the choice would jump from dot to dot. Six
+  tenths of it are taken, as all of it looked cut out of paper, and none on level ground, where soft shadows are painted.
+  A camouflage net, which is green, is no house either. What differs only a little goes over into each other as before,
+  or a wall in the shade looks like a quilt. It costs up to 1.2 ms at 4x with a building right before the camera.
+- **All tiles around the camera** (`ps2_land_ground`, `woods_follow`, `woods_make`): as a tile knew nothing of its
+  neighbours, trees were cut in two where it ended, the shade of a tree stopped there, a wood became a meadow, and the
+  relief above broke off, all of it along one straight line. Now the 8 x 8 tiles around the camera, up to 1.4 km from
+  it, lie side by side in one picture, read from the game's memory as the ground close by has them. Each tile of the map
+  has its place in it, and one that comes into view on one side takes that of one that has gone out of it on the other.
+  One of the 64 is read again with each picture, as it may still have been on its way from the disc. From this
+  `grow.frag` makes a second one, with what grows there. `dot_of` and `grown_there` look there for all that lies beyond
+  their own tile. Only a tile from a texture pack keeps to itself: its colours are others than those of its neighbours
+  in the game's memory. In split screen each player has such pictures of their own.
+  A third one saves time: it only says whether a tree may stand at a dot or up to three dots from it (`any_woods`).
+  Before that, every line of sight over open country asked two or three trees every 7 m. Now one look for each 27 m
+  tells it that there are none (`any_near`), and where there are some, they are only looked up from the first such place
+  to the last (`any_from_to`). On the plain of mission 12 that takes 2 ms off a picture at 4x. Asking at each step of
+  the way was faster in a meadow with single trees, and slower in a wood. With it and without it 191 recorded scenes are
+  the same.
+  `tools/test_land.py` checks how a tile is read from the memory, mirrored ones and those beyond the edge of the map
+  too, and that the program and its shaders agree on how far the trees, the tiles and that third picture reach.
+- **Trees above the ground** (`trees.vert`, `trees.frag`, `tree_tops`): all that is drawn on the ground itself, so a
+  wood ended at the top of a hill as if it were cut, and what stands on the ground was drawn over the trees before it.
+  And where one triangle meets the next, each guessed at the other's trees and crowns were cut in two. So up to 500 m
+  (`OWN`) no tree is drawn on the ground any more. Every triangle of it gets a wall on each side, as high as the highest
+  trees. A line of sight ends on the triangle or leaves through one of its walls; either way it is looked up in
+  `trees_met`, where only trees that stand on that triangle count, and how far away a tree is goes into the depth. All
+  of this comes before the ground itself (`trees_first`), so that no time is lost with ground that is hidden behind
+  trees. The nearest triangles come first (`tree_order`), and no tree is nearer than its wall (`depth_less`): so the
+  card leaves out what is hidden behind other trees before it is worked out. In the first version the ground still drew
+  those in front of itself, without a depth of their own, and the dust of a crash, which looks at that, was cut off
+  along straight lines. A roof over the tiles alone, which came before that, did not see what comes in from the side:
+  rows of crowns floated over the tops of hills. Below the crowns there are trunks, and in a wood what grows between
+  them, or the sky would show through. That is level, and at the edge of a wood it would be seen from the side like a
+  table top: it needs wood on all sides, 7 m around. And less than 60 m away one sees the floor of the wood instead;
+  from there to 140 m it comes up (`young_at`). Farther away the ground still draws all that is in the way, and only
+  what stands out above it is added, when all that is solid is in the picture; and there, through a roof on the walls,
+  those that hide a vehicle or a building. But where one looks almost along the ground, 7 cm down for each metre or less
+  (`FLAT`), they all are drawn in this way up to 1500 m: on the ground itself the line of sight skipped whole trees from
+  one pixel to the next, and a wood seen from the side was cut into slices.
+  Lower than the trees one looks up to their tops. A step along the line of sight is a metre down; where it hardly
+  falls, or rises, it is a longer way instead (`rise`).
+  Two triangles that are halves of one square have the same picture, and each also draws those trees of the other whose
+  crowns reach over its side. Where squares meet, the next one has another picture. There each has only the trees that
+  stand on it, and its walls are as much farther out as a crown reaches, 6.12 m; otherwise crowns were cut off along the
+  edge. At the edge of the picture the game cuts its ground off, and leaves slivers 3 m wide and 100 m long. So little
+  of it says nothing about how high the ground is beside it: trees stood in the air where such a needle pointed, and
+  showed as a dark block at the edge. Now a triangle has none farther beside it than it is wide itself, and only as far
+  beyond the edge of the picture as they can still be seen (`still_seen`).
+  Close by one looks at the side of a wood that lies in the shade. It was nearly black, half as bright as in a modern
+  flight game; now the sky lights it a little more.
   Contact shadows would take a tree for a thing that lies on the ground before it, and laid dark bands along every tile.
   So the depth of a tree says in its last twelve bits that it is one (`of_tree`). Nothing grows where something stands
-  (`taken_prepare`): one bit for each square of 8 m, 1 km around the camera. The corners of all that is drawn, solid, and
-  less than 6 m above the ground say where that is, with 8 m around them, and the game's table of objects says where its
-  targets are, which get 18 m; so do wrecks. A quarter of the draws is looked at with each picture that shows a scene:
-  often every second one does not, and when those counted too, the same draws were left out every time. The edge of such a
-  clearing would be as straight as that of the squares. So each tree is asked for up to 4 m beside where it stands
-  (`felled`), and what grows between the trees gets lower towards the meadow over some 10 m, unevenly (`cleared`).
-  Together with the second picture of the ground it costs 0.2 to 0.5 ms at 4x, and 1.3 to 2.8 ms close above a wood.
+  (`taken_prepare`): one bit for each square of 8 m, 1 km around the camera. The corners of all that is drawn, solid,
+  and less than 6 m above the ground say where that is, with 8 m around them, and the game's table of objects says where
+  its targets are, which get 18 m; so do wrecks. A quarter of the draws is looked at with each picture that shows a
+  scene: often every second one does not, and when those counted too, the same draws were left out every time. The edge
+  of such a clearing would be as straight as that of the squares. So each tree is asked for up to 4 m beside where it
+  stands (`felled`), and what grows between the trees gets lower towards the meadow over some 10 m, unevenly
+  (`cleared`).
+  Together with the second picture of the ground it costs 0.2 to 0.5 ms at 4x, and 2 to 4 ms close above a wood. The
+  heaviest view that was found, 8 m above the ground between trees, takes 15 ms on a fast card of 2020; flights along
+  woods and four crashes into them ran at 60 pictures per second without a late one.
 - **Sunlight and shade** (`ps2_light.c`, the names with `l_` in `sea.glsl`; with modern lighting): AC4 paints light
   into its colours. Ground, sky and clouds have their own for each mission; lit are only aircraft and what stands on
   the ground, by a sun, a second light and one from everywhere (`0x2A2AF0`, +0x10 and +0x40, the direction at
@@ -665,48 +794,47 @@ General fixes that AC4 exposed:
   drawn into the copy as well (`sky_too`). Where the two differ is a meteor, and there the haze of a cloud takes the
   copy (`meteor` in `cloud.frag`). Looking for thin bright lines in the picture instead, as at first, left traces of up
   to 18 of 255 levels in thick clouds.
-  The sun's star and the pale streaks of the highest clouds shone through in the same way. A cloud that is not yet
-  lost in the haze takes the sky around instead (`sky_about`): the mean of ten pairs of places that lie opposite each
-  other, so light that grows evenly towards one side stays as it is. A pair counts only where both are sky, away from
-  the edges of the picture and from the middle of a split screen. The picture is not all of its target: the menus
-  need one that is twice as high, it stays so for the flight, and below the picture it is black. So those edges are
-  reckoned from the lens. Before that, distant clouds near the lower edge had dark bands with straight ends, and the
-  outline of an aircraft that hid one of the two. A single scene that is replayed does not show such a fault, as its
-  target is never that high.
-  Four pixels that lie together begin their steps at different places;
-  `cloud_mix.frag` lays the result over the scene and blends exactly these four, whatever the scale, so that nothing
-  is left of their pattern: one part in 255 of it is not seen, but a film of the game showed upright stripes. In the
-  game the camera comes from its view matrix at `0x4D0050` (one frame ahead of the picture; focal lengths at
-  `0x4D0090` and `0x4D00A4`) and the sun from `0x2A2A60`, both with y down. That matrix is checked against the camera
-  solved over the sea whenever there is one. A replay has all this when its capture holds the game's memory
-  (`--capture` does); without, it uses the solved camera and a fixed sun, and keeps the game's cards.
-  `tools/test_cloud.py` checks the layer, where its clouds are, how the map and the noise are made, and a flight
-  through them. The colours are the mission's own, middle, shadow and light, three bytes each at +0x120 of what
-  `0x4104D4` points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is behind
-  you, and paints light and shadow over it as the way you look asks for; what would not be seen it leaves out. Taken
-  from that picture, as at first, the colour of the lit side jumped when one of the two was left out.
-  Smoke, trails and fire of the game (far away mere lines and points), the flames of engines and the smoke of wrecks
-  are drawn after the clouds, and would show as if there were none. So `cloud_way.frag` walks along the line of sight
-  of each of the game's pixels once more, without light and past everything solid, as far as the farthest of these
-  things (`farthest_effect`). How much is left of a thing the farther away it is, it keeps as five points with
-  straight lines between them; of six, that one goes which the line misses least. Each has 12 bits for the root of its
-  distance and 8 for what is hidden from one to the next. `clouds_before` (`cloud_way.glsl`) reads the four pixels
-  around a place, each by itself, as they may look through different clouds, and gives what is left there of a thing
-  so far away, and the light of the clouds in front of it, which it takes from the picture of `cloud.frag` wherever
-  nothing solid hides them. Smoke takes on that light and covers what is behind it as before: if it only got thinner,
-  many layers of it behind a thin cloud would still cover everything. Light that is added is only dimmed. With fire
-  and trails in clouds this is off by 3 of 255 levels on average, and by less than 14 in 95 of 100 places, against a
-  walk with sixteen times as many steps; the flash of a hit deep in a cloud, much brighter than the picture can show,
-  by up to 60. It costs 0.2 to 0.5 ms at 4x, and nothing where no cloud can be in front of any of it (`cloud_near`).
-  The number of steps is limited, or a step lost in rounding would keep it from ever ending. Points in an array came
-  out wrong with a driver, so `note` works on whole vectors.
-  The game draws its explosions nearer than they are, so that no aircraft hides its own: `func_001F1678` leaves a stored depth
+  The sun's star and the pale streaks of the highest clouds shone through in the same way. A cloud that is not yet lost
+  in the haze takes the sky around instead (`sky_about`): the mean of ten pairs of places that lie opposite each other,
+  so light that grows evenly towards one side stays as it is. A pair counts only where both are sky, away from the edges
+  of the picture and from the middle of a split screen. The picture is not all of its target: the menus need one that is
+  twice as high, it stays so for the flight, and below the picture it is black. So those edges are reckoned from the
+  lens. In split screen it goes on beyond the second player's half, too, and the clouds over Allenfort had dark upright
+  stripes at the right edge: so the shader is told how wide a player's view is. Before that, distant clouds near the
+  lower edge had dark bands with straight ends, and the outline of an aircraft that hid one of the two. A single scene
+  that is replayed does not show such a fault, as its target is never that high. Four pixels that lie together begin
+  their steps at different places; `cloud_mix.frag` lays the result over the scene and blends exactly these four,
+  whatever the scale, so that nothing is left of their pattern: one part in 255 of it is not seen, but a film of the
+  game showed upright stripes. In the game the camera comes from its view matrix at `0x4D0050` (one frame ahead of the
+  picture; focal lengths at `0x4D0090` and `0x4D00A4`) and the sun from `0x2A2A60`, both with y down. That matrix is
+  checked against the camera solved over the sea whenever there is one. A replay has all this when its capture holds the
+  game's memory (`--capture` does); without, it uses the solved camera and a fixed sun, and keeps the game's cards.
+  `tools/test_cloud.py` checks the layer, where its clouds are, how the map and the noise are made, and a flight through
+  them. The colours are the mission's own, middle, shadow and light, three bytes each at +0x120 of what `0x4104D4`
+  points to. The game fills a cloud's picture with a mixture of them, lighter the more the sun is behind you, and paints
+  light and shadow over it as the way you look asks for; what would not be seen it leaves out. Taken from that picture,
+  as at first, the colour of the lit side jumped when one of the two was left out. Smoke, trails and fire of the game
+  (far away mere lines and points), the flames of engines and the smoke of wrecks are drawn after the clouds, and would
+  show as if there were none. So `cloud_way.frag` walks along the line of sight of each of the game's pixels once more,
+  without light and past everything solid, as far as the farthest of these things (`farthest_effect`). How much is left
+  of a thing the farther away it is, it keeps as five points with straight lines between them; of six, that one goes
+  which the line misses least. Each has 12 bits for the root of its distance and 8 for what is hidden from one to the
+  next. `clouds_before` (`cloud_way.glsl`) reads the four pixels around a place, each by itself, as they may look
+  through different clouds, and gives what is left there of a thing so far away, and the light of the clouds in front of
+  it, which it takes from the picture of `cloud.frag` wherever nothing solid hides them. Smoke takes on that light and
+  covers what is behind it as before: if it only got thinner, many layers of it behind a thin cloud would still cover
+  everything. Light that is added is only dimmed. With fire and trails in clouds this is off by 3 of 255 levels on
+  average, and by less than 14 in 95 of 100 places, against a walk with sixteen times as many steps; the flash of a hit
+  deep in a cloud, much brighter than the picture can show, by up to 60. It costs 0.2 to 0.5 ms at 4x, and nothing where
+  no cloud can be in front of any of it (`cloud_near`). The number of steps is limited, or a step lost in rounding would
+  keep it from ever ending. Points in an array came out wrong with a driver, so `note` works on whole vectors. The game
+  draws its explosions nearer than they are, so that no aircraft hides its own: `func_001F1678` leaves a stored depth
   (24 bits) as it is up to 4000, adds a quarter to it from 10000 on, and in between `z * (z - 4000) / 24000`; with the
-  cameras 3 and 24 (the byte 0x62594 after what `0x4106B4` points to) it adds half. At 1500 m that makes 270 m, and a cloud
-  right before an explosion did not hide it. For the clouds `drawn_nearer` and `depth_before` take it back, for all that is
-  on the sheet of pictures at block 0x3000 of the video memory. The dust that a hit raises from the ground is moved as well,
-  but shares its sheet, and its draws, with smoke that is not. There it is taken back only for what shows the picture of
-  the dust, a square of 32 texels (`in_dust`).
+  cameras 3 and 24 (the byte 0x62594 after what `0x4106B4` points to) it adds half. At 1500 m that makes 270 m, and a
+  cloud right before an explosion did not hide it. For the clouds `drawn_nearer` and `depth_before` take it back, for
+  all that is on the sheet of pictures at block 0x3000 of the video memory. The dust that a hit raises from the ground
+  is moved as well, but shares its sheet, and its draws, with smoke that is not. There it is taken back only for what
+  shows the picture of the dust, a square of 32 texels (`in_dust`).
 - **High clouds**: beside the second map of every briefing the game shows the weather, under CONDITION: how much of the
   sky the clouds cover, how high they are, and of what kind. The texts stay in its memory. At `0x3A5330` there are five
   pointers for each mission, in the order of the missions: date, place, operation, coordinates, condition
@@ -947,7 +1075,7 @@ General fixes that AC4 exposed:
   `tools/make_sounds.py` cuts them, `tools/test_sfx.py` checks the player and the set. The waveforms were
   named in the first mission.
 - **Explosions and smoke** (`scene_effects`, `gsreplay --effects`): sprites with clamped textures at
-  depth 1B (`tested_only`) after the solid scene. `gs.frag` redraws them as `pc.water` says: 2 dark smoke, 3 trail,
+  depth 1B (`tested_only`) after the solid scene. `gs.frag` redraws them as its `KIND` says: 2 dark smoke, 3 trail,
   4 fire. `scene_depth.frag` copies the depth first, so that they can thin out in front of things.
   1B is "only what is nearer", without writing. The game sets that once, but what gleams on a model of its own accord is
   drawn with "nearer or as near" (1A), which then goes for all that follows. In mission 7 the solar panels do that: as soon
@@ -999,7 +1127,7 @@ General fixes that AC4 exposed:
   which way each corner faces. A detailed aircraft is drawn part by part, each followed by the same
   triangles with a 128x128 picture of a dim sun, added by the paint's alpha; where that is looked up
   is the artists' own direction (s = 0.5 + 0.5 east, t = 0.5 - 0.5 north), so it is used instead and
-  that second pass is left out. `gs.frag` (`pc.water` 5 and 6) then lights every pixel: sun with a
+  that second pass is left out. `gs.frag` (`KIND` 5 and 6) then lights every pixel: sun with a
   2048x2048 shadow map around the nearest object, light from the sky and from the ground, reflections
   as strong as the paint's alpha, which holds panel lines and rivets. Cockpits seen from the seat and
   models in menus keep the game's light, and it returns far off. A solid draw is known by its state (`craft_solid`);

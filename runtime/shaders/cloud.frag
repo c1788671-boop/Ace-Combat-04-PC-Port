@@ -9,7 +9,8 @@ layout(set = 1, binding = 0) uniform sampler3D noise;
 layout(set = 3, binding = 0) uniform sampler2D map;
 layout(set = 4, binding = 0) uniform sampler2D scene;
 layout(set = 5, binding = 0) uniform sampler2D plain;   // when there are meteors in the sky: the sky without them
-layout(push_constant) uniform PC { vec4 game; } pc;     // xy: size of the target in the game's pixels; z: 1 when there are meteors in the sky
+layout(push_constant) uniform PC { vec4 game; } pc;     // xy: size of the target in the game's pixels; z: 1 when there are meteors in the sky;
+                                                        // w: half the width of this player's view, which is only a part of the target
 #include "cloud_body.glsl"
 #include "sky.glsl"
 
@@ -40,8 +41,9 @@ float meteor() {
 // other at a time, both of them sky: so whatever gets evenly brighter towards one side stays as it is.  w: how many of them there are.
 vec4 sky_about(vec2 xy) {
     vec4 sum = vec4(0.0);
-    // not the outermost dots, which are not always sky.  The picture is only a part of its target, and in split screen half of it is another player's
+    // not the outermost dots, which are not always sky.  Beyond them there is another player's view, or nothing at all
     vec2 wide = min(cloud.lens.zw, pc.game.xy - cloud.lens.zw) - 6.0;
+    wide.x = min(wide.x, pc.game.w - 6.0);
     for (int k = 0; k < 10; k++) {
         float far = 0.012 * exp2(0.36 * float(k)), turn = 2.4 * float(k);
         vec2 off = far * vec2(cos(turn), sin(turn)) * cloud.lens.xy, a = xy + off, b = xy - off;

@@ -1,6 +1,7 @@
 /* Checks how the game's map is read (ps2_land.c), on a made-up one: its tiles, heights and pictures, what
    lies beyond its edge, whether it is still the same, which parts a camera can see, and whether the
-   corners of the ground fit a camera and are put where they belong; and the shape of the whole map. */
+   corners of the ground fit a camera and are put where they belong; the shape of the whole map,
+   where it is built over and which way the streets run there, and the picture of a tile close by. */
 #include "ps2_land.h"
 #include <math.h>
 #include <stdio.h>
@@ -185,6 +186,84 @@ int main(void) {
     }
     {   ps2_land_spot s;
         CHECK(!ps2_land_at(NULL, 0, 0, &s) && !ps2_land_at(ram, 1e30, 0, &s) && !ps2_land_at(ram, 0, NAN, &s), "there is ground without a map");
+    }
+    {   /* where it is built over: the same tile says the same from wherever one looks, and which way its streets run */
+        enum { N = PS2_LAND_BUILT, FINE = 0x1200000, LIST = 0x1300000, TURNS = 16 };
+        const double tile = 2048 / 4.92;
+        static const u8 maps[] = { 0, 1, 3, 5, 10, 12, 14, 31 };
+        float all[N * N], one[N * N];
+        word(OBJECT + 0x24, 0x20000000 | LIST);
+        for (u32 n = 0; n < 1024; n++) word(LIST + 4 * n, 0x20000000 | (FINE + n % TURNS * 4096));
+        for (int n = 0; n < TURNS; n++) for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {      /* stripes, a sixteenth of a right angle apart */
+            const double a = n * 1.5707963 / TURNS, want = 127.5 + 100 * sin((x * cos(a) + z * sin(a)) * 0.6);
+            double nearest = 1e9;
+            for (u32 c = 0; c < 256; c++) {
+                const u32 at = COLOURS + 4 * ((c & ~0x18u) | (c & 8) << 1 | (c & 16) >> 1);
+                const double off = fabs(0.2126 * ram[at] + 0.7152 * ram[at + 1] + 0.0722 * ram[at + 2] - want);
+                if (off < nearest) { nearest = off; ram[FINE + n * 4096 + z * 64 + x] = (u8)c; }
+            }
+        }
+        u32 some[256] = { 0 };
+        for (int turn = 0; turn < 40000; turn++) {
+            const u32 map = maps[turn % 8];
+            const double x = (280 * rnd() - 12 - 128) * tile, z = (280 * rnd() - 12 - 128) * tile;
+            const int i = (int)floor(x / tile) + 128 + (int)(7 * rnd()) - 3, k = (int)floor(z / tile) + 128 + (int)(7 * rnd()) - 3;
+            const u32 at = (u32)k % N * N + (u32)i % N;
+            ps2_land_built(ram, map, x, z, all);
+            ps2_land_built(ram, map, (i + 0.5 - 128) * tile, (k + 0.5 - 128) * tile, one);
+            CHECK(all[at] == one[at], "map %u, tile %d, %d: %.1f from %.0f, %.0f and %.1f from above it", map, i, k, all[at], x, z, one[at]);
+            if (one[at] > 0 && map != 12) {     /* the picture may lie there mirrored, and its streets with it */
+                const u32 e = entry_at(i, k);
+                const double as_drawn = (e & 1023) % TURNS / (double)TURNS, turned = (e >> 10 ^ e >> 11) & 1 ? 1 - as_drawn : as_drawn;
+                const double is = one[at] - 1 - (map == 5 || map == 14 ? PS2_LAND_HOUSES : 0), off = fabs(is - turned);
+                CHECK(fmin(off, 1 - off) < 0.03 && is >= 0 && is < 1, "map %u, tile %d, %d: its streets are turned by %.3f, not %.3f", map, i, k, is, turned);
+            } else CHECK(one[at] == 0 || one[at] == 3, "map %u, tile %d, %d says %f", map, i, k, one[at]);
+            some[map] += one[at] > 0;
+            if (map == 31) {
+                ps2_land_built(ram, 1, x, z, one);
+                CHECK(!memcmp(all, one, sizeof all), "the first map is another one for two players");
+            }
+        }
+        CHECK(!some[0] && !some[3], "there is a town in the snow, or on no map");
+        CHECK(some[1] && some[5] && some[10] && some[12] && some[14], "a town is missing");
+        ps2_land_built(ram, 10, (120 - 127.5) * tile, (136 - 127.5) * tile, all);
+        CHECK(all[136 % N * N + 120 % N] >= 1, "Stonehenge is not where it was");
+        ps2_land_built(ram, 1, (121 - 127.5) * tile, (200 - 127.5) * tile, all);
+        CHECK(all[200 % N * N + 121 % N] >= 1 && all[200 % N * N + 124 % N] == 0, "the first runway is not where it was");
+        ps2_land_built(NULL, 10, 0, 0, all);
+        ps2_land_built(ram, 10, NAN, 1e30, one);
+        for (int n = 0; n < N * N; n++) CHECK(!all[n] && !one[n], "there is a town without a map");
+    }
+
+    {   /* the picture that the game shows of a tile close by, as it lies on the map: mirrored where its entry says so, and beyond the edge as well */
+        enum { N = PS2_LAND_DOTS, ROW = N * 4 + 12, LIST = 0x1300000 };
+        static u8 got[N * ROW];
+        u32 kinds = 0;
+        for (int turn = 0; turn < 300; turn++) {
+            const int x = (int)(300 * rnd()) - 22, z = (int)(300 * rnd()) - 22;
+            const u32 e = entry_at(x, z);
+            u32 from;
+            memcpy(&from, ram + LIST + 4 * (e & 1023), 4);
+            from &= 0x1FFFFFFF;
+            memset(got, 77, sizeof got);
+            CHECK(ps2_land_ground(ram, x, z, got, ROW), "tile %d, %d has no picture", x, z);
+            kinds |= 1u << (e >> 10 & 3);
+            for (int k = 0; k < N; k++) {
+                for (int i = 0; i < N; i++) {
+                    const u32 c = ram[from + (u32)((e & 2048 ? N - 1 - k : k) * N + (e & 1024 ? N - 1 - i : i))], at = (c & ~0x18u) | (c & 8) << 1 | (c & 16) >> 1;
+                    const u8 *dot = got + k * ROW + i * 4;
+                    CHECK(!memcmp(dot, ram + COLOURS + 4 * at, 3) && dot[3] == (at < 8 ? 128 : 255), "another dot %d, %d of tile %d, %d", i, k, x, z);
+                }
+                CHECK(got[k * ROW + N * 4] == 77 && got[k * ROW + ROW - 1] == 77, "more is written than a row");
+            }
+        }
+        CHECK(kinds == 15, "not all ways a picture can be mirrored have come up");
+        CHECK(!ps2_land_ground(NULL, 0, 0, got, ROW), "a picture without a map");
+        word(OBJECT + 0x24, 0);
+        CHECK(!ps2_land_ground(ram, 0, 0, got, ROW), "a picture without their table");
+        word(OBJECT + 0x24, 0x20000000 | LIST);
+        word(LIST + 4 * (entry_at(7, 9) & 1023), (32u << 20) - 64u);
+        CHECK(!ps2_land_ground(ram, 7, 9, got, ROW), "a picture from beyond the memory");
     }
 
     for (int turn = 0; turn < 60; turn++) {         /* the corners of the game's ground, cut off as it does it */

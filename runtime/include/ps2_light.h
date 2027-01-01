@@ -56,7 +56,13 @@ typedef struct {
     float glow[4];              /* the colour of the haze around it; w: 0 where there is none */
     float tone[4];              /* the finished picture: how much contrast and colour it gets, how much of the purple in its blue goes */
     float white[4];             /* and by how much red, green and blue grow, against the green of some skies */
+    float place[4];             /* where the camera is, east, north and up, within PS2_LIGHT_NEAR metres: as exact as what is drawn on the ground
+                                   close by has to be, which goes on into itself there; w: 1 when there is something to draw on it */
+    float built[PS2_LAND_BUILT * PS2_LAND_BUILT];       /* from ps2_land_built */
+    float woods[4];             /* the picture of what grows around the camera: what part of it a metre is, and for how many metres each way from the
+                                   camera it is sure to be there; 0: there is none */
 } ps2_light_uniform;
+#define PS2_LIGHT_NEAR 640.0
 
 /* The clouds' own colours, from ps2_cloud_game_light: in many missions their dark side is all but black, for the game only
    paints folds with it.  Clouds with volume need what the sky gives them there. */

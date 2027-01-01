@@ -68,6 +68,17 @@ typedef struct { float high, way[3], colour[3]; int water; } ps2_land_spot;
 int ps2_land_shape(const u8 *ram, float *high, float *bright);
 /* Returns 0 if there is no map. */
 int ps2_land_at(const u8 *ram, double east, double north, ps2_land_spot *s);
+/* Whether the ground is built over, with streets, roofs or runways, for each of the PS2_LAND_BUILT tiles on a side that lie around a place, metres east
+   and north: 0 in open country; else 1, and to that what part of a right angle the streets are turned from the east to the north, and PS2_LAND_HOUSES where
+   houses stand along them; or 3 where it is night and lamps light them.  That of the tile x, z of the map is at z % PS2_LAND_BUILT * PS2_LAND_BUILT +
+   x % PS2_LAND_BUILT.  map: its number in the game. */
+#define PS2_LAND_BUILT 8
+#define PS2_LAND_HOUSES 4
+void ps2_land_built(const u8 *ram, u32 map, double east, double north, float *built);
+/* The game's picture of the tile x, z of the map, as the ground has it close by and the way it lies there: PS2_LAND_DOTS rows from south to north, each from west
+   to east, 4 bytes for a dot, the last of them as in ps2_land.texels.  row: bytes from one to the next.  Returns 0 if there is none. */
+#define PS2_LAND_DOTS 64
+int ps2_land_ground(const u8 *ram, s32 x, s32 z, u8 *to, u32 row);
 
 #ifdef __cplusplus
 }

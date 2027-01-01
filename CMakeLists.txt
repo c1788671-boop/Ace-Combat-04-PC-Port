@@ -250,7 +250,7 @@ endif()
 set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
-foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag light.frag sea.frag land.vert land.frag trees.vert trees.frag grow.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag cloud_way.frag scene_depth.frag present.vert present.frag)
+foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag light.frag sea.frag land.vert land.frag trees.vert trees.frag grow.frag close.frag flame.vert flame.frag puff.vert puff.frag cloud.frag cloud_mix.frag cloud_way.frag scene_depth.frag present.vert present.frag)
   add_custom_command(
     OUTPUT "${SHADER_OUT}/${SH}.spv"
     COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
@@ -267,6 +267,7 @@ foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag contact.frag around.frag l
             "${CMAKE_SOURCE_DIR}/runtime/shaders/rain.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/wreck.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/ground.glsl"
+            "${CMAKE_SOURCE_DIR}/runtime/shaders/wall.glsl"
             "${CMAKE_SOURCE_DIR}/runtime/shaders/contact.glsl"
     COMMENT "glslc ${SH}")
   list(APPEND SPV_FILES "${SHADER_OUT}/${SH}.spv")

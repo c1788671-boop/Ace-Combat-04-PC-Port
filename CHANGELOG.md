@@ -29,6 +29,13 @@
   them, so that no target is lost in a wood.
   Fields stay clear, with rows of trees where the original paints a hedge. Bare land has folds and stones, snow has
   drifts, and towns have lanes and roofs between their streets. From high up nothing changes.
+  Right above the ground, on a very low pass or after a crash, you see what it is made of: grass with blades that stand up,
+  soil with stones, rock, snow, and paving with cracks on runways and in towns, whose roofs and streets have sharp edges.
+  On a flat pass tufts, bushes and stones stand up from it, where its dots were pressed into long stripes, and the trees
+  beside you are higher than you are. In the harbour town of mission 6 and in Farbanti the houses that the original only
+  has in its aerial photograph stand up, with walls, windows and roofs: one hides the next, and they shade the streets.
+  Buildings, ships and bunkers are no longer a blur from close by either: houses have windows with panes and frames, walls
+  have slabs, joints and stains, and the doors of hangars and the beams of towers have clear edges.
 - With modern lighting, the sea and the ground no longer tremble. The original rounds the corners of its
   ground to a sixteenth of a pixel, which showed at higher resolutions as flickering patterns on the sea and
   as hair-thin gaps between tiles. They are now put where they belong.
@@ -195,7 +202,7 @@
   haze there, which left hard rings and blots around the sun. This was so in all versions, with and
   without the modern look. With modern lighting its last fine rings are gone as well.
 - Modern lighting in split screen: the left picture no longer has a bright strip at its right edge, and the
-  right one is lit as well.
+  right one is lit as well. Nor do clouds there have dark upright stripes at its right edge.
 - Controllers: thrust and brakes (R1, L1) are on the triggers by default and follow how far they are
   pressed, as with the console's pressure-sensitive buttons; the rudder (L2, R2) is on the shoulder
   buttons. A settings file from an earlier version keeps its bindings.
@@ -213,6 +220,9 @@
   sea for the HUD, which left explosions out of the lighting in some frames.
 - With modern lighting, a replay or a landing begins in black and fades in evenly. Before, its first picture could
   flash up at full brightness, and the haze lay on top of the black.
+- The card has less to do, as each thing is drawn by a program of its own that holds only what it needs: the opening keeps
+  60 pictures a second at four times the resolution, also where the gulls fly. These programs are built beside the game
+  while it starts, so the first pictures after an update no longer stand still for some seconds.
 - Music and speech no longer stop for a moment every 2.6 seconds. The game marks a channel while it reads its next
   block from the disc, and that mark was taken for a pause: a gap of 30 to 70 ms at every block, in menus, flights and
   briefings. A tune that repeats now joins its beginning without a gap; before, its end was cut off.

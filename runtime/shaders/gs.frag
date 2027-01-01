@@ -1,5 +1,17 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+// What is drawn, and what is done with it.  These are constants in every program that is made from this file, so that each has only the
+// parts it needs: a program that holds all of them is slower for everything that is drawn with it, also where it skips most.
+layout(constant_id = 0) const uint KIND = 0u;       // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
+                    // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex;
+                    // 5, 6: aircraft, with the shadow map in dsttex; 5: its alpha is how much it shines;
+                    // fogcol.w: 0 for its glass; 7: the sky, the sun's halo; 8: an aircraft that was shot down;
+                    // 9: a caption, fogcol.x: how dark its edge is, .y: that it is soft; 10: a strip of a film; 11: the frame around an enemy, with the
+                    // scene's depth in dsttex
+layout(constant_id = 1) const bool HAZY = false;    // it stands in the light and the haze of the scene
+layout(constant_id = 2) const bool PAST = false;    // it is seen through the clouds, which are in the picture already
+layout(constant_id = 3) const bool WALLS = false;   // from close by it has more to show than its picture, see wall.glsl
+
 layout(location = 0) in vec4 v_color;
 layout(location = 1) in vec3 v_stq;
 layout(location = 2) in float v_fog;
@@ -29,12 +41,6 @@ layout(push_constant) uniform PC {
     float point_size;
     float tex_scale;
     uint  clut_xy;
-    uint  water;    // 1: ground tile, whose half-transparent parts are sea; 2: dark smoke, 3: trail,
-                    // 4: fire, with the direction to the sun in fogcol and the scene's depth in dsttex;
-                    // 5, 6: aircraft, with the shadow map in dsttex; 5: its alpha is how much it shines;
-                    // fogcol.w: 0 for its glass; 7: the sky, the sun's halo; 8: an aircraft that was shot down;
-                    // 9: a caption, fogcol.x: how dark its edge is, .y: that it is soft; 10: a strip of a film; 11: the frame around an enemy, with the
-                    // scene's depth in dsttex
     uint  mip;      // per-pixel mip level, see ps2_vk_state.mip
 } pc;
 
@@ -230,7 +236,7 @@ vec4 effect(vec4 c, vec2 tc, vec2 dx, vec2 dy, int hd) {
     float here = 1.0 / nearness(gl_FragCoord.z), behind = 1.0 / nearness(max(texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).r, 0.0));
     float size = 20.0 / texels / (533.0 * pc.scale) * here;
     float a = c.a * smoothstep(0.0, 1.0, (behind - here) / max(size, 1e-3));
-    if (pc.water == 4u) {
+    if (KIND == 4u) {
         // a hot core and a cooler rim
         float heat = clamp(c.a * (0.45 + 0.75 * fold) * max(c.r, max(c.g, c.b)), 0.0, 1.0);
         vec3 glow = mix(vec3(0.80, 0.16, 0.03), vec3(1.0, 0.40, 0.09), smoothstep(0.0, 0.45, heat));
@@ -244,7 +250,7 @@ vec4 effect(vec4 c, vec2 tc, vec2 dx, vec2 dy, int hd) {
     lean = lean * 1.6 + (fold - 0.5) * 0.35;
     vec3 normal = normalize(vec3(lean, -max(0.35, 1.0 - dot(lean, lean))));     // towards the camera
     float sun = 0.5 + 0.5 * dot(normal, pc.fogcol.xyz), light = sun * sqrt(sun) * (0.8 + 0.4 * fold);
-    vec3 col = pc.water == 2u ? mix(vec3(0.045, 0.04, 0.045), vec3(0.60, 0.56, 0.55), light * light)
+    vec3 col = KIND == 2u ? mix(vec3(0.045, 0.04, 0.045), vec3(0.60, 0.56, 0.55), light * light)
                               : c.rgb * mix(0.80, 1.20, light);
     a = clamp(a * (1.0 + (fold - 0.5) * 1.1 * (1.0 - a)), 0.0, 1.0);
     return vec4(col, a);
@@ -298,7 +304,7 @@ vec4 craft(vec4 c, vec3 paint) {
     bool glass = pc.fogcol.w == 0.0;
     vec3 p = vec3((gl_FragCoord.xy / pc.scale - sea.lens.zw) * sea.lens.xy, 1.0) / nearness(gl_FragCoord.z), eye = -normalize(p);
     vec3 normal = normalize(v_craft.xyz + vec3(0.0, 0.0, -1e-5));
-    if (pc.water == 5u && !glass) {     // seams and rivets lie a little deeper than the skin
+    if (KIND == 5u && !glass) {     // seams and rivets lie a little deeper than the skin
         vec3 px = dFdx(p), py = dFdy(p), rx = cross(py, normal), ry = cross(normal, px);
         float size = dot(px, rx), deep = 0.035 * min(c.a, 0.6);
         vec3 lean = (dFdx(deep) * rx + dFdy(deep) * ry) * sign(size) / max(abs(size), 1e-9);
@@ -306,10 +312,10 @@ vec4 craft(vec4 c, vec3 paint) {
     }
     float sun = dot(normal, sea.sun.xyz), up = dot(normal, sea.up.xyz), see = max(dot(normal, eye), 0.0);
     float clear = glass ? 1.0 - smoothstep(0.5, 0.95, c.a) : 0.0;
-    float gloss = mix(pc.water == 5u ? min(c.a, 1.3) : 0.35, 1.3, clear);
+    float gloss = mix(KIND == 5u ? min(c.a, 1.3) : 0.35, 1.3, clear);
     float lit = sun > 0.0 ? smoothstep(0.0, 0.12, sun) * craft_sun(p, normal, sun) : 0.0;
     vec3 light = sea.sunlight.rgb * max(sun, 0.0) * lit + mix(sea.below.rgb, sea.above.rgb, 0.5 + 0.5 * up);
-    if (pc.water == 5u && !glass) paint *= 0.80 + 0.20 * smoothstep(0.12, 0.46, c.a);     // dirt and panel lines, which shine less
+    if (KIND == 5u && !glass) paint *= 0.80 + 0.20 * smoothstep(0.12, 0.46, c.a);     // dirt and panel lines, which shine less
     if (!glass) paint = with_sheen(paint);
     vec3 col = before_light(paint * light, dot(paint * light, LUMA));
     // the sun in the paint: a small bright spot in a wide sheen
@@ -333,6 +339,7 @@ vec4 craft(vec4 c, vec3 paint) {
 
 #include "wreck.glsl"
 #include "ground.glsl"
+#include "wall.glsl"
 
 // The depth a thing would have had if the game did not draw it nearer than it is, see drawn_nearer in ps2_video.c.
 float depth_before(float z, uint nearer) {
@@ -386,8 +393,8 @@ void main() {
     }
     if ((pc.flags.w & 3u) == 1u) { out_color = vec4(1.0, 0.0, 1.0, 1.0); return; }
     if ((pc.flags.w & 3u) == 2u) { out_color = vec4(v_color.rgb, 1.0); return; }
-    if ((pc.water == 0u || pc.water == 11u) && (v_round_uv & RUV_MARK) != 0u) {
-        if (pc.water == 11u) {          // what is nearer hides it, except for the player's own aircraft
+    if ((KIND == 0u || KIND == 11u) && (v_round_uv & RUV_MARK) != 0u) {
+        if (KIND == 11u) {          // what is nearer hides it, except for the player's own aircraft
             float z = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).r;
             if (z > gl_FragCoord.z && z < pc.fogcol.x) discard;
         }
@@ -528,7 +535,8 @@ void main() {
             vec2 st = fst ? v_stq.xy / pc.tex_size : v_stq.xy / max(v_stq.z, 1e-9);
             t = mix(t, sample_next_level(st, point, (f & (1u << 25)) != 0u, foot), mip_w);
         }
-        if (pc.water == 9u) {
+        if (WALLS && !point) t = wall(t, unwrapped_tc, gdx, gdy, max(hd, 1));
+        if (KIND == 9u) {
             vec2 size = hd > 0 ? pc.tex_size : pc.img_size;
             bool soft = pc.fogcol.y > 0.0;      // for small letters: a shadow around them that fades within two pixels of the game's
             for (int i = 0; i < (soft ? 63 : 8); i++) {
@@ -564,25 +572,26 @@ void main() {
             a   = tcc ? t.a : af;
         }
         c = vec4(rgb, a);
-        if (pc.water == 5u || pc.water == 6u) c = craft(c, t.rgb);
-        else if (pc.water == 8u) c = wreck(c, t.rgb);
-        else if (pc.water > 1u && pc.water < 5u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
+        if (KIND == 5u || KIND == 6u) c = craft(c, t.rgb);
+        else if (KIND == 8u) c = wreck(c, t.rgb);
+        else if (KIND > 1u && KIND < 5u) c = effect(c, unwrapped_tc, gdx, gdy, hd);
     } else {
         c.rgb *= 128.0 / 255.0;
     }
 
-    float water = pc.water == 1u ? open_water(c.a) : 0.0;
+    float water = KIND == 1u ? open_water(c.a) : 0.0;
     float solid = 1.0;      // less where the game's ground, and what stands on it, thins out before its end
-    if (pc.water == 10u) solid = clamp(v_stq.x + ((f & (1u << 25)) != 0u ? 0.5 : 1.0), 0.0, 1.0);       // a strip of a film sets in over the one before
-    if ((pc.flags.w & 4u) != 0u) {
+    if (KIND == 10u) solid = clamp(v_stq.x + ((f & (1u << 25)) != 0u ? 0.5 : 1.0), 0.0, 1.0);       // a strip of a film sets in over the one before
+    if (HAZY) {
         float ahead = 1.0 / nearness(gl_FragCoord.z);
         vec3 to = look(gl_FragCoord.xy / pc.scale);
-        if (pc.water == 1u) {
+        if (KIND == 1u) {
             // the depth is too coarse for the way the ground slopes; what the game looks its picture up with tells the same, but finely
             float same = nearness(v_corner.x) * v_stq.z / v_corner.y;
             if (abs(same * ahead - 1.0) < 1e-3) ahead = 1.0 / same;
             vec3 p = out_there(to * ahead / 4.92), px = dFdx(p), py = dFdy(p), n = normalize(cross(px, py));
             dots_at = tile;
+            place_at = sea.eye.xy + p.xy;
             dots_open = tcc;
             dots_within = vec4(pc.clamp_uv.xz, pc.clamp_uv.yw);
             float finer = float(max((pc.flags.y >> 2) & 15u, 1u));
@@ -592,14 +601,19 @@ void main() {
             vec2 dots = v_craft.xy / v_stq.z * pc.tex_size;
             dots_per_metre = mat2(dFdx(dots), dFdy(dots)) * inverse(mat2(px.xy, py.xy));
             float a = length(px), b = length(py), foot = pow(max(a, b), 0.7) * pow(min(a, b), 0.3);     // less than it is where one looks along the ground
-            if (water < 1.0) c.rgb = mix(close_ground(c.rgb, p, n.z < 0.0 ? -n : n, foot, dots_about(tile, c.rgb), 0.3 + 0.7 * past_clouds(p, 1.0)), c.rgb, water);
+            if (n.z < 0.0) n = -n;
+            if (water > 0.0 && behind_house(p, n)) {
+                water = 0.0;
+                c.a = 1.0;
+            }
+            if (water < 1.0) c.rgb = mix(close_ground(c.rgb, p, n, foot, dots_about(tile, c.rgb), 0.3 + 0.7 * past_clouds(p, 1.0), px, py), c.rgb, water);
         }
-        if (pc.water < 2u) c.rgb = min(c.rgb * in_the_light(out_there(to * ahead / 4.92), ahead / 4.92 * sea.l_lens.x / pc.scale, pc.water == 1u), 1.0);
+        if (KIND < 2u) c.rgb = min(c.rgb * in_the_light(out_there(to * ahead / 4.92), ahead / 4.92 * sea.l_lens.x / pc.scale, KIND == 1u), 1.0);
         c.rgb = mix(haze_along(normalize(to)), c.rgb, clear_after(ahead / 4.92 * length(to)));
         solid = 1.0 - smoothstep(sea.reach.y, sea.reach.z, ahead);
         if (solid <= 0.0) discard;
     } else if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
-    if (pc.water == 7u) {   // they fade in steps of one level, which are seen as rings
+    if (KIND == 7u) {   // they fade in steps of one level, which are seen as rings
         vec3 to = normalize(look(gl_FragCoord.xy / pc.scale));
         if (pc.flags.y == 0u) c.rgb = beside_sun(min(c.rgb, 1.0), dot(to, sea.l_to.xyz), sea.shine.z, sea.high.rgb, sea.l_glow);
         else {              // before a bright sky there is less of the halo to be seen
@@ -610,7 +624,7 @@ void main() {
     }
     if (water > 0.0) c.rgb = mix(c.rgb, sea_tile(gl_FragCoord.xy / pc.scale, gl_FragCoord.z), water);
 
-    if (pc.water == 9u) {       // light, and a dark edge around it
+    if (KIND == 9u) {       // light, and a dark edge around it
         float much = clamp(c.a, 0.0, 1.0);
         out_color = vec4(c.rgb * much, c.a);
         out_blend = vec4(1.0 - pc.fogcol.x * edge);
@@ -629,7 +643,7 @@ void main() {
         if (afonly ? pass : (!pass && afkeep)) discard;
     }
 
-    if ((pc.flags.w & 48u) != 0u) {     // the clouds are in the picture already
+    if (PAST) {
         vec2 xy = gl_FragCoord.xy / pc.scale;
         // with 256 only the dust in this draw is drawn nearer than it is
         bool other = (pc.flags.w & 256u) != 0u && (any(lessThan(v_stq.xy, vec2(63.0))) || any(greaterThan(v_stq.xy, vec2(97.0))));
