@@ -58,7 +58,7 @@ and points are the original's.
 
 Missions 8, 11, 3 and 17: the same moment with **Modern lighting** off and on.
 
-![An F-22 flies between the towers of a city, low over rows of houses with windows](docs/images/low-over-the-town.jpg)
+![An F-22 low over a town: rows of houses with windows, trees between them, as far as the towers on the horizon](docs/images/low-over-the-town.jpg)
 
 Low over the harbour town of mission 6. In the original its houses are only an aerial photograph on flat ground.
 
