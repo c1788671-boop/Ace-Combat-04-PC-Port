@@ -58,6 +58,10 @@ and points are the original's.
 
 Missions 8, 11, 3 and 17: the same moment with **Modern lighting** off and on.
 
+![An F-22 flies between the towers of a city, low over rows of houses with windows](docs/images/low-over-the-town.jpg)
+
+Low over the harbour town of mission 6. In the original its houses are only an aerial photograph on flat ground.
+
 ![An F-22 is hit, breaks apart in a burst of fire, falls burning into the sea and throws up a column of water](docs/images/crash-at-sea.webp)
 
 Shot down over the sea. The camera stays close when the aircraft is your own.
@@ -82,7 +86,7 @@ flight display is hidden in them.
 
 | | What is new | Switch in the F4 menu |
 | --- | --- | --- |
-| **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees that stand up from the ground, folds and stones, and snow drifts instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
+| **Light, sea and land** | The sun warms the slopes that face it, mountains and clouds throw shadows on land and sea, and the haze glows around a low sun. Waves and ripples move and mirror the sky. Low over land you see trees that stand up from the ground, grass, stones, snow drifts, paved runways, and whole towns of houses with windows instead of a blur. The map is drawn up to the horizon; the original ends it 7 to 12 km ahead, where islands popped up. | Post-processing > Modern lighting |
 | **Clouds** | Thick clouds, lit by the mission's sun, that tower up and that you can fly through. They stand where the original's do, but go on to the horizon, and hide the smoke, missile trails and explosions behind them. They cover as much of the sky as the briefing says: few in mission 15, all of it in mission 9. In mission 13, where you search for airships that no frame shows, they lie over the ravines as in the original, in mist, and snow showers drift by. In seven missions they lie lower than in the original, where you fight. Missions 5, 7, 14, 16 and 17 have thin streaks high up, as high as their briefings say. | Post-processing > Clouds |
 | **Inside a cloud** | The view turns grey and water gathers on the canopy, or on the camera's lens in the other views. In a snow cloud, flakes fall past instead. | Post-processing > Clouds act on the aircraft |
 | **Rain** | It rains where the original lets it: over all of mission 9, and below the thick clouds of mission 1. Threads of water fly past, drops creep over the canopy or hang on the camera's lens in the other views, and it patters in the cockpit. | Post-processing > Clouds act on the aircraft |
